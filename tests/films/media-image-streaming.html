@@ -7,7 +7,8 @@
        covering the 320 x 180 canvas; 30 fps, n * 0.5 s long (?dur=: that many seconds).
        ?mem= is movie.init({ imageMemory }) (0.05 MB holds 3 photos of 16 KB). ?src= says how each photo is given: data (a data URI, the default),
        blob (a Blob of type image/png), bloburl (URL.createObjectURL of that Blob), file (a File named 'photo', no extension, type image/png),
-       junk (as data, but p0 is a Blob of type application/octet-stream: init fails). ?sound=bloburl adds tests/films/media/tone.wav (1 s) as a
+       junk (as data, but p0 is a Blob of type application/octet-stream: init fails), heic (as data, but p0 is a Blob of type image/heic
+       whose bytes are no picture: init fails). ?sound=bloburl adds tests/films/media/tone.wav (1 s) as a
        blob URL and an audio layer that plays it. ?typo=1 writes imageMemroy (misspelt). ?missing=1 makes p0 a URL the film server answers 404. ?two=1 inits a second movie with the same assets on #second
        (colour2At(frame)), after the first; &together=1 starts both inits in the same task (&later=1: the second
        one task later); reloadAfterDestroy(name) destroys the first movie, then unloads and loads that name; sameSprites() says whether both show the same texture for every photo. ?addthrows=p5 makes Assets.add throw for that name (a failure half way
@@ -75,6 +76,7 @@
       if (how === 'bloburl') src = URL.createObjectURL(await blobOf(c));
       if (how === 'file') src = new File([await blobOf(c)], 'photo', { type: 'image/png' });
       if (how === 'junk' && i === 0) src = new Blob(['x'], { type: 'application/octet-stream' });
+      if (how === 'heic' && i === 0) src = new Blob(['x'], { type: 'image/heic' });   // a photo by its MIME that no browser decodes
       if (q.has('missing') && i === 0) src = 'media/no-such-photo.png';   // the film server answers 404
       if (q.has('lost') && i === 8) src = 'media/photo8.png';             // a file that is there at init and answers 404 once window.__fail404 is set
       return src;

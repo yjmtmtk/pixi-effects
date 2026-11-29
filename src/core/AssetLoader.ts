@@ -209,7 +209,11 @@ function lookupOver(list: () => Map<string, Held>, streamer: () => ImageStreamer
     get(name) {
       const h = list().get(name);
       if (!h) return removed.has(name) ? null : fromCache(name);
-      if (!h.photo) return { value: h.other!.value };
+      if (!h.photo) {
+        const value = h.other!.value;
+        // a picture page code unloaded (maybe loaded again by name): as for a photo below
+        return value instanceof Texture && value.destroyed ? fromCache(name) : { value };
+      }
       const key = retired()?.get(name);
       if (key !== undefined) return { key };
       if (streamer()?.has(name)) return { key: name };

@@ -34,10 +34,10 @@ export function resolveImageMemory(option: unknown, nav?: NavigatorLike): { mb: 
   return { mb: option, from: 'written' };
 }
 
-/** `photo` is a picture the budget counts; `image` is any other picture (svg, ktx2). */
+/** `photo` is a raster picture the budget counts (the browser decodes it; an animated gif shows its first frame); `image` is svg or ktx2. */
 export type AssetKind = 'photo' | 'image' | 'sound' | 'video';
 
-const PHOTO_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'bmp']);
+const PHOTO_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'bmp', 'heic', 'heif', 'jxl']);
 const IMAGE_EXT = new Set(['svg', 'ktx2']);
 /** The sound file extensions: the one list (AssetLoader builds its file test from it). */
 export const SOUND_EXTENSIONS: readonly string[] = ['mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac', 'opus'];
@@ -47,7 +47,8 @@ const VIDEO_EXT = new Set(['mp4', 'webm', 'mov', 'mkv']);
 /** The kind a MIME type says; `null` when it says none we know. */
 export function kindFromMime(mime: string): AssetKind | null {
   const m = mime.split(';')[0].trim().toLowerCase();   // parameters (`; charset=binary`) are not part of the type
-  if (m.startsWith('image/')) return /^image\/(png|jpe?g|webp|avif|gif|bmp)$/.test(m) ? 'photo' : 'image';
+  // every raster type is a photo (heic, heif, jxl, tiff …: a browser that cannot decode one stops init with the photo's sentence)
+  if (m.startsWith('image/')) return m === 'image/svg+xml' || m === 'image/ktx2' ? 'image' : 'photo';
   if (m.startsWith('audio/') || m === 'application/ogg') return 'sound';
   if (m.startsWith('video/')) return 'video';
   return null;

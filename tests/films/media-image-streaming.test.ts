@@ -223,6 +223,13 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
     }
   }, 120_000);
 
+  it('a Blob of any raster picture MIME (image/heic) is a photo: one the browser cannot decode stops init with the photo\'s sentence', async () => {
+    const r = await read('src=heic');
+    expect(r.memory, 'no imageMemory after a failed init').toBeNull();
+    expect(r.error).toMatch(/^pixi-effects: image asset "p0" \(a Blob of type image\/heic\) could not be loaded: ./);
+    expect(r.logs.filter((l: string) => /^(unhandled|uncaught)/.test(l))).toEqual([]);
+  }, 120_000);
+
   it('a Blob whose MIME is no picture, sound or video stops init with one sentence naming the asset and the MIME', async () => {
     const r = await read('src=junk');
     expect(r.memory, 'no imageMemory after a failed init').toBeNull();
@@ -1308,6 +1315,24 @@ runFilms('Media: rebuild({ assets }), the review round', () => {
     expect(r.failed).toBe('pixi-effects: layer "photo 3": asset "p3" was unloaded by the page (Assets.unload): load it again (await Assets.load("p3")) before the movie draws it');
     expect(r.ok).toBeNull();
     expect(r.frame.h).toBe(want[52]!.h);
+  }, 120_000);
+
+  it('a picture that is not a photo (an SVG) that the page unloaded and loaded again: a rebuild shows the texture loaded again, not the destroyed one', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const first = cached('sb');
+      await pageAssets.unload('sb');
+      const again = await pageAssets.load('sb');
+      const layers = [{ type: 'image', name: 'svg', asset: 'sb', at: 0, duration: 6, initial: { width: 320, height: 180 } }];
+      const failed = await movie.rebuild({ composition: { layers } }).then(() => null, e => e.message);
+      const tex = movie._rootSequence._children[0].target.texture;
+      return { failed, firstDestroyed: first.destroyed, destroyed: tex.destroyed, same: tex === again, centre: (await frameAt(3)).c, logs: window.__logs };
+    })()`), { query: 'svgs=1' });
+    expect(r.failed).toBeNull();
+    expect(r.firstDestroyed).toBe(true);
+    expect(r.destroyed, 'the layer was handed a texture that is alive').toBe(false);
+    expect(r.same, 'the one the page loaded again').toBe(true);
+    expect(r.centre, 'the white SVG drawn').toEqual([255, 255, 255]);
+    expect(r.logs).toEqual([]);
   }, 120_000);
 
   it('a rebuild that fails after the new list went over the budget leaves the movie as it was: no streaming, its photos in Assets, its frames', async () => {

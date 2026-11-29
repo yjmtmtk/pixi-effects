@@ -53,6 +53,9 @@ describe('kindFromName', () => {
   it('pictures that a photo budget counts', () => {
     for (const s of ['a.JPG', 'p/b.webp?v=2', 'c.png#x', 'data:image/jpeg;base64,AAAA']) expect(kindFromName(s), s).toBe('photo');
   });
+  it('every raster picture is a photo: gif, bmp, heic, heif, jxl, and a data URL of any raster type (spec §0, ruling R25)', () => {
+    for (const s of ['a.gif', 'b.bmp', 'c.HEIC', 'd.heif?v=1', 'e.jxl', 'data:image/tiff;base64,AAAA', 'data:image/heic;base64,AAAA']) expect(kindFromName(s), s).toBe('photo');
+  });
   it('other images', () => {
     for (const s of ['d.svg', 'data:image/svg+xml,<svg/>', 'e.ktx2']) expect(kindFromName(s), s).toBe('image');
   });
@@ -72,6 +75,10 @@ describe('kindFromMime', () => {
     expect(kindFromMime('audio/mpeg')).toBe('sound');
     expect(kindFromMime('application/ogg')).toBe('sound');
     expect(kindFromMime('video/mp4')).toBe('video');
+  });
+  it('any raster image MIME is a photo; only svg and ktx2 are other pictures (spec §0, ruling R25)', () => {
+    for (const m of ['image/gif', 'image/bmp', 'image/heic', 'image/heif', 'image/jxl', 'image/tiff', 'image/x-icon']) expect(kindFromMime(m), m).toBe('photo');
+    for (const m of ['image/svg+xml', 'image/ktx2', 'IMAGE/SVG+XML; charset=utf-8']) expect(kindFromMime(m), m).toBe('image');
   });
   it('parameters after the type are ignored, and image/jpg is a photo', () => {
     expect(kindFromMime('image/jpeg; charset=binary')).toBe('photo');

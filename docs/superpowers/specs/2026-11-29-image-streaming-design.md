@@ -89,7 +89,7 @@ Everything else is kept loaded (pinned). A photo that no layer shows is NOT load
   - **needed** = assets with an interval containing t: loaded and awaited (export and seek therefore wait);
   - **ahead** = assets with an interval starting in (t, t + lead]: loads started, not awaited (default lead 3 s, builder may tune; in export, `ahead` may be awaited lazily as `needed` later — no difference to the picture);
   - then release, least recently needed first, assets that are neither needed nor ahead, until the resident total is under the budget. **The resident total counts every image the movie holds, kept-loaded ones included (my call):** `imageMemory` is then the honest ceiling of the movie's image memory, except when what is on screen at once is more. When kept-loaded images alone fill most of the budget, streamed photos are simply not cached after their turn; `check` shows the kept-loaded total so this is visible. Recently used assets stay while they fit, so scrubbing back and forth does not reload.
-- If **needed** alone is over the budget, they are all loaded anyway and one warning says so, once per movie: `pixi-effects: 38 images are on screen at once at 12.4 s (2.1 GB), over imageMemory 1024 MB; they are all kept loaded` (wording is the builder's; it must name the time, the size and the option).
+- If **needed** alone is over the budget, they are all loaded anyway and one warning says so, once per movie: `pixi-effects: 38 photos on screen at 12.4 s plus 2 kept loaded (a luma map: wipe; read by scene2d: bg) need 2.1 GB, over imageMemory 1024 MB: they are all kept loaded; show fewer at once or set imageMemory to 2151 MB` (it names the time, the size and the option; the kept-loaded photos are counted apart, and the advice to give a layer a duration is only for the photos on screen).
 - A load is: fetch (the browser's cache; no copy of the file is kept), decode, upload to the GPU **during the prefetch**, not at first draw (so the upload does not land on a playback frame).
 - A release: every sprite showing it gets `Texture.EMPTY` (it is off screen anyway), the texture and its GPU memory are destroyed, the asset can be loaded again by name.
 - An image layer that is given its texture again re-applies its `scaleMode` (`src/sequences/Image.ts` keeps the asset's original mode per source; the new source must get the same treatment).
@@ -103,7 +103,7 @@ Everything else is kept loaded (pinned). A photo that no layer shows is NOT load
 
 ### 5. check
 
-`check` adds one line when streaming is on: how many images stream, their total if all were loaded, the most resident at once and when, and the pinned ones with their reason (`kept loaded: map "wipe" (a luma map), "bg" (inside a composition with speed)`). Under the budget it says nothing new.
+`check` adds one line when streaming is on: how many images stream, their total if all were loaded, the most the frames need loaded at once and when (from the plan: the largest sum of the photos on screen together, the pinned ones and the images held whole; init fills the budget, so what was resident says nothing of the frames; when it is above the budget it is the least `imageMemory` that holds every frame, and the line says to write it), and the pinned ones with their reason (`kept loaded: map "wipe" (a luma map), "bg" (inside a composition with speed)`). Under the budget it says nothing new.
 
 ### 6. Docs
 
