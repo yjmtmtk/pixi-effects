@@ -794,15 +794,18 @@ export class Movie {
       // not under a render() / peek(); when the photos stream, not between a frame made ready for the old tree and its draw either (the
       // photos it made ready are the old tree's)
       let release: () => void = () => {};
+      // a seek asked once the swap has asked for its turn waits for the swap, then draws the new tree where it was asked (read before
+      // asking: a seek that asks while the swap waits for its turn is one of those)
+      let askedAtSwap = this._gotoAsked;
       for (;;) {
         while (this._busy > 0) { await new Promise<void>(r => this._idleWaiters.push(r)); }
         if (!this._images) break;
+        askedAtSwap = this._gotoAsked;
         const turn = this._takeTurn();
         release = typeof turn === 'function' ? turn : await turn;
         if (this._busy === 0) break;
         release();
       }
-      const askedAtSwap = this._gotoAsked;                                    // a seek asked from here on waits for the swap, then draws the new tree
       try {
         alive();
         const images = this._images, onStage = this._rootSequence;
@@ -1015,8 +1018,11 @@ export class Movie {
    * (`_home`), is released meanwhile. Call it within a turn: the frame it made ready is drawn before the next one is prepared.
    */
   private async _preparePhotos(t: number, playback = false): Promise<void> {
-    await this._images?.prepare(t, this._home ?? this._shownTime(), { playback });
+    await this._images?.prepare(t, this._home ?? this._shownTime(), { playback, inOrder: this._rendering > 0 });
   }
+
+  /** > 0 while `render()` exports: its frames are drawn in order. */
+  private _rendering = 0;
 
   /** The moment the canvas shows: the playhead's frame, or the poster while it is shown. */
   private _shownTime(): number {
@@ -1606,6 +1612,8 @@ export class Movie {
       } else if (this._loop && this._untilWaiters.length === 0) {
         // loop: back to the start, playing on (the stop and start are the movie's own: no pause / play events, no ended)
         this._silent++;
+        // each pass tries a photo that failed in the one before again (and says it again, once, if it fails again)
+        this._images?.retryFailed();
         try { this.pause(); this._goto(0, false, true).catch((err) => this._playbackFailed('gotoFrame failed at the loop:', err)); this.play(); }
         finally { this._silent--; }
       } else {
@@ -1692,7 +1700,11 @@ export class Movie {
   async render(options?: RenderOptions): Promise<Blob> {
     warnUnknownOptions('movie.render()', options, ['format', 'video', 'audio', 'motionBlur', 'range', 'scene', 'scale', 'draft']);
     try {
-      return await this._exclusive(() => this._quietly(() => exportFrames(this, options)));
+      // (its frames are drawn in order: the photos left behind are not kept for an ahead load, as in playback)
+      return await this._exclusive(() => this._quietly(async () => {
+        this._rendering++;
+        try { return await exportFrames(this, options); } finally { this._rendering--; }
+      }));
     } catch (err) {
       this._emitError('render', err);
       throw err;

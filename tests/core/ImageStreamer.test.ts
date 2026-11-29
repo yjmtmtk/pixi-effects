@@ -253,18 +253,39 @@ describe('ImageStreamer', () => {
     expect(s.residentAt(1.5)).toBe(true);
   });
 
-  it('loads every photo ahead of its turn in plain forward playback at a budget of three', async () => {
+  for (const [label, step, opts] of [
+    ['30 fps', 1 / 30, { playback: true }], ['2 fps', 1 / 2, { playback: true }], ['1 fps', 1, { playback: true }],
+    ['ticks that skip 0.3 s', 0.3, { playback: true }], ['an export at 30 fps', 1 / 30, { inOrder: true }],
+  ] as const)
+  it(`loads every photo ahead of its turn in forward playback at a budget of three (${label})`, async () => {
     const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
     const { s } = setup(names, { auto: true, budget: 120_000 });
     s.setPlan(planImages(names.map((n, i) => use(n, i, i + 1))));
     const waits: number[] = [];
-    for (let f = 0; f < 7 * 30; f++) {                            // every frame at 30 fps
-      const t = f / 30 + 1e-3;
-      if (f % 30 === 0 && !s.residentAt(t)) waits.push(f / 30);
-      await s.prepare(t);
+    let second = -1;
+    for (let t = 1e-3; t < 7; t += step) {
+      if (Math.floor(t) !== second) { second = Math.floor(t); if (!s.residentAt(t)) waits.push(second); }
+      await s.prepare(t, undefined, opts);
       await settle();
     }
     expect(waits, 'the seconds at which the photo on screen was not resident yet').toEqual([0]);
+  });
+
+  it('startAhead loads a pin that is not resident (its quiet load failed), so a thumbnail does not stay without a picture', async () => {
+    const { s, fail, release, loads } = setup(['a', 'p']);
+    s.setPlan(planImages([use('a', 0, 1)]));
+    s.pin('p', 'read by scene2d');
+    await settle();
+    fail('p.png', new Error('network went away'));
+    await settle();
+    expect(s.residentAt(0.5)).toBe(false);
+    s.startAhead(0.5);
+    await settle();
+    expect(loads.filter(u => u === 'p.png')).toHaveLength(2);
+    release('p.png');
+    release('a.png');
+    await settle();
+    expect(s.residentAt(0.5)).toBe(true);
   });
 
   it('says when the images held whole are over the budget by themselves, not that anything is on screen at once', async () => {
@@ -593,16 +614,17 @@ describe('ImageStreamer', () => {
     expect(() => s.texture('nope')).toThrow('pixi-effects: image asset "nope" is not in movie.init({ assets })');
   });
 
-  it('does not release the photo of the frame shown before to load one ahead: going back and forth across a boundary loads nothing again', async () => {
-    // a budget of three; b and c meet at 2 s; d, e start within the lead; the seeks jump a second (moving on by a frame is playing)
+  for (const [lo, hi] of [[1.9, 2.1], [1.95, 2.05], [1.5, 2.5]] as const)
+  it(`does not release the photo of the frame shown before to load one ahead: seeks back and forth across a boundary (${lo} and ${hi} s) load nothing again`, async () => {
+    // a budget of three; b and c meet at 2 s; d, e start within the lead. A seek as Movie makes it: prepare(target, shown), draw, prepare(target, target)
     const { s, loads } = setup(['a', 'b', 'c', 'd', 'e'], { auto: true, budget: 120_000 });
     s.setPlan(planImages([use('a', 0, 1), use('b', 1, 2), use('c', 2, 3), use('d', 3, 4), use('e', 4, 5)]));
-    await s.prepare(1.5);
-    await settle();
-    await s.prepare(2.5);
-    await settle();
+    let shown = lo;
+    const seek = async (t: number) => { await s.prepare(t, shown); await settle(); shown = t; await s.prepare(t, t); await settle(); };
+    await seek(lo);
+    await seek(hi);
     const before = loads.length;
-    for (let i = 0; i < 6; i++) { await s.prepare(i % 2 ? 2.5 : 1.5); await settle(); }
+    for (let i = 0; i < 6; i++) await seek(i % 2 ? hi : lo);
     expect(loads.slice(before), 'nothing loaded again').toEqual([]);
   });
 
@@ -610,9 +632,10 @@ describe('ImageStreamer', () => {
     // a budget of three; a playing movie's frames (0.2 s, photo a) come between seeks to 1.9 s (b) and 2.1 s (c)
     const { s, loads } = setup(['a', 'b', 'c', 'd', 'e'], { auto: true, budget: 120_000 });
     s.setPlan(planImages([use('a', 0, 1), use('b', 1, 2), use('c', 2, 3), use('d', 3, 4), use('e', 4, 5)]));
-    for (const t of [0.2, 1.9, 0.2, 2.1, 0.2]) { await s.prepare(t); await settle(); }
+    const tick = () => s.prepare(0.2, undefined, { playback: true });
+    for (const t of [0.2, 1.9, 0.2, 2.1, 0.2]) { await (t === 0.2 ? tick() : s.prepare(t)); await settle(); }
     const before = loads.length;
-    for (let i = 0; i < 6; i++) { await s.prepare(i % 2 ? 2.1 : 1.9); await settle(); await s.prepare(0.2); await settle(); }
+    for (let i = 0; i < 6; i++) { await s.prepare(i % 2 ? 2.1 : 1.9); await settle(); await tick(); await settle(); }
     expect(loads.slice(before), 'nothing loaded again').toEqual([]);
   });
 

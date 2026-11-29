@@ -101,8 +101,6 @@ export interface ImageStreamerStats {
 }
 
 const GB = 1024 * MB;
-/** Seconds the playhead may move on from one prepare to the next and still be playing, not jumping (a slow tick skips a few frames). */
-const CONTIGUOUS = 0.25;
 
 /** A size the way the warnings write it: MB below a gigabyte (two figures below 10 MB), GB with one decimal from there. */
 function formatBytes(bytes: number): string {
@@ -154,8 +152,12 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
    * movie's frames between the seeks) loads nothing again. A load that is needed still may release them.
    */
   private shown: Array<Set<string>> = [];
-  /** The time of the last prepare, and whether the playhead jumped to it (a seek) rather than moved on (playback, export). */
+  /**
+   * The time of the last prepare, whether it was one of frames drawn in order (playback, an export), and whether the playhead jumped to
+   * it (a seek, a snapshot, a put-back) rather than moved on.
+   */
   private lastT: number | null = null;
+  private lastInOrder = false;
   private jumped = false;
   /** Textures of dropped or replaced assets: a layer may still hold one, so they are destroyed with the streamer. */
   private readonly orphans: T[] = [];
@@ -243,10 +245,15 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   /** Waits until a photo is resident (a pin made while a frame is drawn: that frame waits for it). */
   loaded(name: string): Promise<void> { return this.load(this.entry(name)); }
 
+  /** Every photo whose load failed is tried again when it is next needed or ahead (a looping movie's next pass). */
+  retryFailed(): void {
+    for (const e of this.entries.values()) { e.failed = null; e.aheadFailed = false; }
+  }
+
   /** The plan's pinned assets are kept loaded until a later plan lets them go. A photo whose load failed is tried again. */
   setPlan(plan: ImagePlan): void {
     this.plan = plan;
-    for (const e of this.entries.values()) { e.failed = null; e.aheadFailed = false; }
+    this.retryFailed();
     this.planPins = new Map(plan.pinned);
     for (const name of this.planPins.keys()) {
       const e = this.entries.get(name);
@@ -263,13 +270,20 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
    * or do not draw that frame at all. A prepare started later may release its photos (Movie keeps
    * "prepare, video frames, draw" in that order).
    */
-  async prepare(t: number, protectAt?: number, opts: { playback?: boolean } = {}): Promise<void> {
+  /**
+   * `opts.playback`: a frame of playback (a failure the prepare before met is given again, without a fetch). `opts.inOrder`: one of frames
+   * drawn in order, as an export draws them (playback is too).
+   */
+  async prepare(t: number, protectAt?: number, opts: { playback?: boolean; inOrder?: boolean } = {}): Promise<void> {
     if (this.destroyed) return;
     this.now = t;
-    // moving on by a little (a frame, a slow tick that skips a few) is playing: the frames left behind are not kept for an ahead load;
-    // a jump (a seek, back or far) keeps the frames shown last, which a seek bar dragged to and fro comes back to (the same moment: as before)
-    if (this.lastT !== null && t !== this.lastT) this.jumped = !(t > this.lastT && t - this.lastT <= CONTIGUOUS);
+    // playback (or an export) moving forward from a frame of its own: the frames left behind are not kept for an ahead load, at any speed.
+    // Any other prepare (a seek, a snapshot, a put-back) keeps the frames shown last, which a seek bar dragged to and fro comes back to.
+    // (A prepare at the same moment keeps the decision of the one before: the second prepare of a seek.)
+    const inOrder = opts.playback === true || opts.inOrder === true;
+    if (this.lastT !== null && t !== this.lastT) this.jumped = !(inOrder && this.lastInOrder && t > this.lastT);
     this.lastT = t;
+    this.lastInOrder = inOrder;
     // a photo whose load failed: a playback prepare gives the same error again, any other one loads it again
     const want = async (list: Array<Entry<T, S>>): Promise<void> => {
       for (const e of list) {
@@ -348,6 +362,13 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
    */
   startAhead(t: number, protectAt?: number): void {
     if (this.destroyed) return;
+    // a pin not resident (its quiet load failed): loaded again too, as `residentAt` counts the pins (a thumbnail would stay null)
+    for (const e of this.live(this.pinNames())) {
+      if (e.source || e.loading) continue;
+      e.failed = null;
+      e.aheadFailed = false;
+      this.loadQuietly(e);
+    }
     const keep = new Set([...this.neededAt(t), ...(protectAt === undefined ? [] : this.neededAt(protectAt)), ...this.recentAt(t)]);
     for (const e of this.live(this.neededAt(t))) {
       if (e.source || e.loading) continue;
@@ -434,7 +455,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     return false;
   }
 
-  /** After a jump, the photos of the two frames shown last other than the one at `t` (those are its own); none while the playhead moves on. */
+  /** After a jump, the photos of the two frames shown last other than the one at `t` (those are its own); none while playback moves on. */
   private recentAt(t: number): Set<string> {
     if (!this.jumped) return new Set();
     const now = this.neededAt(t);
