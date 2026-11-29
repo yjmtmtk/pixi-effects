@@ -170,7 +170,7 @@ Per-letter / per-word / per-line animation in one call: `...animateText(text, st
 
 ## Assets
 
-`assets: [{ name, src }]` in `movie.init` (images, audio, video). `src` may be a URL or a `data:`/`blob:` URL (e.g. `canvas.toDataURL()`).
+`assets: [{ name, src }]` in `movie.init` (images, audio, video). `src` may be a URL, a `data:`/`blob:` URL (e.g. `canvas.toDataURL()`) or a `Blob` / `File` (a file the user picked). Photos over `movie.init({ imageMemory })` (MB; default 1024, 384 on a phone) load near their turn: give each photo layer a `duration`.
 
 ## Movie API
 

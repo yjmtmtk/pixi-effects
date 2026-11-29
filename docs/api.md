@@ -40,7 +40,7 @@ interface MovieOptions {
   frameRate?:  number;              // fps             (default 30)
   background?: string;              // CSS color hex   (default '#000000')
   canvas?:     HTMLCanvasElement;   // existing canvas to render into; otherwise PixiJS creates one
-  assets?:     AssetSpec[];         // [{ name, src }]
+  assets?:     AssetSpec[];         // [{ name, src }]: src is a URL (data: and blob: too) or a Blob / File (see DSL reference: Assets)
   composition?: CompositionSpec;    // root composition (see DSL reference)
   vars?:       Record<string, number | string>;   // named values the composition reads: a number as a name in an expression, any as {name} in a string (see Variables)
   loop?:       boolean;             // start with movie.loop on: playing goes back to the start at the end (default false, like a <video>)
@@ -48,6 +48,7 @@ interface MovieOptions {
   poster?:     number;              // seconds: the frame shown before play (negative: from the end), see movie.poster
   motionBlur?: boolean | number | { samples?: number; shutter?: number };   // blur for render() / snapshot() / contactSheet(), not live playback; see Motion blur
   loader?:     HTMLElement | string | false;   // the page's loader (see pixi-effects/loader.css): shows how far init is (a bar, "BUILDING LAYERS 62%"), faded out when ready, stopped if init fails; default: a .pe-loader next to the canvas
+  imageMemory?: number;             // MB of decoded photos kept at once (default 1024 on a desktop, 384 on a phone or tablet); over it, photos load near their turn (see DSL reference: Assets)
 }
 ```
 
@@ -89,9 +90,9 @@ Variables are declared in `init({ vars: { title: 'NORD', shift: 0 } })` and read
 movie.vars                                         // the current values (a copy)
 await movie.setVars({ shift: 40 });                // the declared names only (others: ignored with a did-you-mean); the same values: nothing happens
 await movie.resize(1080, 1920);                    // the movie's size; W / H / GW / GH follow. Beats a width / height the composition names
-await movie.rebuild({ composition, vars, width, height });   // the general form: any of the four; `composition` replaces the whole spec (your layout function, called again)
+await movie.rebuild({ composition, vars, width, height, assets });   // the general form: any of these; `composition` replaces the whole spec (your layout function, called again)
 // all three resolve to a report, and fire 'rebuilt' with it:
-interface RebuildReport { reason: 'vars' | 'resize' | 'rebuild'; ms: number; audio: 'reused' | 'mixed' | 'none'; frame: number; playing: boolean; unchanged?: true }
+interface RebuildReport { reason: 'vars' | 'resize' | 'rebuild'; ms: number; audio: 'reused' | 'mixed' | 'none'; frame: number; playing: boolean; unchanged?: true; assets?: { added: string[]; removed: string[] } }
 ```
 
 - The new composition is built while the old one goes on; at the swap the movie keeps doing what it is doing at that moment: the same frame, playing or paused (a `pause()`, a seek or a `play()` you made during the build is kept), the poster if it was shown. A playing movie whose sound is unchanged (`audio: 'reused'`) is not stopped at all: the frame clock and the sound go on and only the picture is swapped, so rebuilds in a row (a pointer) do not hold the playhead back. When the sound changed, the movie stops and plays on from the same frame with the new sound. A `playUntil()` in flight ends. The canvas changes size at the swap, not before. A `render()` or `peek()` in flight is not interrupted: the swap waits for it.
@@ -99,6 +100,11 @@ interface RebuildReport { reason: 'vars' | 'resize' | 'rebuild'; ms: number; aud
 - Calls that arrive during a rebuild are joined: at most one rebuild runs and one waits, with the latest values. Safe to call from `pointermove` or `scroll`: a rebuild that leaves the sound alone takes tens of milliseconds (11 to 42 ms on four gallery pieces), one that mixes the sound again 0.6 to 0.8 s, so a slider that changes the sound will lag behind the hand.
 - A rebuild builds every layer again, **except a `scene3d` or `scene2d` layer that did not change**: one with a `name`, the same `setup` function, the same size and options keeps its scene, so `setup` does not run again and a model is not loaded again. `update` is the new composition's own and runs on the kept scene. A layer with no `name`, another size or another `setup`, or `reuse: false` is built again (the old one is destroyed once, when the swap is done; a rebuild that fails leaves the old one untouched). Put what must follow a variable in `update` or in keyframes, not in `setup`; a `setup` that reads `movie.vars` needs `reuse: false`. A model still loads again when the composition changes (`rebuild({ composition })` with a new `setup` function).
 - A rebuild that fails (a bad expression, a missing asset, a size that is not pixels) rejects, emits `error` with `where: 'rebuild'`, and the movie goes on with what it had. A `destroy()` during a rebuild ends it the same way.
+- **`assets` is the whole new list**, as in `movie.init({ assets })`: an app that lets the user add and remove photos rebuilds instead of making a new `Movie`. An asset with the same name and the same `src` (`===`; a Blob or a File by identity: pass the same objects again) is kept as it is loaded. An added one loads while the old composition plays; a removed one is let go after the swap. A changed `src` is a removal and an addition. `report.assets` names them (a replaced asset is in both); it is there only when you passed `assets`.
+  - The photos' budget is counted again with the new list. When the new list is over `imageMemory`, the photos start to stream, and the photos that were in `Assets` leave it; a rebuild never stops them streaming.
+  - Until the swap, the composition on stage keeps the old assets, and so does `Assets.get(name)`: the page's names move at the swap. `ctx.texture(name)` in the new tree's setup sees the new list.
+  - A composition that still names a removed asset fails as at init: the old composition and its assets stay.
+  - A rebuild that removes or replaces an asset, or makes the photos start to stream, builds every scene2d and scene3d layer again (their `setup` runs again). A replaced sound is mixed again.
 - To follow a window: observe a CSS-sized box around the canvas, not the canvas itself (the movie sets the canvas's pixel size): `new ResizeObserver(() => movie.resize(Math.round(box.clientWidth * devicePixelRatio), Math.round(box.clientHeight * devicePixelRatio))).observe(box)` (the `liquid-layout` recipe).
 
 ### `movie.snapshot(frame?, options?): Promise<Blob | string>`
@@ -116,7 +122,7 @@ thumbnail(frame: number, options?: { width?: number; scale?: number }): Promise<
 movie.thumbnailsOff   // null, 'video' or 'variables'
 ```
 
-A small picture of any frame, made **without moving the playhead or changing what is on the canvas**, also while the movie plays (a seek-bar preview): the scene is put on that moment, drawn, copied and put back inside one task, so the browser never shows the in-between. It is the picture `snapshot()` gives at that size, without motion blur. It gives `null` when it cannot be made right now (a seek, a render or another thumbnail is running; ask again) and always when `movie.thumbnailsOff` is set: `'video'` for a movie with a video layer (the footage would have to seek twice), `'variables'` for a movie that declares variables. The player bar uses it for `thumbnails: true`.
+A small picture of any frame, made **without moving the playhead or changing what is on the canvas**, also while the movie plays (a seek-bar preview): the scene is put on that moment, drawn, copied and put back inside one task, so the browser never shows the in-between. It is the picture `snapshot()` gives at that size, without motion blur. It gives `null` when it cannot be made right now (a seek, a render or another thumbnail is running; ask again), when a photo of that frame is not loaded yet (over `imageMemory`: it starts loading it, so the next ask finds it), and always when `movie.thumbnailsOff` is set: `'video'` for a movie with a video layer (the footage would have to seek twice), `'variables'` for a movie that declares variables. The player bar uses it for `thumbnails: true`.
 
 ### `movie.contactSheet(options?): Promise<Blob | string>`
 
@@ -371,7 +377,7 @@ movie.off(event, fn): this
 | `'pause'`   | none                                              | when `pause()` actually transitions from playing      |
 | `'renderprogress'`| `{ progress: number; frame: number; totalFrames: number }` | during `render()`, once per encoded frame; `progress` 0 to 1 |
 | `'loadprogress'` | `{ stage: 'assets' \| 'build' \| 'sound' \| 'frames'; loaded: number; total: number; progress: number }` | during `init()`, after each asset and each layer built, once the sound is mixed; `progress` is 0 to 1 for the whole init. The page's `.pe-loader` already shows it; `movie.loadStages` gives the milliseconds per stage afterwards |
-| `'seeking'` / `'seeked'` | `{ frame, totalFrames }` (the frame it lands on) | a `gotoFrame()` to another frame starts / has finished. NOT emitted for playback ticks, `render()`, `snapshot()` or `contactSheet()` |
+| `'seeking'` / `'seeked'` | `{ frame, totalFrames }` (the frame it lands on; a seek overtaken by a newer one while its photos loaded says the frame it was asked for, then the newer one says its own) | a `gotoFrame()` to another frame starts / has finished. NOT emitted for playback ticks, `render()`, `snapshot()` or `contactSheet()` |
 | `'ended'`   | none                                              | playback ran off the end (after `'pause'`); pausing by hand does not emit it |
 | `'volumechange'` | `{ volume: number; muted: boolean }`         | `volume` or `muted` really changed (clamping counts) |
 | `'loopchange'` | `{ loop: boolean }`                            | `movie.loop` really changed (the first value from `init({ loop })` is not a change) |
@@ -400,6 +406,7 @@ The names are the ones an HTML5 `<video>` uses, so a player written for `<video>
 | `timeline`       | `Timeline \| null`              | the movie's timeline (advanced): `time(t)`, `duration()`, `segments()` |
 | `vars`           | `Record<string, number \| string>` | the current variable values (a copy) |
 | `stops`          | `Stop[]`  | the composition's stops: named times (see Presentations); empty for an ordinary movie |
+| `imageMemory`    | `number \| null` | the MB of decoded photos kept at once in use (`init({ imageMemory })`, else the device's default); null before init and after `destroy()` |
 
 ### Presentations: `stops` and `pixi-effects/present`
 

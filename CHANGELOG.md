@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **Many photos no longer fill the memory: `movie.init({ imageMemory })`.** When the decoded photos (png, jpg, webp, avif, gif, bmp; 4 bytes a pixel) are more than `imageMemory` megabytes, each loads near its turn (3 s ahead) and is released after. The default is 1024 MB on a desktop and 384 MB on a phone or tablet (iOS Safari reloads a page that uses too much); a number you write is used on every device. `movie.imageMemory` says the number in use. A film under the budget loads as before, every asset in PixiJS's `Assets`. The picture is the same either way: export, seeks, playback, snapshots and contact sheets wait for the photos they draw.
+  - A photo's time on screen is its image layer's lifespan: a layer without `duration` lasts to its parent's end. Photos on screen together all stay loaded, even over the budget, and one warning says so; it names the layers among them that have no `duration`.
+  - Kept loaded for the whole movie: a photo inside a composition with its own time, a luma map, a photo read by scene2d's `ctx.texture`, and pictures that are not photos. They count against the budget.
+  - While the photos stream, `Assets.get(name)` of a photo gives nothing; an image layer, a luma map and `ctx.texture` reach it. A photo no layer shows is not loaded until one of them asks.
+  - `check` prints an `images` line: how many photos, their size if all loaded, the budget, how many stream, the most loaded at once and when, and what is kept loaded and why. A film under this desktop's default that a phone would stream gets one line saying so.
+  - `movie.thumbnail(frame)` gives `null` when a photo of that frame is not loaded yet, and starts loading it: the next hover shows it.
+- **An asset's `src` may be a `Blob`, a `File` or a `blob:` URL** (`{ name: 'p1', src: file }` from an `<input type="file">`). The kind comes from the name when it says (the extension, a data URL's MIME), otherwise from the MIME: a Blob's `type`, or what a fetch of the URL returns. A `blob:` URL used to be refused, since it has no extension. The library makes the object URLs it needs and revokes them; a photo given as a Blob keeps its object URL for the page's life once it is in `Assets`. A streamed photo given as a File is read again from the file at its turn.
+- **`movie.rebuild({ assets })` adds, removes and replaces assets without a new `Movie`.** `assets` is the whole new list, as in `init`. The same name with the same `src` (`===`; a Blob by identity) is kept as loaded; an added asset loads while the old composition plays; a removed one is let go after the swap. The budget is counted again, and the photos start to stream when the new list is over it. `RebuildReport.assets` is `{ added, removed }` (a replaced asset is in both). Until the swap, the composition on stage and `Assets.get(name)` keep the old assets.
+- **Clearer errors about assets:**
+  - A layer that names an asset the movie does not have says `layer "photo 11": no asset named "p11" (assets: p0, …, p10) — did you mean "p1"?: list it in movie.init({ assets }) or movie.rebuild({ assets })`. It was PixiJS's "Asset id … was not found in the Cache" and then a TypeError that named nothing.
+  - A photo that cannot be loaded names the asset and its source: `image asset "p8" (media/photo8.png) could not be loaded: …`, the same at init and during playback.
+  - A Blob, a `blob:` URL or a URL with no extension whose MIME the library cannot use names the asset, the MIME and the formats it takes.
+  - A photo the page unloaded itself (`Assets.unload`) says to load it again before the movie draws it.
+  - A photo whose URL the page already loaded through `Assets` as something else (a text, a JSON) says to unload it or give the asset another `src`.
+- **An image layer built again with another `scaleMode` draws with it on WebGL** (`setVars`, `rebuild`). The texture already on the GPU kept its old filter.
+- **`seeked` of a seek overtaken by a newer one says the frame it was asked for.** While photos load, a seek that is overtaken lands nowhere itself; the newer seek's `seeked` follows with the frame it lands on.
+
 ## 1.4.0
 
 - **The way in from GitHub is shorter (README + AGENTS.md: 27 KB → 15 KB).** `AGENTS.md` is now what an agent asked for a video needs (read the quick start and the skill, the four commands, the sandbox rule); how to change the library moved to `docs/development.md` (`CLAUDE.md` loads both). The README's "For AI agents" tour of every command is a paragraph (each command's `--help` has the options) and the 3D import map is in the API reference. Measured with fresh Opus agents given "Use https://github.com/yjmtmtk/pixi-effects to make a video: …" on eight briefs, old entry vs new (both with the new skill): 14% less time and 14% less cost, the same films (no problem or warning in any of the 16).
