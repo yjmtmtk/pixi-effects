@@ -30,7 +30,9 @@
        event), fetches(name) (how often the page fetched that photo's URL), sleep(ms), rebuildWith(k, opts) (movie.rebuild({ assets, composition })
        with the first k photos, the same sources again: see its comment; it gives { report, error }), initErrorFor(asset) (what init of a
        movie whose image layer names an asset it does not have throws), urlOf(name) (the URL the resolver knows a name by), answers(url)
-       (whether a fetch of it answers), cached(name) (what the cache holds under a name, or null). -->
+       (whether a fetch of it answers), cached(name) (what the cache holds under a name, or null), holdNextConstruct() / holdNextLoad() (the next
+       build of a composition / decode of a photo waits; each gives release()), __assets / __composition (what init was given), loaderHas(url)
+       (whether Assets' loader holds a load of that file). ?pagejson=1: the page loads media/data.json through Assets itself before init. -->
   <canvas id="stage" width="320" height="180"></canvas>
   <canvas id="second" width="320" height="180"></canvas>
   <script>
@@ -86,7 +88,7 @@
     // (one function for every composition made: a rebuild may take the scene2d layer over, as it does for the same setup)
     const readerSetup = (ctx) => { const s = new Sprite(ctx.texture('p3')); s.width = 60; s.height = 60; ctx.root.addChild(s); return { objects: { s } }; };
     // the composition of `count` photos (one image layer each, at i * 0.5 s) with what the query adds; `sound`: the audio layer of 'tone'
-    const compose = (count, sound = q.get('sound') === 'bloburl') => {
+    const compose = (count, sound = q.get('sound') === 'bloburl', late = q.has('late')) => {
       const layers = Array.from({ length: count }, (_, i) => ({ type: 'image', name: `photo ${i}`, asset: `p${i}`, at: i * 0.5, ...(q.has('noduration') ? {} : { duration: 0.5 }), initial: { scale: 'cover' } }));
       // ?atonce=1: photos 0 to 5 are all on screen for the whole movie (six of 16 KB at once, over 0.05 MB)
       if (q.has('atonce')) for (let i = 0; i < 6; i++) Object.assign(layers[i], { at: 0, duration: end });
@@ -102,7 +104,7 @@
       }
       if (q.has('vars')) layers[2].initial = { scale: 'cover', tint: '{tint}' };   // a film var: photo 2 is tinted
       if (q.has('nearest')) { if (q.get('nearest') === 'var') layers[5].scaleMode = '{mode}'; else if (q.get('nearest') !== 'linear') layers[5].scaleMode = 'nearest'; }
-      if (q.has('late')) {
+      if (late) {
         // a scene2d layer that asks for p0 (or the photo ?late= names) only in update(), first at 3 s (frame 90; p0's own layer ended at
         // 0.5 s, so it is not resident then)
         const lateName = q.get('late') === '1' ? 'p0' : q.get('late');
@@ -127,6 +129,7 @@
     const toneUrl = async () => URL.createObjectURL(await (await fetch('media/tone.wav')).blob());
     if (q.get('sound') === 'bloburl') assets.push({ name: 'tone', src: await toneUrl() });
     if (q.has('json')) assets.push({ name: 'data', src: 'media/data.json' });   // not a picture, a sound or a video: PixiJS's JSON loader takes it
+    if (q.has('pagejson')) await Assets.load('media/data.json');               // ?pagejson=1: the page loaded that file itself before init
     if (q.has('dup')) assets.push({ name: 'again', src: assets[0].src });   // p0's file under a second name, no layer showing it
     if (q.has('other')) {
       // a picture that is not a photo (an SVG) and a video, both as Blobs, no layer showing them: loaded whole through Assets
@@ -229,7 +232,7 @@
         if (opts.sound) after.push({ name: 'tone', src: await toneUrl() });
         const sound = after.some(a => a.name === 'tone');
         try {
-          const report = await movie.rebuild({ assets: [...(keep ? extrasBefore : []), ...photos, ...after], composition: compose(opts.layers ?? k, sound) });
+          const report = await movie.rebuild({ assets: [...(keep ? extrasBefore : []), ...photos, ...after], composition: compose(opts.layers ?? k, sound, opts.late !== false && q.has('late')) });
           return { report, error: null };
         } catch (e) { return { report: null, error: String(e && e.message || e) }; }
       };
@@ -238,6 +241,19 @@
         try { await m.init({ canvas: document.getElementById('second'), width: 320, height: 180, duration: 1, assets: [], composition: { layers: [{ type: 'image', asset }] } }); m.destroy(); return null; }
         catch (e) { return String(e && e.message || e); } };
       window.urlOf = (name) => Assets.resolver.resolve(name)?.src ?? null;
+      // the next build of a composition waits until release() (a rebuild's new list is loaded then; its swap has not come)
+      window.holdNextConstruct = () => new Promise((entered) => {
+        const build = movie._construct.bind(movie);
+        movie._construct = (...a) => { movie._construct = build; return new Promise((go) => entered(() => go(build(...a)))); };
+      });
+      // the next photo the movie decodes waits until release() (a rebuild is loading its new list then)
+      window.holdNextLoad = () => new Promise((entered) => {
+        const ops = movie._assets.ops, load = ops.load;
+        ops.load = (...a) => { ops.load = load; return new Promise((go) => entered(() => go(load(...a)))); };
+      });
+      window.__assets = assets;
+      window.__composition = composition;
+      window.loaderHas = (url) => Object.keys(Assets.loader.promiseCache).some(k => k.endsWith(url));
       window.answers = (url) => fetch(url).then(() => true, () => false);
       window.cached = (name) => (Cache.has(name) ? Cache.get(name) : null);
       window.stats = () => movie.imageStats;

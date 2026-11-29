@@ -984,6 +984,8 @@ export interface CompositionShape {
   renderer?: import('pixi.js').Renderer;
   /** The movie's photo streamer, on the root shape only, when the photos are over `imageMemory`: an image layer takes its texture from it. */
   images?: import('./core/ImageStreamer').ImageStreamer;
+  /** On the root shape only: the movie's assets by name, as this tree finds them (see core/assetLookup.ts). */
+  assets?: import('./core/assetLookup').AssetLookup;
   /** On the root shape only, while the movie draws a thumbnail (drawn and put back within one task): a layer does not wait for a load then. */
   drawingThumbnail?: boolean;
 }

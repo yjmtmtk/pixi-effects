@@ -468,14 +468,16 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     for (const set of this.shown) swap(set);
   }
 
+  /** What it holds now: the assets of the list (a retired one, still shown until a rebuild's swap, is only in the resident counts). */
   get stats(): ImageStreamerStats {
     let totalBytes = 0;
     let residentCount = 0;
     for (const e of this.entries.values()) {
-      totalBytes += e.bytes;
+      if (!this.retired.has(e.name)) totalBytes += e.bytes;
       if (e.source) residentCount++;
     }
-    const pinned = [...this.ownPins, ...[...this.planPins].filter(([name]) => !this.ownPins.has(name) && this.entries.has(name))].map(([name, reason]) => ({ name, reason }));
+    const listed = (name: string) => this.entries.has(name) && !this.retired.has(name);
+    const pinned = [...[...this.ownPins].filter(([name]) => listed(name)), ...[...this.planPins].filter(([name]) => !this.ownPins.has(name) && listed(name))].map(([name, reason]) => ({ name, reason }));
     return {
       budgetMB: this.budgetMB,
       totalBytes,
@@ -484,7 +486,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       residentCount,
       peakBytes: this.peakBytes,
       peakAt: this.peakAt,
-      streamed: this.entries.size - pinned.length,
+      streamed: this.entries.size - this.retired.size - pinned.length,
       pinned,
       loads: this.loads,
     };

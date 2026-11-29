@@ -911,26 +911,24 @@ runFilms('Media: rebuild({ assets }) adds, removes and replaces assets in place'
   }, 300_000);
 
   for (const mem of ['', '&mem=0.05'])
-  it(`removed but named (${mem || 'under the budget'}): the rebuild fails as an unknown asset fails init; the old composition stays, with every asset`, async () => {
+  it(`removed but named (${mem || 'under the budget'}): the rebuild fails with the sentence of an unknown asset; the old composition stays, with every asset`, async () => {
     const want = await reference();
     const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
-      const init = await initErrorFor('nothing-of-that-name');
       const r = await rebuildWith(11, { layers: 12 });            // p11 removed, still named by a layer
       const errors = window.__errors.slice(), frames = await framesAt([0, 172]), total = stats().totalBytes, p11 = hasAsset('p11');
       const again = await rebuildWith(11);
-      return { init, r, errors, frames, total, p11, again, logs: window.__logs };
+      return { r, errors, frames, total, p11, again, logs: window.__logs };
     })()`), { query: mem.slice(1) });
-    expect(r.init).toBeTruthy();
     expect(r.r.report).toBeNull();
-    expect(r.r.error, 'the error init gives').toBe(r.init);
+    const names = Array.from({ length: 11 }, (_, i) => `p${i}`).join(', ');
+    expect(r.r.error).toBe(`pixi-effects: layer "photo 11": no asset named "p11" (assets: ${names}) — did you mean "p1"?: list it in movie.init({ assets }) or movie.rebuild({ assets })`);
     expect(r.errors.map((e: { where: string }) => e.where)).toEqual(['rebuild']);
     expectFrames(r.frames, [0, 172], want, 'the old composition, p11 at 172');
     expect(r.total).toBe(12 * PHOTO);
     expect(r.p11, 'under the budget p11 is in Assets again').toBe(mem === '');
     expect(r.again.error).toBeNull();
     expect(r.again.report.assets).toEqual({ added: [], removed: ['p11'] });
-    // PixiJS says each name it does not find; nothing else is said
-    expect(r.logs.filter((l: string) => !/Asset id (nothing-of-that-name|p11) was not found in the Cache/.test(l))).toEqual([]);
+    expect(r.logs).toEqual([]);
   }, 300_000);
 
   for (const mem of ['', '&mem=0.05'])
@@ -1032,5 +1030,185 @@ runFilms('Media: rebuild({ assets }) adds, removes and replaces assets in place'
     expect(r.noName).toBe('pixi-effects: movie.rebuild({ assets }): each asset is { name, src }, as in movie.init({ assets }); got {"src":"a.png"}');
     expect(r.twice).toBe('pixi-effects: movie.rebuild({ assets }): the name "p0" is given twice; give each asset a name of its own');
     expect(r.total).toBe(12 * PHOTO);
+  }, 120_000);
+});
+
+// What the review of Task 6 asked for: until the swap the tree on stage finds the assets it was built with (a by-name reader such as a
+// scene2d update() or a luma map read at its first draw sees neither a replaced photo early nor a removed one gone); an unknown asset
+// says which ones there are (ruling R21); a name is taken out of Assets only while it names this movie's asset; a non-photo the page loaded
+// itself is not unloaded; photos the new tree does not show leave the streamer; a failed rebuild after streaming turned on, a rebuild queued
+// behind another, destroy() while a rebuild loads.
+runFilms('Media: rebuild({ assets }), the review round', () => {
+  it('an image layer naming an asset the movie does not have stops init with one sentence that names the layer and the asset', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<string>(`initErrorFor('nope')`), { query: '' });
+    expect(r).toBe('pixi-effects: unnamed image layer: no asset named "nope": list it in movie.init({ assets }) or movie.rebuild({ assets })');
+  }, 120_000);
+
+  for (const mem of ['', '&mem=0.05'])
+  it(`a scene2d update() of the tree on stage reads a replaced photo by name: the old picture until the swap, the new one after (${mem || 'under the budget'})`, async () => {
+    const old = await reference('late=p0');
+    const want = await reference('late=p0&hue=0:200');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      await movie.gotoFrame(100);
+      const held = holdNextConstruct();
+      const rebuilt = rebuildWith(12, { replace: { p0: 200 } });
+      const go = await held;                                      // the new list is loaded; the swap has not come
+      const during = await frameAt(100);
+      movie.play();
+      startRecording();
+      while (movie.currentFrame < 115) await sleep(5);
+      const played = stopRecording();
+      movie.pause();
+      const stats = window.stats();
+      go();
+      const res = await rebuilt;
+      return { during, played, stats, res, after: await frameAt(100), logs: window.__logs, errors: window.__errors };
+    })()`), { query: `late=p0${mem}` });
+    expect(r.res.error).toBeNull();
+    expect(r.during.h, 'the old picture before the swap').toBe(old[100]!.h);
+    expect(r.played.length).toBeGreaterThan(3);
+    expectRecorded(r.played, old, 'playing before the swap');
+    expect(JSON.stringify(r.stats), 'no retired key in the stats').not.toContain('\\u0000');
+    expect(r.after.h, 'the new picture after it').toBe(want[100]!.h);
+    expect(r.errors).toEqual([]);
+    expect(r.logs.filter((l: string) => !l.includes('was first called in update()'))).toEqual([]);
+  }, 300_000);
+
+  for (const mem of ['', '&mem=0.1'])
+  it(`a luma map replaced before its transition's first draw: the tree on stage draws the old map until the swap (${mem || 'under the budget'})`, async () => {
+    const old = await reference('pins=1');
+    const want = await reference('pins=1&hue=2:200');
+    const frames = [35, 45, 55];
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const held = holdNextConstruct();
+      const rebuilt = rebuildWith(12, { replace: { p2: 200 } });
+      const go = await held;
+      const during = await framesAt(${JSON.stringify(frames)});
+      go();
+      const res = await rebuilt;
+      return { during, res, after: await framesAt(${JSON.stringify(frames)}), logs: window.__logs };
+    })()`), { query: `pins=1${mem}` });
+    expect(r.res.error).toBeNull();
+    expectFrames(r.during, frames, old, 'before the swap');
+    expectFrames(r.after, frames, want, 'after the swap');
+    expect(r.logs, 'no "not a built-in map" warning').toEqual([]);
+  }, 300_000);
+
+  for (const mem of ['', '&mem=0.05'])
+  it(`a photo removed while a scene2d update() of the tree on stage reads it: no throw, no warning, the old picture until the swap (${mem || 'under the budget'})`, async () => {
+    const old = await reference('late=p11');
+    const want = await reference('n=11&dur=6');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      await movie.gotoFrame(100);
+      const held = holdNextConstruct();
+      const rebuilt = rebuildWith(11, { late: false });
+      const go = await held;
+      const during = await framesAt([100, 110]);
+      go();
+      const res = await rebuilt;
+      return { during, res, after: await frameAt(100), logs: window.__logs, errors: window.__errors };
+    })()`), { query: `late=p11${mem}` });
+    expect(r.res.error).toBeNull();
+    expect(r.res.report.assets).toEqual({ added: [], removed: ['p11'] });
+    expectFrames(r.during, [100, 110], old, 'before the swap');
+    expect(r.after.h, 'after it, the film of 11 photos').toBe(want[100]!.h);
+    expect(r.errors).toEqual([]);
+    expect(r.logs.filter((l: string) => !l.includes('was first called in update()'))).toEqual([]);
+  }, 300_000);
+
+  it('two movies share p0: one replaces it, then the other removes it; the first draws its new p0 on every rebuild after, and nothing is said', async () => {
+    const want = await reference('hue=0:200');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const a = await rebuildWith(12, { replace: { p0: 200 } });
+      const b = await movie2.rebuild({ assets: __assets.filter(x => x.name !== 'p0'), composition: { layers: __composition.layers.filter(l => l.asset !== 'p0') } })
+        .then(r => r.assets, e => e.message);
+      const again = await movie.rebuild().then(() => null, e => e.message);
+      return { a: a.error, b, again, first: await frameAt(7), second: await colour2At(22), logs: window.__logs };
+    })()`), { query: 'two=1' });
+    expect(r.a).toBeNull();
+    expect(r.b).toEqual({ added: [], removed: ['p0'] });
+    expect(r.again, 'the first movie rebuilds').toBeNull();
+    expect(r.first.h).toBe(want[7]!.h);
+    expect(r.second).toEqual((await reference())[22]!.c);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('a file that is not a photo which the page loaded itself is not unloaded when the movie removes it; one the movie loaded is', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const r = await rebuildWith(12, { extras: false });
+      return { removed: r.report.assets.removed, loaded: loaderHas('media/data.json'), named: cached('data') };
+    })()`), { query: 'json=1&pagejson=1' });
+    expect(r).toEqual({ removed: ['data'], loaded: true, named: null });
+    const own = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const r = await rebuildWith(12, { extras: false });
+      return { removed: r.report.assets.removed, loaded: loaderHas('media/data.json'), named: cached('data') };
+    })()`), { query: 'json=1' });
+    expect(own).toEqual({ removed: ['data'], loaded: false, named: null });
+  }, 120_000);
+
+  it('photos kept in the list that the new tree does not show leave the streamer for Assets, whole, kept loaded', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const r = await rebuildWith(12, { layers: 9 });
+      return { r, stats: stats(), p9: hasAsset('p9'), p8: hasAsset('p8'), logs: window.__logs };
+    })()`), { query: 'mem=0.1' });                                 // (room beside the three held whole: 48 KB of 0.1 MB)
+    expect(r.r.error).toBeNull();
+    expect(r.r.report.assets).toEqual({ added: [], removed: [] });
+    expect(r.stats.streamed).toBe(9);
+    expect(r.stats.pinned).toEqual(['p9', 'p10', 'p11'].map(name => ({ name, reason: 'shown by no image layer' })));
+    expect(r.stats.totalBytes).toBe(12 * PHOTO);
+    expect(r.stats.reservedBytes, 'held whole, counted against imageMemory').toBe(3 * PHOTO);
+    expect([r.p9, r.p8]).toEqual([true, false]);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('a rebuild that fails after the new list went over the budget leaves the movie as it was: no streaming, its photos in Assets, its frames', async () => {
+    const want = await reference('n=2&dur=6');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const failed = await rebuildWith(11, { layers: 12 });       // 11 photos, over the budget; a layer names p11, which the list does not have
+      const after = stats(), p0 = hasAsset('p0'), frames = await framesAt([0, 20, 40]);
+      const ok = await rebuildWith(12);
+      return { failed: failed.error, after, p0, frames, ok: ok.error, streaming: stats().streaming, logs: window.__logs };
+    })()`), { query: 'n=2&dur=6&mem=0.15' });
+    expect(r.failed).toMatch(/^pixi-effects: layer "photo 11": no asset named "p11"/);
+    expect(r.after).toMatchObject({ streaming: false, totalBytes: 2 * PHOTO });
+    expect(r.p0).toBe(true);
+    expectFrames(r.frames, [0, 20, 40], want, 'after the failed rebuild');
+    expect(r.ok).toBeNull();
+    expect(r.streaming).toBe(true);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('a rebuild with assets asked while another runs is run after it, from the list that one left', async () => {
+    const want = await reference('n=15');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const held = holdNextConstruct();
+      const first = rebuildWith(13);
+      const go = await held;                                      // the first runs
+      const second = rebuildWith(15);                             // asked meanwhile: queued
+      await sleep(50);
+      go();
+      const [a, b] = await Promise.all([first, second]);
+      return { a: a.report && a.report.assets, b: b.report && b.report.assets, frames: await allFrames(), logs: window.__logs };
+    })()`), { query: 'n=12&dur=7.5&mem=0.05' });
+    expect(r.a).toEqual({ added: ['p12'], removed: [] });
+    expect(r.b).toEqual({ added: ['p13', 'p14'], removed: [] });
+    expectFrames(r.frames, Array.from({ length: 226 }, (_, f) => f), want, 'after both');
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  it('destroy() while a rebuild loads its new list: the rebuild fails with a sentence, nothing is left unhandled', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const held = holdNextLoad();
+      const rebuilt = rebuildWith(12, { replace: { p0: 200 } });  // (a colour no photo has: decoded, not found in the cache)
+      const go = await held;                                      // decoding the new p0
+      await movie.destroy();
+      go();
+      const res = await rebuilt;
+      await sleep(300);
+      return { error: res.error, stats: movie.imageStats, logs: window.__logs };
+    })()`), { query: '' });
+    expect(r.error).toBe('pixi-effects: the movie was destroyed while it was being rebuilt');
+    expect(r.stats).toBeNull();
+    expect(r.logs.filter((l: string) => /^(unhandled|uncaught)/.test(l))).toEqual([]);
   }, 120_000);
 });

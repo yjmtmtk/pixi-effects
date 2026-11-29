@@ -5,6 +5,7 @@ import type { AssetSpec } from '../types';
 import { AUDIO_FORMATS, MB, SOUND_EXTENSIONS, kindFromMime, kindFromName, photoBytes, unknownKindMessage, type AssetKind } from './imageBudget';
 import { ImageStreamer, photoLoadError, type TextureOps } from './ImageStreamer';
 import { quietUnbind } from './quietUnbind';
+import type { AssetBinding, AssetLookup } from './assetLookup';
 
 export interface AudioAssetData {
   audioBuffer: AudioBuffer;
@@ -175,10 +176,10 @@ function assetsEntry(name: string, r: ResolvedSource): { alias: string; src: str
  */
 interface HeldPhoto { width: number; height: number; bytes: number; again: string | Blob; texture: Texture | null }
 /**
- * An asset of the list that is not a photo: the URL Assets loaded it from (and its loader cache key), the object URLs made for it, and
- * whether its URL was added to the resolver as a name of its own (a rebuild loads an added asset by its URL).
+ * An asset of the list that is not a photo: what Assets loaded (`value`), the URL it loaded it from (and its loader cache key), the object
+ * URLs made for it, and whether its URL was added to the resolver as a name of its own (a rebuild loads an added asset by its URL).
  */
-interface HeldOther { key: string; url: string; image: boolean; made: string[]; byUrl: boolean }
+interface HeldOther { key: string; url: string; value: unknown; image: boolean; made: string[]; byUrl: boolean }
 interface Held { src: AssetSpec['src']; photo: HeldPhoto | null; other: HeldOther | null }
 
 /** The movie's assets: what init made of `movie.init({ assets })`, and what a rebuild with a new list goes on from. */
@@ -198,6 +199,46 @@ export interface AssetState {
   budget: { mb: number };
   ops: TextureOps<Texture, TextureSource>;
   audioContext: AudioContext;
+  /** While a rebuild loads a new list: the streamed photos it took off their names, by the key the tree on stage finds each under. */
+  retired: Map<string, string> | null;
+}
+
+/**
+ * How a tree finds the assets of a list: a streamed photo by its key in the streamer (a retired one by the key it is kept under), a photo
+ * held whole and any other asset by what Assets loaded for it. A name the list does not have is looked for in Assets (the page may have
+ * put it there itself), unless the list it replaced had it (`removed`).
+ */
+function lookupOver(list: () => Map<string, Held>, streamer: () => ImageStreamer | null, retired: () => Map<string, string> | null, removed: ReadonlySet<string>): AssetLookup {
+  const fromCache = (name: string): AssetBinding | null => (Cache.has(name) ? { value: Cache.get(name) } : null);
+  return {
+    get(name) {
+      const h = list().get(name);
+      if (!h) return removed.has(name) ? null : fromCache(name);
+      if (!h.photo) return { value: h.other!.value };
+      const key = retired()?.get(name);
+      if (key !== undefined) return { key };
+      if (streamer()?.has(name)) return { key: name };
+      const texture = h.photo.texture;
+      return texture && !texture.destroyed ? { value: texture } : fromCache(name);   // (page code unloaded it, maybe loaded it again by name)
+    },
+    names: () => [...list().keys()],
+  };
+}
+
+/** How the trees of a movie find its assets: always the movie's list as it is now. */
+export function lookupOf(state: AssetState): AssetLookup {
+  return lookupOver(() => state.held, () => state.streamer, () => state.retired, new Set());
+}
+
+/** The loader cache keys of the assets that are not photos which this library loaded (not the page's own): a rebuild may unload them. */
+const libraryOthers = new Set<string>();
+
+/** Loads Assets entries by `keys`, marking the loader cache keys that the load made (not found there before) as the library's. */
+async function loadMarked<T>(load: () => Promise<T>, keys: string[]): Promise<T> {
+  const fresh = keys.filter(key => !Assets.loader.promiseCache[key]);
+  const out = await load();
+  for (const key of fresh) if (Assets.loader.promiseCache[key]) libraryOthers.add(key);
+  return out;
 }
 
 /**
@@ -500,29 +541,6 @@ async function handOver(key: string | Blob, named: Photo[], d: Decoded, ops: Tex
 }
 
 /**
- * The photos a streamer holds that no layer took (page code or a free-box layer may read them by name) leave it (spec §2): one still in
- * Assets stays there, the others are loaded whole into Assets, as under the budget. Each is listed in `unshown`; each texture loaded is
- * pushed to `loaded` as it lands.
- */
-async function moveUntaken(s: ImageStreamer, held: Map<string, Held>, owner: AssetState, unshown: AssetState['unshown'], loaded: Array<{ name: string; texture: Texture }> = []): Promise<void> {
-  // (every name the streamer holds is one of the list: it was added from there)
-  const names = s.untaken().filter(name => held.get(name)?.photo);
-  await Promise.all(names.map(async name => {
-    const photo = held.get(name)!.photo!;
-    if (photo.texture) return;
-    const texture = await loadIntoAssets(name, held.get(name)!.src as string | Blob);
-    if (!texture) return;
-    photo.texture = texture;
-    hold(texture, owner, name);
-    loaded.push({ name, texture });
-  }));
-  for (const name of names) {
-    unshown.push({ name, bytes: held.get(name)!.photo!.bytes });
-    s.drop(name);
-  }
-}
-
-/**
  * Loads `movie.init({ assets })`. Sounds, videos and pictures that are not photos go through the `'pixi-effects'` Assets bundle as before.
  * Photos are decoded by our own loader, 6 at a time, adding up their bytes (decision 2): while the total stays within `budget.mb` each one is
  * kept, and at the end every photo is put in Assets under its name (`Assets.get` gives it as before). Once the total passes the budget no
@@ -574,7 +592,7 @@ export async function loadAssets(
     });
     // what the names say loads at once, beside the photos; what only a fetch can say is found among the photos' loads
     Assets.addBundle('pixi-effects', bundle);
-    bundled = Assets.loadBundle('pixi-effects', p => { bundleDone = p * bundle.length; tell(); });
+    bundled = loadMarked(() => Assets.loadBundle('pixi-effects', p => { bundleDone = p * bundle.length; tell(); }), bundle.map(e => path.toAbsolute(e.src)));
     bundled.catch(() => {});   // awaited below; a photo that fails first must not leave it unhandled
 
     const decode = decoder(ops, decoded, () => over);
@@ -635,9 +653,9 @@ export async function loadAssets(
     await bundled;
     if (late.length > 0) {
       Assets.add(late);
-      await Assets.load(late.map(e => e.alias), p => { lateDone = p * late.length; tell(); });
+      await loadMarked(() => Assets.load(late.map(e => e.alias), p => { lateDone = p * late.length; tell(); }), late.map(e => path.toAbsolute(e.src)));
     }
-    const state: AssetState = { streamer, totalBytes, otherImages: others, objectUrls: made, unshown: [], held: new Map(), budget, ops, audioContext };
+    const state: AssetState = { streamer, totalBytes, otherImages: others, objectUrls: made, unshown: [], held: new Map(), budget, ops, audioContext, retired: null };
     const photoBy = new Map(photos.map(p => [p.name, p]));
     const entryOf = new Map([...bundle, ...late].map(e => [e.alias, e]));
     for (const a of assets) {
@@ -651,7 +669,7 @@ export async function loadAssets(
       }
       const e = entryOf.get(a.name)!;
       const key = path.toAbsolute(e.src);
-      state.held.set(a.name, { src: a.src, photo: null, other: { key, url: e.src, image: others.includes(a.name), made: madeBy.get(a.name) ?? [], byUrl: false } });
+      state.held.set(a.name, { src: a.src, photo: null, other: { key, url: e.src, value: Cache.has(a.name) ? Cache.get(a.name) : undefined, image: others.includes(a.name), made: madeBy.get(a.name) ?? [], byUrl: false } });
       hold(key, state, a.name);
     }
     return state;
@@ -668,21 +686,64 @@ export async function loadAssets(
 }
 
 /**
- * After the first build over the budget: the photos no layer took leave the streamer for Assets, whole, and are counted as kept loaded.
+ * After the first build over the budget: the photos no layer took (page code or a free-box layer may read them by name) leave the streamer
+ * for Assets, whole, as under the budget (spec §2), and are counted as kept loaded.
  */
-export function takeUnshown(state: AssetState): Promise<void> {
-  return state.streamer ? moveUntaken(state.streamer, state.held, state, state.unshown) : Promise.resolve();
+export async function takeUnshown(state: AssetState): Promise<void> {
+  const s = state.streamer;
+  if (!s) return;
+  // (every name the streamer holds is one of movie.init({ assets }): loadAssets added it from there)
+  const names = s.untaken().filter(name => state.held.get(name)?.photo);
+  await Promise.all(names.map(async name => {
+    const h = state.held.get(name)!;
+    const texture = await loadIntoAssets(name, h.src as string | Blob);
+    if (!texture) return;
+    h.photo!.texture = texture;
+    hold(texture, state, name);
+  }));
+  for (const name of names) {
+    state.unshown.push({ name, bytes: state.held.get(name)!.photo!.bytes });
+    s.drop(name);
+  }
 }
 
-/** Takes an asset that is not a photo out of Assets: its loader cache entry, its URL in the cache (with what was set with it); a texture is destroyed. */
-function unloadOther(key: string, url: string): void {
-  const value = Cache.has(url) ? Cache.get(url) : undefined;
-  delete Assets.loader.promiseCache[key];
-  if (Cache.has(url)) Cache.remove(url);
-  if (value instanceof Texture && !value.destroyed) {
-    const loud = quietUnbind();
-    try { value.destroy(true); } finally { loud(); }
+/**
+ * Loads a photo whole into Assets under its URL only (its name goes on it at the swap): a photo a rebuild's new tree does not show. As
+ * `loadIntoAssets`, a Blob gets an object URL that stays for the page's life.
+ */
+async function loadWhole(name: string, src: string | Blob): Promise<{ url: string; texture: Texture; byUrl: boolean }> {
+  const known = typeof src === 'string' ? src : blobTextures.get(src)?.url;
+  const url = known ?? URL.createObjectURL(src as Blob);
+  const key = path.toAbsolute(url), before = Assets.loader.promiseCache[key];
+  const byUrl = !Assets.resolver.hasKey(url);
+  if (byUrl) Assets.add({ alias: url, src: url, parser: 'texture' });
+  let texture: unknown;
+  try { texture = await Assets.load(url); }
+  catch (err) {
+    if (byUrl) Assets.resolver.removeAlias(url);
+    if (known === undefined) URL.revokeObjectURL(url);
+    throw photoLoadError(name, src, err);
   }
+  if (!(texture instanceof Texture)) throw photoLoadError(name, src, 'it did not load as a picture');
+  if (typeof src !== 'string') blobTextures.set(src, { url, texture });
+  if (!before && Assets.loader.promiseCache[key]) libraryTextures.set(texture, { key, url, entry: Assets.loader.promiseCache[key] });
+  return { url, texture, byUrl };
+}
+
+/**
+ * Takes an asset that is not a photo out of Assets as `Assets.unload` does (its URL out of the cache, its loader's own unload: a texture
+ * destroyed, a spritesheet's frames, a font's face). The tree that showed it is gone; a bind group of its last draw may still hold a
+ * texture, so that is said nothing of until the unload has run.
+ */
+function unloadOther(url: string): void {
+  if (Cache.has(url)) Cache.remove(url);
+  const loud = quietUnbind();
+  Assets.loader.unload(url).catch(() => {}).finally(loud);
+}
+
+/** Whether `name` is free in Assets (nothing in the cache or the resolver under it): a name the list takes goes in only then. */
+function freeName(name: string): boolean {
+  return !Cache.has(name) && !Assets.resolver.hasKey(name);
 }
 
 /** What a rebuild with a new list of assets made ready (`stageAssets`), and how it is finished or taken back. */
@@ -695,9 +756,14 @@ export interface AssetChange {
   streamer: ImageStreamer | null;
   /** The streamed photos removed or replaced: the key the movie's streamer keeps each under for the tree on stage, by its name. */
   retired: Map<string, string>;
-  /** Once the new tree is built: a photo no layer of it shows leaves the streamer for Assets, whole (as after init's first build). */
-  settle(): Promise<void>;
-  /** Once the new tree is on stage and the old one is destroyed: what the new list does not have is let go, and the state is the new list's. */
+  /** How the new tree finds its assets (the new list; after the commit, the movie's list as it is then). */
+  lookup: AssetLookup;
+  /**
+   * Once the new tree is built, with the names its layers show or keep loaded: a photo it does not show leaves the streamer for Assets,
+   * whole (as after init's first build), at the commit; its picture loads now.
+   */
+  settle(shown: ReadonlySet<string>): Promise<void>;
+  /** Once the new tree is on stage and the old one is destroyed: the state is the new list's, then what it does not have is let go. */
   commit(): void;
   /** The rebuild failed: every asset is as it was. */
   rollback(): void;
@@ -709,13 +775,14 @@ function safely(fn: () => void): void {
 
 /**
  * Makes a rebuild's new list of assets ready while the old tree plays on (spec §8). An asset is the same when its name and `src` are
- * (`===`; a Blob by identity); the others are added or removed (a replaced one is both). The added ones load now: a sound, a video, a
- * picture that is not a photo through Assets (under its URL); a photo decoded under the budget, measured when it streams. The budget is
- * counted again with the new list: over it the photos stream from now on (a new streamer; the photos in Assets move into it after the swap),
- * never the other way. Then, with no wait, the names move: a removed name is no longer found (a tree that names it fails to build as at
- * init), a replaced one finds the new asset, a streamed photo removed or replaced is kept under another key (`onRetired` is called right
- * then with them, so the plan of the tree on stage follows). The tree on stage still shows what it showed: nothing is destroyed before
- * `commit()`. Under the budget, what another movie of the page shows too (the cache wins) is not let go, nor a name it knows it by.
+ * (`===`; a Blob by identity); the others are added or removed (a replaced one is both). The added ones load now, under their URL only: a
+ * sound, a video, a picture that is not a photo through Assets; a photo decoded under the budget, measured when it streams. The budget is
+ * counted again with the new list: over it the photos stream from now on (a new streamer; the photos in Assets move into it at the
+ * commit), never the other way. The new tree finds the new list through `lookup`; the tree on stage still finds the old one (a streamed
+ * photo removed or replaced is kept in the streamer under another key: `onRetired` is called with them at once, so the plan of the tree on
+ * stage follows), and the page's Assets names move only at the commit. Nothing the old list had is destroyed before it. Under the budget,
+ * what another movie of the page shows too (the cache wins) is not let go, nor a name it knows it by; a name is taken out of Assets only
+ * while it still names this movie's asset.
  */
 export async function stageAssets(list: AssetSpec[], state: AssetState, onRetired: (retired: Map<string, string>) => void): Promise<AssetChange> {
   if (!Array.isArray(list)) throw new Error(`pixi-effects: movie.rebuild({ assets }) is the whole new list of assets, as in movie.init({ assets }): an array of { name, src }; got ${list === null ? 'null' : typeof list}`);
@@ -730,10 +797,7 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
   const same = (name: string) => { const h = state.held.get(name); return h !== undefined && byName.has(name) && byName.get(name)!.src === h.src; };
   const removed = [...state.held.keys()].filter(name => !same(name));
   const addedSpecs = list.filter(a => !same(a.name));
-  const inOrder = () => new Map(list.map(a => [a.name, state.held.get(a.name)!]));
-  if (removed.length === 0 && addedSpecs.length === 0) {
-    return { added: [], removed: [], streamer: state.streamer, retired: new Map(), settle: async () => {}, commit: () => { state.held = inOrder(); }, rollback: () => {} };
-  }
+  const addedNames = new Set(addedSpecs.map(a => a.name));
 
   const ops = state.ops, budgetBytes = state.budget.mb * MB, streamer0 = state.streamer;
   /** What puts the assets back as they were, in the order it was done (undone from the last). */
@@ -752,7 +816,7 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
   try {
     // what each added asset is
     const photos: Photo[] = [];
-    const others: Array<{ name: string; r: ResolvedSource; entry: ReturnType<typeof assetsEntry>; key: string; byUrl: boolean }> = [];
+    const others: Array<{ name: string; r: ResolvedSource; entry: ReturnType<typeof assetsEntry>; key: string; byUrl: boolean; value?: unknown }> = [];
     await eachLimited(addedSpecs.map((a, index) => ({ a, index })), PHOTO_LOADS, async ({ a, index }) => {
       const mine: string[] = [];
       const pending = resolveSource(a, mine);   // the object URL it makes for a Blob is made before its first wait
@@ -765,7 +829,7 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
     });
     photos.sort((x, y) => x.index - y.index);
 
-    // the assets that are not photos load under their URL only (a replaced name still finds the old asset until the names move)
+    // the assets that are not photos load under their URL only (the page's names move at the commit)
     for (const o of others) {
       if (Assets.resolver.hasKey(o.entry.src)) continue;
       Assets.add({ ...o.entry, alias: o.entry.src });
@@ -774,12 +838,13 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
     undo.push(() => {
       for (const o of others) {
         if (holders.has(o.key)) continue;   // another asset of the page is the same file
-        unloadOther(o.key, o.entry.src);
+        if (libraryOthers.has(o.key)) { libraryOthers.delete(o.key); unloadOther(o.entry.src); }
         if (o.byUrl) Assets.resolver.removeAlias(o.entry.src);
       }
     });
-    othersLoading = others.length > 0 ? Assets.load(others.map(o => o.entry.src)) : Promise.resolve({});
+    othersLoading = others.length > 0 ? loadMarked(() => Assets.load(others.map(o => o.entry.src)), others.map(o => o.key)) : Promise.resolve({});
     const values = await othersLoading as Record<string, unknown>;
+    for (const o of others) o.value = values[o.entry.src];
 
     // the photos: the budget counted again with the new list
     let totalBytes = [...state.held].filter(([name]) => same(name)).reduce((sum, [, h]) => sum + (h.photo?.bytes ?? 0), 0);
@@ -796,7 +861,7 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
     let streamer = streamer0;
     const found = new Map<string | Blob, Found>();
     if (!over) {
-      // under the budget: each added file in Assets by its URL (its names go on it below)
+      // under the budget: each added file in Assets by its URL (its names go on it at the commit)
       const files = new Map<string | Blob, Photo[]>();
       for (const p of photos) files.set(p.key, [...(files.get(p.key) ?? []), p]);
       for (const [key, named] of files) {
@@ -806,7 +871,9 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
       }
     } else if (fresh) {
       // over the budget with this list: every photo of it goes to a new streamer, in its order. The kept ones are in Assets until the
-      // swap (the tree on stage shows them), so they are not resident yet; the added ones decoded so far are while they fit.
+      // swap (the tree on stage shows them), so they are not resident yet: the photo on screen at the swap is loaded once more for the new
+      // tree, and until the swap the movie holds it twice (the budget and the old list's photos at most, for that moment). The added ones
+      // decoded so far are resident while they fit.
       const s = streamer = new ImageStreamer(ops, budgetBytes, { budgetMB: state.budget.mb });
       undo.push(() => s.destroy());
       const addedPhoto = new Map(photos.map(p => [p.name, p]));
@@ -840,39 +907,35 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
       if (f.texture.destroyed) throw new Error(`pixi-effects: movie.rebuild({ assets }): a photo's texture (${f.url.startsWith('data:') ? 'a data URL' : f.url}) was unloaded from Assets while the rebuild loaded it; call rebuild again`);
     }
 
-    // the names move, with no wait from here to the end
+    // with no wait from here to the end: a streamed photo removed or replaced leaves its name in the movie's streamer (kept for the tree on
+    // stage under another key), the added ones go in under their names; what the new list holds is held from now on (another movie that
+    // lets go of the same thing meanwhile leaves it)
     const retired = new Map<string, string>();
-    for (const name of removed) {
-      const h = state.held.get(name)!;
-      if (h.photo && !h.photo.texture) {   // streamed: the tree on stage keeps it under another key until the swap
-        retired.set(name, streamer0!.retire(name));
-        continue;
+    if (streamer0) {
+      for (const name of removed) if (state.held.get(name)!.photo && streamer0.has(name)) retired.set(name, streamer0.retire(name));
+      if (retired.size > 0) {
+        state.retired = retired;
+        undo.push(() => { state.retired = null; streamer0.restoreRetired(); });
       }
-      if (namedByOthers(h.photo ? h.photo.texture : h.other!.key, state, name)) continue;   // another movie knows it by this name too
-      undo.push(unbindName(name));
-    }
-    if (retired.size > 0) undo.push(() => streamer0!.restoreRetired());
-    for (const p of photos) {
-      if (streamer0) {
+      for (const p of photos) {
         const d = sizes.get(p.name)!;
         streamer0.add(p.name, p.again, { width: d.width, height: d.height });
         undo.push(() => streamer0.drop(p.name, true));
-      } else if (!over) {
+      }
+    } else if (!over) {
+      for (const p of photos) {
         const f = found.get(p.key)!;
-        bindPhoto([p.name], f.url, f.texture);
         hold(f.texture, state, p.name);
-        undo.push(() => { unhold(f.texture, state, p.name); unbindName(p.name); });
+        undo.push(() => { unhold(f.texture, state, p.name); });
       }
     }
     for (const o of others) {
-      Assets.add(o.entry);
-      Cache.set(o.name, values[o.entry.src]);
       hold(o.key, state, o.name);
-      undo.push(() => { unhold(o.key, state, o.name); unbindName(o.name); });
+      undo.push(() => { unhold(o.key, state, o.name); });
     }
     if (retired.size > 0) onRetired(retired);
 
-    // the state of the new list, taken on at the commit
+    // the new list, taken on at the commit
     const next = new Map<string, Held>();
     const addedPhoto = new Map(photos.map(p => [p.name, p]));
     const addedOther = new Map(others.map(o => [o.name, o]));
@@ -885,64 +948,113 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
         continue;
       }
       const o = addedOther.get(a.name)!;
-      next.set(a.name, { src: a.src, photo: null, other: { key: o.key, url: o.entry.src, image: o.r.kind === 'image', made: madeBy.get(a.name) ?? [], byUrl: o.byUrl } });
+      next.set(a.name, { src: a.src, photo: null, other: { key: o.key, url: o.entry.src, value: o.value, image: o.r.kind === 'image', made: madeBy.get(a.name) ?? [], byUrl: o.byUrl } });
     }
     const unshown = state.unshown.filter(u => same(u.name));
+    let committed = false;
+    const lookup = lookupOver(() => (committed ? state.held : next), () => (committed ? state.streamer : streamer), () => (committed ? state.retired : null), new Set(removed));
 
-    const settle = async () => {
+    /** The photos of the new list that no layer of the new tree shows: loaded whole now (by URL), out of the streamer at the commit. */
+    const whole: Array<{ name: string; url: string; texture: Texture | null; byUrl: boolean }> = [];
+    const settle = async (shown: ReadonlySet<string>) => {
       if (!streamer) return;
-      const loaded: Array<{ name: string; texture: Texture }> = [];
-      undo.push(() => { for (const { name, texture } of loaded) { unbindName(name); if (!unhold(texture, state, name)) letGo(texture); } });
-      await moveUntaken(streamer, next, state, unshown, loaded);
+      const names = streamer.names().filter(name => next.get(name)?.photo && !shown.has(name));
+      undo.push(() => {
+        for (const w of whole) {
+          if (!w.texture) continue;
+          unhold(w.texture, state, w.name);
+          if (!holders.has(w.texture)) letGo(w.texture);
+          if (w.byUrl) Assets.resolver.removeAlias(w.url);
+        }
+      });
+      // in the order of the list (as `unshown` lists them), whatever order the loads land in
+      const entries = names.map(name => ({ name, url: '', texture: null as Texture | null, byUrl: false }));
+      whole.push(...entries);
+      await Promise.all(entries.map(async w => {
+        const h = next.get(w.name)!;
+        if (h.photo!.texture) return;   // a kept one still in Assets: it stays there
+        Object.assign(w, await loadWhole(w.name, h.src as string | Blob));
+        hold(w.texture!, state, w.name);
+      }));
     };
 
     const commit = () => {
-      if (retired.size > 0) streamer0!.dropRetired();
-      const revoked = new Set<string>();
-      for (const name of removed) {
-        const h = state.held.get(name)!;
+      // the state of the new list first: a release below that throws leaves the state right
+      const old = state.held;
+      const goneUrls = new Set(removed.flatMap(name => old.get(name)!.other?.made ?? []));
+      state.held = next;
+      state.streamer = streamer;
+      state.retired = null;
+      state.otherImages = [...next].filter(([, h]) => h.other?.image).map(([name]) => name);
+      state.objectUrls = [...state.objectUrls.filter(url => !goneUrls.has(url)), ...made];
+      for (const w of whole) {
+        const h = next.get(w.name)!.photo!;
+        if (w.texture) h.texture = w.texture;
+        unshown.push({ name: w.name, bytes: h.bytes });
+      }
+      state.unshown = unshown;
+      state.totalBytes = [...next.values()].reduce((sum, h) => sum + (h.photo?.bytes ?? 0), 0);
+      committed = true;
+      undo.length = 0;
+
+      if (retired.size > 0) safely(() => streamer0!.dropRetired());
+      for (const w of whole) safely(() => streamer!.drop(w.name));
+      // the old list's names leave Assets: while each still names this movie's asset, and (removed, not replaced) no other movie knows it by it
+      for (const name of removed) safely(() => {
+        const h = old.get(name)!;
+        const replaced = byName.has(name);
         if (h.photo) {
           const texture = h.photo.texture;
-          if (texture && !unhold(texture, state, name)) letGo(texture);
-          continue;
+          if (!texture) return;   // streamed: dropped above
+          if (Cache.has(name) && Cache.get(name) === texture && (replaced || !namedByOthers(texture, state, name))) unbindName(name);
+          if (!unhold(texture, state, name)) letGo(texture);
+          return;
         }
         const o = h.other!;
-        if (!unhold(o.key, state, name)) {
-          unloadOther(o.key, o.url);
+        if (Assets.resolver.resolve(name)?.src === o.url && (replaced || !namedByOthers(o.key, state, name))) unbindName(name);
+        if (!unhold(o.key, state, name) && libraryOthers.has(o.key)) {
+          libraryOthers.delete(o.key);
+          unloadOther(o.url);
           if (o.byUrl) Assets.resolver.removeAlias(o.url);
           const inBundle = `pixi-effects-${name}`;   // init's bundle names it so too
           if (Assets.resolver.hasKey(inBundle) && Assets.resolver.resolve(inBundle)?.src === o.url) Assets.resolver.removeAlias(inBundle);
         }
-        for (const url of o.made) { URL.revokeObjectURL(url); revoked.add(url); }
+        for (const url of o.made) URL.revokeObjectURL(url);
+      });
+      // the new list's names go in, where they are free (as init has them: `Assets.get(name)` gives the asset)
+      for (const [name, h] of next) {
+        if (!addedNames.has(name)) continue;
+        safely(() => {
+          if (!freeName(name)) return;
+          if (h.photo?.texture) bindPhoto([name], found.get(addedPhoto.get(name)!.key)!.url, h.photo.texture);
+          else if (h.other) { Assets.add(addedOther.get(name)!.entry); Cache.set(name, h.other.value); }
+        });
+      }
+      for (const w of whole) {
+        if (!w.texture) continue;
+        safely(() => { if (freeName(w.name)) bindPhoto([w.name], w.url, w.texture!); });
       }
       if (fresh) {
         // the kept photos a layer of the new tree shows leave Assets for the streamer: the picture already decoded goes with them when
-        // this movie put it there and no other movie shows it (else the streamer loads its own)
-        for (const [name, h] of next) {
+        // this library put it there and no other movie shows it (else the streamer loads its own)
+        for (const [name, h] of next) safely(() => {
           const texture = h.photo?.texture;
-          if (!texture || !streamer!.has(name)) continue;   // shown by no layer: it stays in Assets
+          if (!texture || !streamer!.has(name)) return;   // added (streamed), or shown by no layer: it stays in Assets
           h.photo!.texture = null;
-          if (!namedByOthers(texture, state, name)) unbindName(name);
-          if (unhold(texture, state, name)) continue;
+          if (Cache.has(name) && Cache.get(name) === texture && !namedByOthers(texture, state, name)) unbindName(name);
+          if (unhold(texture, state, name)) return;
           const own = libraryTextures.get(texture);
-          if (!own || texture.destroyed) continue;
+          if (!own || texture.destroyed) return;
           if (Assets.loader.promiseCache[own.key] === own.entry) delete Assets.loader.promiseCache[own.key];
           if (Cache.has(own.url) && Cache.get(own.url) === texture) Cache.remove(own.url);
           if (typeof h.src !== 'string' && blobTextures.get(h.src)?.texture === texture) blobTextures.delete(h.src);
           libraryTextures.delete(texture);
           streamer!.adopt(name, texture.source);
-        }
+        });
       }
-      state.held = next;
-      state.streamer = streamer;
-      state.totalBytes = [...next.values()].reduce((sum, h) => sum + (h.photo?.bytes ?? 0), 0);
-      state.otherImages = [...next].filter(([, h]) => h.other?.image).map(([name]) => name);
-      state.unshown = unshown;
-      state.objectUrls = [...state.objectUrls.filter(url => !revoked.has(url)), ...made];
-      undo.length = 0;
     };
 
-    return { added: addedSpecs.map(a => a.name), removed, streamer, retired, settle, commit, rollback: takeBack };
+    return { added: addedSpecs.map(a => a.name), removed, streamer, retired, lookup, settle, commit, rollback: takeBack };
   } catch (err) {
     await Promise.allSettled([othersLoading]);   // an object URL is revoked only once nothing loads from it
     takeBack();

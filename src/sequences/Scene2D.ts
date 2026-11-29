@@ -1,4 +1,4 @@
-import { Assets, Container, Matrix, Point, RenderTexture, type Renderer, type Texture } from 'pixi.js';
+import { Container, Matrix, Point, RenderTexture, type Renderer, type Texture } from 'pixi.js';
 import { Sequence } from './Base';
 import type { CanvasCheck } from './Canvas';
 import { evaluateExpr } from '../expr/Parser';
@@ -9,6 +9,7 @@ import { SetupValues } from '../core/setupValues';
 import type { Scene2DContext, Scene2DLayerSpec } from '../types';
 import type { ImageStreamer } from '../core/ImageStreamer';
 import type { PinReason } from '../core/imagePlan';
+import { assetBinding, assetNames, unknownAsset } from '../core/assetLookup';
 
 /**
  * The layer's display object: a container whose `anchor` (the point of its box the layer's x / y name, 0..1 like a sprite's) is its pivot in the box's pixels, so
@@ -71,8 +72,8 @@ export class Scene2DSequence extends Sequence {
   /** What setup left on the objects the keyframes reach, shared with a layer that takes the scene over (core/setupValues.ts). */
   private _setupValues = new SetupValues();
   /**
-   * The streamed photos `ctx.texture` gave this scene, kept loaded for the movie, and those first asked for after setup, whose frame waits
-   * for them (shared with the layer a reused scene goes to: its ctx is this one's).
+   * The streamed photos `ctx.texture` gave this scene, kept loaded for the movie, and those first asked for after setup (by their key in the
+   * streamer), whose frame waits for them (shared with the layer a reused scene goes to: its ctx is this one's).
    */
   private _photos = { pins: new Map<string, PinReason>(), late: [] as string[] };
   /** @internal What this layer keeps loaded, for the movie's plan of the photos (`collectImagePins`). */
@@ -137,17 +138,20 @@ export class Scene2DSequence extends Sequence {
     const photos = this._photos;
     let inSetup = true;
     const texture = (name: string): Texture => {
-      if (!images?.has(name)) return textureOf(name, images);
+      // by the tree's own list: while a rebuild loads a new one, the tree on stage still finds what it was built with
+      const found = assetBinding(this.root, name);
+      if (!found) throw new Error(unknownAsset(name, assetNames(this.root)));
+      if (!('key' in found)) return pictureOf(name, found.value);
       // a streamed photo: its texture at once, pinned, so it is loaded before the first frame (every frame waits for the pins) and never released
       if (!photos.pins.has(name)) {
         photos.pins.set(name, 'read by scene2d');
         if (!inSetup) {
           // first asked for while a frame is drawn: that frame waits for it (awaitFrameAt), and the author is told where to ask
-          photos.late.push(name);
+          photos.late.push(found.key);
           this._say(`late:${name}`, `ctx.texture("${name}") was first called in update(); call it in setup() so the picture is ready before the first frame`);
         }
       }
-      return images.pin(name, 'read by scene2d');
+      return images!.pin(found.key, 'read by scene2d');
     };
     const ctx: Scene2DContext = { root, renderer, width, height, objects, texture };
     let result: Awaited<ReturnType<Scene2DLayerSpec['setup']>>;
@@ -410,16 +414,10 @@ export class Scene2DSequence extends Sequence {
   }
 }
 
-/** A movie asset's texture by name; an unknown name says which names there are (the streamed photos among them). */
-function textureOf(name: string, images: ImageStreamer | undefined): Texture {
-  if (Assets.cache.has(name)) {
-    const t = Assets.get<Texture>(name);
-    if (t && typeof (t as { source?: unknown }).source === 'object') return t;
-    throw new Error(`asset "${name}" is not a picture (ctx.texture gives the texture of an image asset)`);
-  }
-  const cached = [...((Assets.cache as unknown as { _cache?: Map<string, unknown> })._cache?.keys() ?? [])].filter(k => !/[/:.]/.test(k) && !k.startsWith('pixi-effects-'));
-  const known = [...new Set([...cached, ...(images?.names() ?? [])])];
-  throw new Error(`no asset named "${name}"${known.length ? ` (assets: ${known.join(', ')})` : ''}: list it in movie.init({ assets: [{ name, src }] })`);
+/** A movie asset's texture: a picture, else a sentence. */
+function pictureOf(name: string, t: unknown): Texture {
+  if (t && typeof (t as { source?: unknown }).source === 'object') return t as Texture;
+  throw new Error(`asset "${name}" is not a picture (ctx.texture gives the texture of an image asset)`);
 }
 
 function dim(v: number | string | undefined, scope: Record<string, number>): number | undefined {

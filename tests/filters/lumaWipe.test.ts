@@ -66,7 +66,7 @@ describe('LumaWipeFilter', () => {
     const pins: Array<[string, string]> = [];
     const images = { has: (n: string) => n === 'wipe', pin: (n: string, r: string) => { pins.push([n, r]); return texture; } };
     const f = new LumaWipeFilter({ map: 'wipe' });
-    f.useImages(images as never);
+    f.useAssets({ images } as never);
     expect(pins).toEqual([['wipe', 'a luma map']]);
     expect(f.imagePin).toEqual({ name: 'wipe', reason: 'a luma map' });
     texture.source = photo;                                     // the photo arrived (every frame waits for the pins)
@@ -75,8 +75,8 @@ describe('LumaWipeFilter', () => {
     expect(f.resources.uMapSampler).toBe('photo-style');
     // a built-in map, or a name the streamer does not hold, pins nothing
     const other = new LumaWipeFilter({ map: 'linear' });
-    other.useImages(images as never);
-    new LumaWipeFilter({ map: 'elsewhere' }).useImages(images as never);
+    other.useAssets({ images } as never);
+    new LumaWipeFilter({ map: 'elsewhere' }).useAssets({ images } as never);
     expect(pins).toHaveLength(1);
     expect(other.imagePin).toBeNull();
     const n = warn.mock.calls.length;

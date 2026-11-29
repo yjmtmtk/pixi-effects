@@ -7,6 +7,7 @@ import { remapOf, clockTable, type TimeRemap } from '../core/remap';
 import type { AudioLayerSpec, AudioAssetSpec, AudioSfxSpec, AudioMusicSpec, AudioDescriptor } from '../types';
 import { AUDIO_FORMATS, type AudioAssetData } from '../core/AssetLoader';
 import { layerAt } from '../core/layerAt';
+import { assetBinding, assetNames, unknownAsset } from '../core/assetLookup';
 
 export class AudioSequence extends Sequence {
   declare spec: AudioLayerSpec;
@@ -22,7 +23,9 @@ export class AudioSequence extends Sequence {
     if ((this.spec as AudioSfxSpec).sfx !== undefined) return this._buildSfx(this.spec as AudioSfxSpec);
     const spec = this.spec as AudioAssetSpec;
     this._source = `asset "${spec.asset}"`;
-    const data = await Assets.get<AudioAssetData>(spec.asset);
+    const found = assetBinding(this.root, spec.asset);
+    if (!found) throw new Error(`pixi-effects: ${describeLayer(spec)}: ${unknownAsset(spec.asset, assetNames(this.root))}`);
+    const data = ('value' in found ? await found.value : undefined) as AudioAssetData | undefined;
     if (!data?.audioBuffer) {
       const src = Assets.resolver.resolve(spec.asset)?.src;
       const file = typeof src === 'string' && src !== spec.asset ? ` (${src})` : '';

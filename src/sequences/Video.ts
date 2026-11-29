@@ -1,9 +1,10 @@
-import { Sprite, Texture, Assets } from 'pixi.js';
+import { Sprite, Texture } from 'pixi.js';
 import { Sequence } from './Base';
 import { FrameCache, type FrameSink } from '../core/FrameCache';
 import { sourceLookup } from '../core/sourceTime';
 import { soundLevel } from './soundLevel';
 import { describeLayer } from '../core/lint';
+import { assetBinding, assetNames, unknownAsset } from '../core/assetLookup';
 import { remapOf, bindClock, clockTable, type TimeRemap } from '../core/remap';
 import type { VideoLayerSpec, AudioDescriptor } from '../types';
 import type { VideoAssetData } from '../core/AssetLoader';
@@ -26,7 +27,9 @@ export class VideoSequence extends Sequence {
   readonly selfTimed = true;
 
   async build(): Promise<void> {
-    const data = await Assets.get<VideoAssetData>(this.spec.asset);
+    const found = assetBinding(this.root, this.spec.asset);
+    if (!found) throw new Error(`pixi-effects: ${describeLayer(this.spec)}: ${unknownAsset(this.spec.asset, assetNames(this.root))}`);
+    const data = ('value' in found ? await found.value : undefined) as VideoAssetData;
     this._sourceDuration = data.duration;
     this._remap = remapOf(this.spec as never, 'currentTime', this._sourceDuration);
     this._audioBuffer = (this.spec.audio !== false) ? data.audioBuffer : null;

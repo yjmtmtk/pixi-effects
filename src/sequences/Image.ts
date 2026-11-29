@@ -1,4 +1,4 @@
-import { Sprite, Assets, type Texture } from 'pixi.js';
+import { Sprite, type Texture } from 'pixi.js';
 import { kfDuration } from '../core/spring';
 import { Sequence } from './Base';
 import { applyKeyframes, applyInitial, resolveAt, loopVars } from '../core/Timeline';
@@ -8,6 +8,7 @@ import type { ColorInput, ColorSpace } from '../expr/colorInterp';
 import type { ImageLayerSpec, Keyframe, Props } from '../types';
 import type { Timeline } from '../core/timelineEngine';
 import { describeLayer } from '../core/lint';
+import { assetBinding, assetNames, unknownAsset } from '../core/assetLookup';
 
 
 
@@ -23,8 +24,10 @@ export class ImageSequence extends Sequence {
   async build(): Promise<void> {
     // a streamed photo's texture is the movie's streamer's (it is not in Assets), the same one for every build; every other picture is Assets'
     const images = this.root.images;
-    const streamed = images?.has(this.spec.asset) === true;
-    const texture = streamed ? images!.texture(this.spec.asset) : await Assets.get<Texture>(this.spec.asset);
+    const found = assetBinding(this.root, this.spec.asset);
+    if (!found) throw new Error(`pixi-effects: ${describeLayer(this.spec)}: ${unknownAsset(this.spec.asset, assetNames(this.root))}`);
+    const streamed = 'key' in found;
+    const texture = 'key' in found ? images!.texture(found.key) : await found.value as Texture;
     const mode = this.spec.scaleMode as unknown;
     if (mode !== undefined && mode !== 'nearest' && mode !== 'linear') console.warn(`pixi-effects: ${describeLayer(this.spec)}: scaleMode "${String(mode)}" is not "nearest" or "linear": ignored`);
     // The filter belongs to the asset's texture (shared by every layer that shows it, and by a later build of the same page), so the asset's own mode is remembered the

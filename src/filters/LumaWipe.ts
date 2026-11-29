@@ -1,9 +1,10 @@
 // A luma ("gradient") wipe: a brightness map covers the whole composition, and as progress goes 0 → 1 a threshold sweeps through the
 // map's brightness, dark parts first (After Effects' Gradient Wipe). The three built-in maps are computed in the shader from the
 // position on screen (no canvas, no texture, nothing to load); any other name is a grayscale image asset.
-import { Assets, Filter, GlProgram, GpuProgram, Texture, UniformGroup, defaultFilterVert } from 'pixi.js';
+import { Filter, GlProgram, GpuProgram, Texture, UniformGroup, defaultFilterVert } from 'pixi.js';
 import { suggestName } from '../core/options';
 import type { ImageStreamer } from '../core/ImageStreamer';
+import { assetBinding, type AssetLookup } from '../core/assetLookup';
 import type { PinReason } from '../core/imagePlan';
 
 /** The maps that need no image: left to right, corner to corner, and from the middle out to the corners (a circle on screen). */
@@ -130,13 +131,16 @@ export class LumaWipeFilter extends Filter {
     this._builtIn = mode > 0;
   }
   /**
-   * The movie's streamer, when its photos stream (a streamed photo is not in Assets): a map that is one of them is pinned there now, at
-   * the build, so it is loaded before the first frame and never released.
+   * The tree's assets: a map that is one of the movie's streamed photos (not in Assets) is pinned there now, at the build, so it is loaded
+   * before the first frame and never released; any other map is found by the tree's list at its first draw.
    */
-  useImages(images: ImageStreamer | undefined): void {
-    if (this._builtIn || !images?.has(this._mapName)) return;
-    this._pinned = images.pin(this._mapName, 'a luma map');
+  useAssets(root: { images?: ImageStreamer; assets?: AssetLookup }): void {
+    this._root = root;
+    if (this._builtIn) return;
+    const found = assetBinding(root, this._mapName);
+    if (found && 'key' in found && root.images) this._pinned = root.images.pin(found.key, 'a luma map');
   }
+  private _root: { images?: ImageStreamer; assets?: AssetLookup } = {};
   /** What this filter keeps loaded, for the movie's plan of the photos (`collectImagePins`). */
   get imagePin(): { name: string; reason: PinReason } | null { return this._pinned ? { name: this._mapName, reason: 'a luma map' } : null; }
   get uProgress(): number { return this.resources.lumaUniforms.uniforms.uProgress as number; }
@@ -148,7 +152,8 @@ export class LumaWipeFilter extends Filter {
       const source = this._pinned.source;
       if (this.resources.uMap !== source) { this.resources.uMap = source; this.resources.uMapSampler = source.style; }
     } else if (!this._builtIn && !this._resolved) {
-      const t = Assets.get<Texture>(this._mapName) as Texture | undefined;
+      const found = assetBinding(this._root, this._mapName);
+      const t = (found && 'value' in found ? found.value : undefined) as Texture | undefined;
       if (t) { this.resources.uMap = t.source; this.resources.uMapSampler = t.source.style; this._resolved = true; }
       else if (!this._warned) {
         this._warned = true;

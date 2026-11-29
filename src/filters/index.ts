@@ -3,6 +3,7 @@ import type { FilterSpec, CustomFilterSpec } from '../types';
 import { ChromaKeyFilter } from './ChromaKey';
 import { LumaWipeFilter } from './LumaWipe';
 import type { ImageStreamer } from '../core/ImageStreamer';
+import type { AssetLookup } from '../core/assetLookup';
 import { createNamedFilter } from './named';
 import { isPlain } from '../core/isPlain';
 
@@ -57,8 +58,11 @@ export function grainLoop(spec: FilterSpec, movieDuration: number): FilterSpec {
   return rest as unknown as FilterSpec;
 }
 
-/** What a filter may need from the movie it is built for: `images`, the streamer when the movie streams its photos (a luma map pins its photo there). */
-export interface FilterContext { images?: ImageStreamer }
+/**
+ * What a filter may need from the movie it is built for: `images`, the streamer when the movie streams its photos (a luma map pins its photo
+ * there), and `assets`, the tree's assets by name (a luma map is found there).
+ */
+export interface FilterContext { images?: ImageStreamer; assets?: AssetLookup }
 
 export function createFilter(spec: FilterSpec, ctx: FilterContext = {}): NamedFilter {
   if (spec.type === 'custom') {
@@ -66,7 +70,7 @@ export function createFilter(spec: FilterSpec, ctx: FilterContext = {}): NamedFi
     if (!looksLikePixiFilter(inst)) {
       throw new Error('pixi-effects: { type: "custom" } requires a `filter` that is a PIXI Filter instance (duck-typed: must have an `apply` method).');
     }
-    if (inst instanceof LumaWipeFilter) inst.useImages(ctx.images);   // a luma transition's filter (made by expandTransitions) is built here
+    if (inst instanceof LumaWipeFilter) inst.useAssets(ctx);   // a luma transition's filter (made by expandTransitions) is built here
     const named = inst as NamedFilter;
     named._name = spec.name;
     return named;
