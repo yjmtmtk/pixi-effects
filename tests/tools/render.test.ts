@@ -146,7 +146,7 @@ describe.skipIf(!chrome || !built || process.env.SKIP_BROWSER_TESTS)('render.mjs
         .catch((e: { stdout: string; stderr: string; code: number }) => e) as { stdout: string; stderr: string; code: number };
       expect(r.code).toBe(1);
       expect(Date.now() - t0).toBeLessThan(30_000);
-      expect(r.stdout + r.stderr).toContain('the movie could not start: [Loader.load] Failed to load');
+      expect(r.stdout + r.stderr).toContain('the movie could not start: pixi-effects: image asset "scene-0" (http://127.0.0.1/thumbs/scene-0.jpg) could not be loaded');
     }
     rmSync(dir, { recursive: true, force: true });
   }, 120_000);

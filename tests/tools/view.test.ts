@@ -497,7 +497,7 @@ describe.skipIf(!chrome || !built || process.env.SKIP_BROWSER_TESTS)('view.mjs �
       let status = '';
       for (let i = 0; i < 30 && !/could not start/.test(status); i++) { await check.sleep(300); status = await cdp.eval("document.getElementById('status').textContent").catch(() => ''); }
       expect(status).toMatch(/could not start/);
-      expect(status).toContain('could not start — [Loader.load] Failed to load');          // the "init failed:" prefix dropped, one space
+      expect(status).toContain('could not start — pixi-effects: image asset "scene-0" (http://127.0.0.1/thumbs/scene-0.jpg) could not be loaded');          // the "init failed:" prefix dropped, one space
       expect(await cdp.eval("getComputedStyle(document.getElementById('status')).color")).not.toBe(await cdp.eval("getComputedStyle(document.getElementById('time')).color"));
     } finally {
       try { chromeProc.kill(); } catch { /* gone */ }

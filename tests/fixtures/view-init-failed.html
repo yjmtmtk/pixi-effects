@@ -8,7 +8,7 @@
     window.__logs = [];
     // both ways pages write it: 'init failed: …' (the template) and 'init: …' (?short)
     const prefix = new URLSearchParams(location.search).has('short') ? 'init: ' : 'init failed: ';
-    setTimeout(() => { window.__logs.push(prefix + '[Loader.load] Failed to load http://127.0.0.1/thumbs/scene-0.jpg (404 Not Found)'); }, 300);
+    setTimeout(() => { window.__logs.push(prefix + 'pixi-effects: image asset "scene-0" (http://127.0.0.1/thumbs/scene-0.jpg) could not be loaded: [loadImageBitmap] Failed to fetch http://127.0.0.1/thumbs/scene-0.jpg: 404 Not Found'); }, 300);
   </script>
 </body>
 </html>

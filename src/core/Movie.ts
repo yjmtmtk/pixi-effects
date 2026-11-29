@@ -519,8 +519,8 @@ export class Movie {
       const assetCount = (options.assets ?? []).length;
       lp.begin('assets', assetCount);
       let assetsSeen = 0;
-      this._imageBudget = imageBudget;
       const loaded = await loadAssets(options.assets ?? [], audioContext, imageBudget, pixiTextureOps(this.app.renderer), p => { const n = Math.round(p * assetCount); if (n > assetsSeen) { lp.tick(n - assetsSeen); assetsSeen = n; } });
+      this._imageBudget = imageBudget;                          // only once the photos loaded: a failed init has no imageMemory
       this._images = loaded.streamer;
       this._objectUrls = loaded.objectUrls;
       this._imageInit = { totalBytes: loaded.totalBytes, otherImages: loaded.otherImages };

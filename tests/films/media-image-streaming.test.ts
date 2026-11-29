@@ -51,6 +51,33 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
     expect(r.stats.streamed).toBe(12);
     expect(r.p0).toBe(false);
     expect(r.ticks, 'a measured photo is a tick too').toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    // the photos decoded at init stay resident only within the budget (3 of 16 KB in 0.05 MB), the first ones of the list
+    expect(r.stats.residentCount).toBe(3);
+    expect(r.stats.residentBytes).toBe(3 * 64 * 64 * 4);
+    expect(r.stats.residentBytes).toBeLessThanOrEqual(0.05 * 1024 * 1024);
+    expect(r.stats.peakBytes).toBeLessThanOrEqual(0.05 * 1024 * 1024);
+  }, 120_000);
+
+  it('photos and pictures whose kind a fetch found are handed over in the order of the assets, not in the order their loads land', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>('({ error: window.__error ?? null, logs: window.__logs, order: residents(), pinned: stats().pinned })'), { query: 'src=bloburl&mem=0.05&svgs=1' });
+    expect(r.error).toBeNull();
+    expect(r.logs).toEqual([]);
+    expect(r.order.names).toEqual(Array.from({ length: 12 }, (_, i) => `p${i}`));
+    expect(r.order.resident).toEqual(['p0', 'p1', 'p2']);
+    expect(r.pinned).toEqual([{ name: 'sa', reason: 'not a photo format' }, { name: 'sb', reason: 'not a photo format' }]);
+  }, 120_000);
+
+  it('two movies on one page with the same photos under the budget: both draw every photo, no warning', async () => {
+    const r = await withFilm('media-image-streaming', async f => f.eval<any>(`(async () => {
+      const frames = Array.from({ length: 12 }, (_, i) => i * 15 + 7);
+      const one = [], two = [];
+      for (const f of frames) { one.push(await colourAt(f)); two.push(await colour2At(f)); }   // one snapshot at a time
+      return { error: window.__error ?? null, logs: window.__logs, one, two };
+    })()`), { query: 'two=1' });
+    expect(r.error).toBeNull();
+    expect(r.logs).toEqual([]);
+    expect(r.two).toEqual(r.one);
+    expect(new Set(r.one.map((c: Rgb) => c.join(','))).size).toBe(12);
   }, 120_000);
 
   it('imageMemory misspelt gets the did-you-mean of every option; a value that is not megabytes above 0 stops init with one sentence', async () => {
@@ -103,6 +130,7 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
       expect(gone.answers, `${mem}: the object URL is revoked`).toBe(false);
       expect(gone.memory, mem).toBeNull();
       expect(gone.stats, mem).toBeNull();
+      expect(gone.logs, `${mem}: destroy() says nothing`).toEqual([]);
     }
   }, 120_000);
 
@@ -136,8 +164,18 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
     expect(r.ticks.at(-1)).toBe(13);
   }, 120_000);
 
+  it('a photo that cannot be loaded stops init with the sentence playback gives; nothing is left unhandled and the object URLs made are revoked', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>('({ error: window.__error ?? null, logs: window.__logs, after: window.__afterFailure })'), { query: 'missing=1&other=1' });
+    expect(r.error).toMatch(/^pixi-effects: image asset "p0" \(media\/no-such-photo\.png\) could not be loaded: .*404/);
+    expect(r.logs.filter((l: string) => /^(unhandled|uncaught)/.test(l))).toEqual([]);
+    expect(r.after.url).toMatch(/^blob:/);
+    expect(r.after.answers, 'the SVG\'s object URL is revoked').toBe(false);
+    expect(r.after.memory, 'no imageMemory after a failed init').toBeNull();
+  }, 120_000);
+
   it('a Blob whose MIME is no picture, sound or video stops init with one sentence naming the asset and the MIME', async () => {
     const r = await read('src=junk');
+    expect(r.memory, 'no imageMemory after a failed init').toBeNull();
     expect(r.error).toBe('pixi-effects: asset "p0": could not tell what kind of file it is (MIME "application/octet-stream"); use a picture (png, jpg, webp, avif, gif, bmp, svg), a sound (mp3, wav, ogg, m4a, flac or opus) or a video (mp4, webm, mov, mkv)');
   }, 120_000);
 });

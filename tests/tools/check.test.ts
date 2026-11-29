@@ -283,7 +283,7 @@ describe.skipIf(!chrome || !built || process.env.SKIP_BROWSER_TESTS)('check.mjs 
     ], { timeout: 170_000 }).catch((e: { stdout: string; code: number }) => e);
     expect(r.code).toBe(1);
     expect(Date.now() - t0).toBeLessThan(30_000);
-    expect(r.stdout).toContain('the movie could not start: [Loader.load] Failed to load');
+    expect(r.stdout).toContain('the movie could not start: pixi-effects: image asset "scene-0" (http://127.0.0.1/thumbs/scene-0.jpg) could not be loaded');
     expect(r.stdout).not.toContain('within 60 s');
   }, 190_000);
 

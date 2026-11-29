@@ -153,7 +153,7 @@ export async function resolveSource(spec: AssetSpec, made: string[] = []): Promi
   catch (err) { throw new Error(`pixi-effects: asset "${name}": could not fetch ${url} (${err instanceof Error ? err.message : String(err)})`); }
   if (!res.ok) throw new Error(`pixi-effects: asset "${name}": failed to load ${url}: ${res.status} ${res.statusText}`);
   const blob = await res.blob();
-  const mime = res.headers.get('content-type') ?? blob.type;
+  const mime = res.headers.get('content-type') || blob.type;
   const kind = kindFromMime(mime);
   if (!kind) throw new Error(unknownKindMessage(name, mime, url));
   return { kind: photoOrImage(kind, url), url, blob };
@@ -185,10 +185,10 @@ export interface LoadedAssets {
  * PixiJS's texture parser, so `Assets.load(name)` gives this texture and `Assets.unload(name)` destroys it), the texture in the cache
  * under its URL and its names. As PixiJS's own texture loader does, a texture destroyed by hand leaves the caches.
  */
-function cacheAsLoaded(names: string[], url: string, source: TextureSource, label: string): void {
+function cacheAsLoaded(names: string[], url: string, source: TextureSource, label: string): Texture {
   source.label = label;
   const texture = new Texture({ source, label });
-  Assets.add({ alias: names, src: url });
+  addNames(names, url);
   const key = path.toAbsolute(url);
   const loaded = { promise: Promise.resolve(texture), parser: loadTextures };
   Assets.loader.promiseCache[key] = loaded;
@@ -200,6 +200,31 @@ function cacheAsLoaded(names: string[], url: string, source: TextureSource, labe
   };
   texture.source.once('destroy', forget);
   texture.once('destroy', forget);
+  return texture;
+}
+
+/** The names not yet in the resolver for this URL go in (a name it holds for this very URL is left alone: re-adding it warns). */
+function addNames(names: string[], url: string): void {
+  const fresh = names.filter(name => !(Assets.resolver.hasKey(name) && Assets.resolver.resolve(name)?.src === url));
+  if (fresh.length > 0) Assets.add({ alias: fresh, src: url });
+}
+
+/** The textures this page made of photos given as Blobs, with the URL Assets knows each by: a second movie of the same Blob takes it. */
+const blobTextures = new WeakMap<Blob, { url: string; texture: Texture }>();
+
+/**
+ * A photo this page already loaded, as Assets would find it: a URL in the loader's promise cache (another movie, or page code, loaded it),
+ * a Blob in `blobTextures`. Its texture, or null when there is none alive.
+ */
+async function loadedBefore(key: string | Blob): Promise<{ url: string; texture: Texture } | null> {
+  if (typeof key !== 'string') {
+    const known = blobTextures.get(key);
+    return known && !known.texture.destroyed ? known : null;
+  }
+  const entry = Assets.loader.promiseCache[path.toAbsolute(key)];
+  if (!entry) return null;
+  const value: unknown = await entry.promise.catch(() => null);
+  return value instanceof Texture && !value.destroyed ? { url: key, texture: value } : null;
 }
 
 /** Runs `fn` over `items`, `limit` at a time; after a failure no new item starts, and the first failure is thrown once all have stopped. */
@@ -221,6 +246,8 @@ const PHOTO_LOADS = 6;
 
 interface Photo {
   name: string;
+  /** Its place in `movie.init({ assets })`: the handoff follows it, not the order the loads land in. */
+  index: number;
   /** Where it loads from now: the file in hand, else its URL. */
   from: string | Blob;
   /** Where the streamer loads it from again: a Blob given (or behind a `blob:` URL, which its page may revoke), else the URL (the browser cache serves it). */
@@ -231,14 +258,16 @@ interface Photo {
   label: string;
 }
 
-interface Decoded { source: TextureSource | null; width: number; height: number }
+/** `source` is a picture this load decoded (null when only measured); `before` is the texture the page already had of it. */
+interface Decoded { source: TextureSource | null; width: number; height: number; before: { url: string; texture: Texture } | null }
 
 /**
  * Loads `movie.init({ assets })`. Sounds, videos and pictures that are not photos go through the `'pixi-effects'` Assets bundle as before.
  * Photos are decoded by our own loader, 6 at a time, adding up their bytes (decision 2): while the total stays within `budget.mb` each one is
  * kept, and at the end every photo is put in Assets under its name (`Assets.get` gives it as before). Once the total passes the budget no
- * more are loaded: the rest are only measured, and every photo goes to a streamer (those already decoded are resident in it). Ticks
- * `onProgress` (0 to 1) once per asset.
+ * more are loaded: the rest are only measured, and every photo goes to a streamer; the decoded ones are resident in it, in the order of
+ * the assets, while they fit the budget (the rest are dropped). A photo the page already loaded (another movie, page code) is not decoded
+ * again. Ticks `onProgress` (0 to 1) once per asset.
  */
 export async function loadAssets(
   assets: AssetSpec[],
@@ -253,43 +282,46 @@ export async function loadAssets(
   const budgetBytes = budget.mb * MB;
   let totalBytes = 0;
   let over = false;
+  let bundled: Promise<unknown> = Promise.resolve();
   try {
     const count = assets.length;
     let done = 0, bundleDone = 0, lateDone = 0;
     const tell = () => onProgress?.(count === 0 ? 1 : Math.min(1, (done + bundleDone + lateDone) / count));
     const photos: Photo[] = [];
-    const otherImages: string[] = [];
+    const otherImages: Array<{ name: string; index: number }> = [];
     const bundle: Array<ReturnType<typeof assetsEntry>> = [];
-    const unknown: AssetSpec[] = [];
+    const unknown: Array<{ spec: AssetSpec; index: number }> = [];
     const late: Array<ReturnType<typeof assetsEntry>> = [];
-    const photo = (name: string, r: ResolvedSource, src: AssetSpec['src']): Photo => ({
-      name, label: r.url || (typeof File !== 'undefined' && src instanceof File ? src.name : 'Blob'), from: r.blob ?? r.url,
+    const photo = (name: string, index: number, r: ResolvedSource, src: AssetSpec['src']): Photo => ({
+      name, index, label: r.url || (typeof File !== 'undefined' && src instanceof File ? src.name : 'Blob'), from: r.blob ?? r.url,
       again: typeof src !== 'string' || src.startsWith('blob:') ? r.blob! : r.url,
       key: src,
     });
-    const other = (name: string, r: ResolvedSource, into: Array<ReturnType<typeof assetsEntry>>) => {
-      if (r.kind === 'image') otherImages.push(name);
+    const other = (name: string, index: number, r: ResolvedSource, into: Array<ReturnType<typeof assetsEntry>>) => {
+      if (r.kind === 'image') otherImages.push({ name, index });
       into.push(assetsEntry(name, r));
     };
-    for (const a of assets) {
+    assets.forEach((a, index) => {
       const r = resolveByName(a, made);
-      if (!r) unknown.push(a);
-      else if (r.kind === 'photo') photos.push(photo(a.name, r, a.src));
-      else other(a.name, r, bundle);
-    }
+      if (!r) unknown.push({ spec: a, index });
+      else if (r.kind === 'photo') photos.push(photo(a.name, index, r, a.src));
+      else other(a.name, index, r, bundle);
+    });
     // what the names say loads at once, beside the photos; what only a fetch can say is found among the photos' loads
     Assets.addBundle('pixi-effects', bundle);
-    const bundled = Assets.loadBundle('pixi-effects', p => { bundleDone = p * bundle.length; tell(); });
+    bundled = Assets.loadBundle('pixi-effects', p => { bundleDone = p * bundle.length; tell(); });
     bundled.catch(() => {});   // awaited below; a photo that fails first must not leave it unhandled
 
     const decode = (p: Photo): Promise<Decoded> => {
       let d = decoded.get(p.key);
       if (!d) {
         d = (async () => {
+          const before = await loadedBefore(p.key);
+          if (before) return { source: null, width: before.texture.width, height: before.texture.height, before };
           try {
-            if (over) return { source: null, ...await ops.measure(p.from) };
+            if (over) return { source: null, ...await ops.measure(p.from), before: null };
             const source = await ops.load(p.from);
-            return { source, width: source.width, height: source.height };
+            return { source, width: source.width, height: source.height, before: null };
           } catch (err) { throw photoLoadError(p.name, p.again, err); }
         })();
         decoded.set(p.key, d);
@@ -302,12 +334,13 @@ export async function loadAssets(
       totalBytes += photoBytes(d.width, d.height);
       if (totalBytes > budgetBytes) over = true;
     };
-    const work: Array<Photo | AssetSpec> = [...unknown, ...photos];
+    const work: Array<Photo | { spec: AssetSpec; index: number }> = [...unknown, ...photos];
     await eachLimited(work, PHOTO_LOADS, async item => {
-      if ('src' in item) {
-        const r = await resolveSource(item, made);
-        if (r.kind !== 'photo') { other(item.name, r, late); return; }
-        const p = photo(item.name, r, item.src);
+      if ('spec' in item) {
+        const { spec, index } = item;
+        const r = await resolveSource(spec, made);
+        if (r.kind !== 'photo') { other(spec.name, index, r, late); return; }
+        const p = photo(spec.name, index, r, spec.src);
         photos.push(p);
         await countPhoto(p);
       } else await countPhoto(item);
@@ -319,30 +352,55 @@ export async function loadAssets(
       Assets.add(late);
       await Assets.load(late.map(e => e.alias), p => { lateDone = p * late.length; tell(); });
     }
+    photos.sort((a, b) => a.index - b.index);
+    const others = otherImages.sort((a, b) => a.index - b.index).map(o => o.name);
 
     if (!over) {
       // as Assets would have it: one texture per file, under every name it has
       const files = new Map<string | Blob, Photo[]>();
       for (const p of photos) files.set(p.key, [...(files.get(p.key) ?? []), p]);
       for (const [key, named] of files) {
-        const { source } = await decoded.get(key)!;
+        const d = await decoded.get(key)!;
+        const names = named.map(p => p.name);
+        if (d.before) {
+          // the page has it already (another movie): the same texture under these names too, as a second Assets.load would give
+          addNames(names, d.before.url);
+          Cache.set([d.before.url, ...names], d.before.texture);
+          continue;
+        }
         const url = typeof key === 'string' ? key : URL.createObjectURL(key);   // Assets knows a file by a URL
         if (typeof key !== 'string') made.push(url);
-        cacheAsLoaded(named.map(p => p.name), url, source!, named[0].label);
+        const texture = cacheAsLoaded(names, url, d.source!, named[0].label);
+        if (typeof key !== 'string') blobTextures.set(key, { url, texture });
       }
-      return { streamer: null, totalBytes, otherImages, objectUrls: made };
+      return { streamer: null, totalBytes, otherImages: others, objectUrls: made };
     }
+    // the photos decoded so far stay resident, in the order of the assets, while they fit; the rest were only to be measured
     const streamer = new ImageStreamer(ops, budgetBytes, { budgetMB: budget.mb });
     const given = new Set<TextureSource>();
+    let resident = 0;
+    let full = false;
     for (const p of photos) {
       const d = await decoded.get(p.key)!;
-      const loaded = d.source && !given.has(d.source) ? d.source : undefined;   // a file named twice: one name holds the decoded picture
-      if (loaded) given.add(loaded);
+      let loaded: TextureSource | undefined;
+      if (d.source && !given.has(d.source) && !full) {   // a file named twice: one name holds the decoded picture
+        const bytes = photoBytes(d.width, d.height);
+        if (resident + bytes <= budgetBytes) {
+          loaded = d.source;
+          given.add(d.source);
+          resident += bytes;
+        } else full = true;
+      }
       streamer.add(p.name, p.again, { width: d.width, height: d.height }, loaded);
     }
-    return { streamer, totalBytes, otherImages, objectUrls: made };
+    for (const d of decoded.values()) {
+      const { source } = await d;
+      if (source && !given.has(source)) source.destroy();
+    }
+    return { streamer, totalBytes, otherImages: others, objectUrls: made };
   } catch (err) {
     for (const d of decoded.values()) d.then(x => x.source?.destroy(), () => {});
+    await Promise.allSettled([bundled]);   // an object URL is revoked only once nothing loads from it
     for (const url of made) URL.revokeObjectURL(url);
     throw err;
   }
