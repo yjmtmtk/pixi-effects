@@ -188,18 +188,19 @@ export interface LoadedAssets {
 function cacheAsLoaded(names: string[], url: string, source: TextureSource, label: string): Texture {
   source.label = label;
   const texture = new Texture({ source, label });
-  addNames(names, url);
   const key = path.toAbsolute(url);
   const loaded = { promise: Promise.resolve(texture), parser: loadTextures };
-  Assets.loader.promiseCache[key] = loaded;
-  Cache.set([url, ...names], texture);
+  // first, so that a source destroyed after a failure below takes its entries with it
   const forget = () => {
     if (Assets.loader.promiseCache[key] !== loaded) return;   // unloaded already, or loaded again since
     delete Assets.loader.promiseCache[key];
-    if (Cache.has(url)) Cache.remove(url);
+    if (Cache.has(url) && Cache.get(url) === texture) Cache.remove(url);
   };
   texture.source.once('destroy', forget);
   texture.once('destroy', forget);
+  addNames(names, url);
+  Assets.loader.promiseCache[key] = loaded;
+  Cache.set([url, ...names], texture);
   return texture;
 }
 
@@ -244,21 +245,6 @@ async function eachLimited<T>(items: T[], limit: number, fn: (item: T) => Promis
 /** Photos loaded or measured at once. */
 const PHOTO_LOADS = 6;
 
-/**
- * The photos of one movie's init at a time on a page: a second init then finds what the first cached (the same photo is not decoded
- * twice, and putting it in the cache again does not warn) or, when the first went over its budget and cached nothing, decodes its own.
- * Waiting for a whole pass, not for each photo, cannot deadlock: two inits waiting each for a photo the other is decoding would.
- */
-let photoPass: Promise<void> = Promise.resolve();
-
-async function onePhotoPassAtATime(): Promise<() => void> {
-  const before = photoPass;
-  let release!: () => void;
-  photoPass = new Promise<void>(resolve => { release = resolve; });
-  await before;
-  return release;
-}
-
 interface Photo {
   name: string;
   /** Its place in `movie.init({ assets })`: the handoff follows it, not the order the loads land in. */
@@ -298,9 +284,9 @@ export async function loadAssets(
   let totalBytes = 0;
   let over = false;
   let bundled: Promise<unknown> = Promise.resolve();
-  let release = () => {};
   let streamer: ImageStreamer | null = null;
-  let handedOver = false;
+  /** Decoded sources that now belong elsewhere (the cache, the streamer) or are destroyed already: a failure leaves them alone. */
+  const handed = new Set<TextureSource>();
   try {
     const count = assets.length;
     let done = 0, bundleDone = 0, lateDone = 0;
@@ -353,7 +339,6 @@ export async function loadAssets(
       if (totalBytes > budgetBytes) over = true;
     };
     const work: Array<Photo | { spec: AssetSpec; index: number }> = [...unknown, ...photos];
-    if (work.length > 0) release = await onePhotoPassAtATime();
     await eachLimited(work, PHOTO_LOADS, async item => {
       if ('spec' in item) {
         const { spec, index } = item;
@@ -376,15 +361,21 @@ export async function loadAssets(
       for (const [key, named] of files) {
         const d = await decoded.get(key)!;
         const names = named.map(p => p.name);
-        if (d.before) {
-          // the page has it already (another movie): the same texture under these names too, as a second Assets.load would give
-          addNames(names, d.before.url);
-          Cache.set([d.before.url, ...names], d.before.texture);
+        // the cache wins: a texture of this file that the page got meanwhile (another movie's init running at the same time, page code)
+        // is the one these names show too, as a second Assets.load would give it; the copy decoded here goes
+        const before = await loadedBefore(key);
+        if (before) {
+          if (d.source) { handed.add(d.source); d.source.destroy(); }
+          addNames(names, before.url);
+          Cache.set([before.url, ...names], before.texture);
           continue;
         }
+        // the page's texture this init reused at its start was unloaded since: this init decodes its own after all
+        const source = d.source ?? await ops.load(named[0].from).catch(err => { throw photoLoadError(named[0].name, named[0].again, err); });
         const url = typeof key === 'string' ? key : URL.createObjectURL(key);   // Assets knows a file by a URL
         if (typeof key !== 'string') made.push(url);
-        const texture = cacheAsLoaded(names, url, d.source!, named[0].label);
+        const texture = cacheAsLoaded(names, url, source, named[0].label);
+        handed.add(source);   // in the cache now: a later failure leaves it there
         if (typeof key !== 'string') blobTextures.set(key, { url, texture });
       }
     } else {
@@ -401,6 +392,7 @@ export async function loadAssets(
           if (resident + bytes <= budgetBytes) {
             loaded = d.source;
             given.add(d.source);
+            handed.add(d.source);
             resident += bytes;
           } else full = true;
         }
@@ -408,11 +400,9 @@ export async function loadAssets(
       }
       for (const d of decoded.values()) {
         const { source } = await d;
-        if (source && !given.has(source)) source.destroy();
+        if (source && !given.has(source)) { handed.add(source); source.destroy(); }
       }
     }
-    handedOver = true;
-    release();   // the photos are cached (or the streamer's): the next init's photo pass may start, and finds them
 
     await bundled;
     if (late.length > 0) {
@@ -421,14 +411,12 @@ export async function loadAssets(
     }
     return { streamer, totalBytes, otherImages: others, objectUrls: made };
   } catch (err) {
-    // the decoded photos are destroyed before they are handed over; after, a streamer destroys its own (cached ones stay, as Assets keeps
-    // what a bundle loaded before one of its files failed)
-    if (handedOver) streamer?.destroy();
-    else for (const d of decoded.values()) d.then(x => x.source?.destroy(), () => {});
+    // a decoded photo not handed over is destroyed; the streamer destroys its own; a cached one stays, as Assets keeps what a bundle
+    // loaded before one of its files failed
+    streamer?.destroy();
+    for (const d of decoded.values()) d.then(x => { if (x.source && !handed.has(x.source)) x.source.destroy(); }, () => {});
     await Promise.allSettled([bundled]);   // an object URL is revoked only once nothing loads from it
     for (const url of made) URL.revokeObjectURL(url);
     throw err;
-  } finally {
-    release();   // a failed pass lets the next one go too
   }
 }

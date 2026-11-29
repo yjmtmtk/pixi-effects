@@ -73,10 +73,11 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
       const frames = Array.from({ length: 12 }, (_, i) => i * 15 + 7);
       const one = [], two = [];
       for (const f of frames) { one.push(await colourAt(f)); two.push(await colour2At(f)); }   // one snapshot at a time
-      return { error: window.__error ?? null, logs: window.__logs, one, two };
+      return { error: window.__error ?? null, logs: window.__logs, one, two, same: sameSprites() };
     })()`), { query });
     expect(r.error).toBeNull();
     expect(r.logs).toEqual([]);
+    expect(r.same, 'one texture per photo for both movies (the cache wins)').toBe(true);
     expect(r.two).toEqual(r.one);
     expect(new Set(r.one.map((c: Rgb) => c.join(','))).size).toBe(12);
   }, 120_000);
@@ -165,16 +166,20 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
     expect(r.ticks.at(-1)).toBe(13);
   }, 120_000);
 
-  it('two inits at once, the first over its budget (it caches nothing): the second decodes its own photos and draws them, no warning', async () => {
+  it('two inits at once (the second a task later), the first over its budget (it caches nothing): the second decodes its own photos and draws them, no warning', async () => {
     for (const src of ['', '&src=blob']) {
       const r = await withFilm('media-image-streaming', async f => f.eval<any>(`(async () => {
         const two = [];
         for (let i = 0; i < 12; i++) two.push(await colour2At(i * 15 + 7));
-        return { error: window.__error ?? null, logs: window.__logs, two, first: movie.imageStats.streaming, second: movie2.imageStats.streaming };
-      })()`), { query: `two=1&together=1&mem=0.05${src}` });
+        return { error: window.__error ?? null, logs: window.__logs, two, first: movie.imageStats.streaming, second: movie2.imageStats.streaming,
+          same: sameSprites(), cached: hasAsset('p0') };
+      })()`), { query: `two=1&together=1&later=1&mem=0.05${src}` });
       expect(r.error, src).toBeNull();
       expect(r.logs, src).toEqual([]);
       expect([r.first, r.second], src).toEqual([true, false]);
+      // the second's photos are its own decode, in Assets; the first shows the streamer's textures
+      expect(r.cached, src).toBe(true);
+      expect(r.same, src).toBe(false);
       expect(new Set(r.two.map((c: Rgb) => c.join(','))).size, `${src}: the second movie shows its 12 photos`).toBe(12);
     }
   }, 120_000);
@@ -186,6 +191,13 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
     expect(r.after.url).toMatch(/^blob:/);
     expect(r.after.answers, 'the SVG\'s object URL is revoked').toBe(false);
     expect(r.after.memory, 'no imageMemory after a failed init').toBeNull();
+  }, 120_000);
+
+  it('a failure half way through putting the photos in Assets leaves the ones already there alive and destroys nothing it handed over', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>('({ error: window.__error ?? null, logs: window.__logs, after: window.__afterFailure })'), { query: 'addthrows=p5' });
+    expect(r.error).toBe('add refused');
+    expect(r.logs.filter((l: string) => /^(unhandled|uncaught)/.test(l))).toEqual([]);
+    expect(r.after.cache).toEqual(['alive', 'alive', 'alive', 'alive', 'alive', 'none', 'none', 'none', 'none', 'none', 'none', 'none']);
   }, 120_000);
 
   it('a Blob whose MIME is no picture, sound or video stops init with one sentence naming the asset and the MIME', async () => {
