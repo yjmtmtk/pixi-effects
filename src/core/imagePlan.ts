@@ -7,7 +7,7 @@ import { describeLayer } from './lint';
 /** One image layer's use of an asset, in movie time. */
 export interface ImageUse {
   asset: string;
-  /** The layer's name, or "unnamed image layer": how a sentence refers to it. */
+  /** How a sentence refers to the layer: `layer "name"`, or "unnamed image layer" (`describeLayer`). */
   layer: string;
   start: number;
   end: number;
@@ -15,10 +15,12 @@ export interface ImageUse {
   clocked: boolean;
   /** The layer's spec has no `duration` (it lasts as long as its parent). */
   noDuration: boolean;
+  /** The layer has no start or no length yet (not bound to the timeline, not built): the interval below is not to be trusted. */
+  unplaced: boolean;
 }
 
 /** Why an asset is kept for the whole movie instead of loaded near its turn. */
-export type PinReason = 'inside a composition with its own time' | 'a luma map' | 'read by scene2d' | 'not a photo format';
+export type PinReason = 'inside a composition with its own time' | 'a luma map' | 'read by scene2d' | 'not a photo format' | 'not placed in time';
 
 export interface ImagePlan {
   /** Where each unpinned asset is on screen, as [start, end] seconds, sorted. */
@@ -34,7 +36,10 @@ export interface ImagePlan {
 
 type Walked = Sequence & { _children?: Sequence[]; localClock?: () => (() => number) | null };
 
-/** One use per image sequence in the tree, masks included (the same walk as `collectVideoSequences`). */
+/**
+ * One use per image sequence in the tree, masks included (the same walk as `collectVideoSequences`).
+ * Meant to be called after `bindTimeline`: a layer with no `absoluteStart` or no `duration` is marked `unplaced`.
+ */
 export function collectImageUses(root: Sequence): ImageUse[] {
   const out: ImageUse[] = [];
   walk(root as Walked, false, out);
@@ -44,14 +49,16 @@ export function collectImageUses(root: Sequence): ImageUse[] {
 function walk(seq: Walked, clocked: boolean, out: ImageUse[]): void {
   const spec = seq.spec as { type: string; asset?: string; name?: string; duration?: number };
   if (spec.type === 'image' && typeof spec.asset === 'string') {
+    const unplaced = seq.absoluteStart == null || seq.duration === undefined;
     const start = seq.absoluteStart ?? 0;
     out.push({
       asset: spec.asset,
-      layer: spec.name ?? describeLayer(spec),
+      layer: describeLayer(spec),
       start,
       end: start + (seq.duration ?? 0),
       clocked,
       noDuration: spec.duration === undefined,
+      unplaced,
     });
   }
   if (seq.maskSequence) walk(seq.maskSequence as Walked, clocked, out);
@@ -66,8 +73,9 @@ export function planImages(uses: ImageUse[], extraPins: Map<string, PinReason> =
   const noDuration = new Map<string, string[]>();
   for (const u of uses) {
     if (u.clocked && !pinned.has(u.asset)) pinned.set(u.asset, 'inside a composition with its own time');
+    else if (u.unplaced && !pinned.has(u.asset)) pinned.set(u.asset, 'not placed in time');
     if (u.noDuration) noDuration.set(u.asset, [...(noDuration.get(u.asset) ?? []), u.layer]);
-    if (u.clocked) continue;
+    if (u.clocked || u.unplaced) continue;
     const list = intervals.get(u.asset) ?? [];
     list.push([u.start, u.end]);
     intervals.set(u.asset, list);

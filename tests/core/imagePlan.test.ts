@@ -24,8 +24,8 @@ describe('collectImageUses', () => {
   it('lists one use per image layer with its interval and its name', () => {
     const root = group([image('a', 0, 2, { name: 'first' }), image('b', 2, 4)]);
     expect(uses(root)).toEqual([
-      { asset: 'a', layer: 'first', start: 0, end: 2, clocked: false, noDuration: false },
-      { asset: 'b', layer: 'unnamed image layer', start: 2, end: 4, clocked: false, noDuration: false },
+      { asset: 'a', layer: 'layer "first"', start: 0, end: 2, clocked: false, noDuration: false, unplaced: false },
+      { asset: 'b', layer: 'unnamed image layer', start: 2, end: 4, clocked: false, noDuration: false, unplaced: false },
     ]);
   });
 
@@ -42,6 +42,17 @@ describe('collectImageUses', () => {
   it('marks an image inside a composition with its own time as clocked, at any depth', () => {
     const root = group([group([group([image('a', 0, 1)])], true)]);
     expect(uses(root)[0].clocked).toBe(true);
+  });
+
+  it('a composition\'s own mask image takes the outer clock, not the composition\'s own', () => {
+    const own = (): Fake => ({ ...group([], true), maskSequence: image('m', 0, 1) });
+    expect(uses(group([own()]))[0].clocked).toBe(false);
+    expect(uses(group([group([own()], true)]))[0].clocked).toBe(true);
+  });
+
+  it('marks a layer that is not bound to the timeline as unplaced', () => {
+    const root = group([image('a', 0, 1, {}, { absoluteStart: null }), image('b', 0, 1, {}, { duration: undefined }), image('c', 0, 1)]);
+    expect(uses(root).map(u => u.unplaced)).toEqual([true, true, false]);
   });
 
   it('marks a layer without a duration', () => {
@@ -89,6 +100,18 @@ describe('planImages', () => {
     expect(names(plan.neededAt(0.5))).toEqual(['a']);
   });
 
+  it('pins an asset that is not placed in time, so it is never left out of a moment', () => {
+    const plan = planImages(uses(group([image('a', 0, 1, {}, { absoluteStart: null }), image('b', 0, 1)])));
+    expect(plan.pinned.get('a')).toBe('not placed in time');
+    expect(plan.intervals.has('a')).toBe(false);
+    expect(names(plan.neededAt(0.5))).toEqual(['b']);
+  });
+
+  it('the caller\'s reason wins over the clocked one', () => {
+    const plan = planImages(uses(group([group([image('a', 0, 1)], true)])), new Map([['a', 'a luma map' as const]]));
+    expect(plan.pinned.get('a')).toBe('a luma map');
+  });
+
   it('pins an asset no layer shows (only named by the caller)', () => {
     const plan = planImages([], new Map([['x', 'not a photo format' as const]]));
     expect(plan.pinned.get('x')).toBe('not a photo format');
@@ -97,7 +120,7 @@ describe('planImages', () => {
 
   it('lists the layers without a duration under their asset', () => {
     const plan = planImages(uses(group([image('a', 0, 4, { duration: undefined, name: 'bg' }), image('a', 0, 4, { duration: undefined }), image('b', 0, 1)])));
-    expect(plan.noDuration.get('a')).toEqual(['bg', 'unnamed image layer']);
+    expect(plan.noDuration.get('a')).toEqual(['layer "bg"', 'unnamed image layer']);
     expect(plan.noDuration.has('b')).toBe(false);
   });
 });
