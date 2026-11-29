@@ -419,7 +419,7 @@ export class Controller {
       // a rebuild may change the length (rebuild({ duration }), a composition's own duration): the bar follows it
       const frame = this.movie.currentFrame;
       this.progressEl.setAttribute('aria-valuemax', String(this.movie.totalFrames));
-      this.refreshProgress(frame);
+      if (!this.isScrubbing) this.refreshProgress(frame);        // (a hand on the bar places it itself, as onFrame leaves it)
       this.refreshTime(frame);
       this.refreshStops();
       this.previewCache.clear();

@@ -23,8 +23,11 @@ describe('rootSize', () => {
 // A rebuild's length, by the size's rule: rebuild({ duration }) sets it (and it is written from then on); a written length stays and a
 // composition that differs is said; an unwritten one follows the new composition's duration.
 describe('rebuildDuration', () => {
-  it('a given duration wins and is written from then on', () => {
-    expect(rebuildDuration({ current: 10, written: false, given: 24, composition: { duration: 5 } })).toEqual({ duration: 24, written: true, warning: null });
+  it('a given duration wins and is written from then on; a new composition that says another length is said', () => {
+    expect(rebuildDuration({ current: 10, written: false, given: 24 })).toEqual({ duration: 24, written: true, warning: null });
+    expect(rebuildDuration({ current: 10, written: false, given: 24, composition: { duration: 24 } }).warning).toBeNull();
+    expect(rebuildDuration({ current: 10, written: true, given: 5, composition: { duration: 7 } })).toEqual({ duration: 5, written: true,
+      warning: "pixi-effects: movie.rebuild(): duration 5 and the composition's duration 7 differ: the movie is 5 s (write the length in one place)" });
   });
   it('an unwritten length follows the composition, or stays when it has none or a bad one', () => {
     expect(rebuildDuration({ current: 10, written: false, composition: { duration: 18 } })).toEqual({ duration: 18, written: false, warning: null });

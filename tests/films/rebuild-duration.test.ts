@@ -40,9 +40,31 @@ runFilms('rebuild: the movie\'s length changes in place', () => {
     await withFilm('rebuild-duration', async (film) => {
       await film.eval('movie.rebuild({ composition: make(6) })');
       await film.eval('movie.rebuild({ composition: make(6) })');
+      // a rebuild that brings no composition says nothing about the one on stage
+      await film.eval('movie.setVars({ shift: 5 })');
+      await film.eval('movie.resize(400, 200)');
+      await film.eval('movie.rebuild({})');
       expect((await state(film)).duration).toBe(4);
-      expect((await logs(film)).filter(l => l === `warn: ${WRITTEN}`)).toHaveLength(1);
+      expect((await logs(film)).filter(l => l.includes('differ'))).toEqual([`warn: ${WRITTEN}`]);
     }, { query: 'written=1' });
+  }, T);
+
+  it('init writes 4 s and its composition says 6: init says it, and a setVars() after does not say it again', async () => {
+    await withFilm('rebuild-duration', async (film) => {
+      await film.eval('movie.setVars({ shift: 5 })');
+      await film.eval('movie.rebuild({})');
+      const said = (await logs(film)).filter(l => l.includes('differ'));
+      expect(said).toHaveLength(1);
+      expect(said[0]).toContain('movie.init(): duration 4');
+    }, { query: 'written=1&len=6' });
+  }, T);
+
+  it('rebuild({ duration }) with a composition that says another length: the duration given wins and the difference is said', async () => {
+    await withFilm('rebuild-duration', async (film) => {
+      await film.eval('movie.rebuild({ duration: 5, composition: make(7) })');
+      expect((await state(film)).duration).toBe(5);
+      expect(await logs(film)).toContain("warn: pixi-effects: movie.rebuild(): duration 5 and the composition's duration 7 differ: the movie is 5 s (write the length in one place)");
+    });
   }, T);
 
   it('after rebuild({ duration }) the length is written: a new composition, setVars() and resize() keep it', async () => {
@@ -51,6 +73,7 @@ runFilms('rebuild: the movie\'s length changes in place', () => {
       await film.eval('movie.rebuild({ composition: make(7) })');
       expect((await state(film)).duration).toBe(5);
       expect((await logs(film)).some(l => l.includes("the movie's duration 5 and the composition's duration 7 differ"))).toBe(true);
+      await film.eval('movie.setVars({ shift: 10 })');
       await film.eval('movie.resize(400, 200)');
       await film.eval('movie.rebuild({})');
       expect(await state(film)).toMatchObject({ duration: 5, totalFrames: 150 });
@@ -73,7 +96,56 @@ runFilms('rebuild: the movie\'s length changes in place', () => {
       await film.eval('Promise.all([movie.rebuild({ duration: 3 }), movie.rebuild({ duration: 5 }), movie.rebuild({ duration: 8 })])');
       expect(await state(film)).toMatchObject({ duration: 8, totalFrames: 240 });
     });
+    // a key given as undefined in a joined call does not erase the duration queued before it (as the same calls one after the other would not)
+    await withFilm('rebuild-duration', async (film) => {
+      await film.eval('Promise.all([movie.rebuild({ duration: 3 }), movie.rebuild({ duration: 5 }), movie.rebuild({ duration: undefined })])');
+      expect((await state(film)).duration).toBe(5);
+    });
+  }, 2 * T);
+
+  it('a length slider says a poster or a stop past the end once, not on every move', async () => {
+    await withFilm('rebuild-duration', async (film) => {
+      for (const d of [3, 2, 2.5, 3.2]) await film.eval(`movie.rebuild({ duration: ${d} })`);
+      const l = await logs(film);
+      expect(l.filter(x => x.includes('poster time 3.9 s is past the end'))).toHaveLength(1);
+      expect(l.filter(x => x.includes('stops[1] at 3.5 s is outside the movie'))).toHaveLength(1);
+      expect(await film.eval<number>('movie.posterFrame')).toBe(96);
+    }, { query: 'poster=3.9' });
   }, T);
+
+  it('a rebuild that fails after the sound was mixed keeps the sound it had, as long as the movie', async () => {
+    await withFilm('rebuild-duration', async (film) => {
+      const msg = await film.eval<string>(`(() => {
+        const mix = movie._mixSound.bind(movie);
+        movie._mixSound = async (...a) => { await mix(...a); throw new Error('test: a failure after the mix'); };
+        return movie.rebuild({ duration: 6 }).then(() => 'resolved', e => e.message);
+      })()`);
+      expect(msg).toBe('test: a failure after the mix');
+      expect((await state(film)).duration).toBe(4);
+      expect(Math.abs(await film.eval<number>('movie.audioBuffer.duration') - 4)).toBeLessThanOrEqual(0.05);
+    }, { query: 'sound=1' });
+  }, T);
+
+  it('photos streaming: the new tree is put on stage at the moment of the new length (the new last frame, the new poster), not the old one', async () => {
+    const placedAt = (film: Film, call: string) => film.eval<number>(`(async () => {
+      let at = null;
+      const quietly = movie._quietly.bind(movie), poster = movie._showPoster.bind(movie);
+      movie._quietly = (fn) => { if (at === null) at = movie.timeline.time(); return quietly(fn); };
+      movie._showPoster = () => { if (at === null) at = movie.timeline.time(); return poster(); };
+      await ${call};
+      return at;
+    })()`);
+    await withFilm('rebuild-duration', async (film) => {
+      await film.eval('movie.gotoFrame(100)');
+      const at = await placedAt(film, 'movie.rebuild({ duration: 2 })');
+      expect(at).toBeLessThanOrEqual(2);
+      expect(at).toBeGreaterThan(1.9);
+    }, { query: 'photos=1' });
+    await withFilm('rebuild-duration', async (film) => {
+      expect(await film.eval<boolean>('movie._atPoster')).toBe(true);
+      expect(await placedAt(film, 'movie.rebuild({ duration: 6 })')).toBeCloseTo(5.5, 2);
+    }, { query: 'photos=1' });
+  }, 2 * T);
 
   it('with sound, a new length mixes the sound again, as long as the movie', async () => {
     await withFilm('rebuild-duration', async (film) => {
@@ -90,7 +162,17 @@ runFilms('rebuild: the movie\'s length changes in place', () => {
       const bar = await film.eval<{ max: string | null; now: string | null; time: string | null }>(`(() => { const p = document.querySelector('.mc-progress'); return { max: p.getAttribute('aria-valuemax'), now: p.getAttribute('aria-valuenow'), time: document.querySelector('.mc-time').textContent }; })()`);
       expect(bar).toEqual({ max: '240', now: '30', time: '0:01 / 0:08' });
     });
-  }, T);
+    // a hand on the bar: the rebuild leaves the fill where the hand put it
+    await withFilm('rebuild-duration', async (film) => {
+      await film.eval('movie.gotoFrame(30)');
+      const fill = () => film.eval<string>(`document.querySelector('.mc-progress').style.getPropertyValue('--mc-fill')`);
+      const before = await fill();
+      await film.eval('controller.isScrubbing = true');
+      await film.eval('movie.rebuild({ duration: 8 })');
+      expect(await fill()).toBe(before);
+      expect(await film.eval<string>(`document.querySelector('.mc-progress').getAttribute('aria-valuemax')`)).toBe('240');
+    });
+  }, 2 * T);
 
   it('shorter while playing (no sound, the clock goes on): the movie ends at the new end; a looping one goes on from 0', async () => {
     await withFilm('rebuild-duration', async (film) => {
@@ -106,7 +188,7 @@ runFilms('rebuild: the movie\'s length changes in place', () => {
       expect(ended).toBe(true);
       expect(await film.eval<number>('movie.currentFrame')).toBeLessThanOrEqual(30);
     });
-    await withFilm('rebuild-duration', async (film) => {
+    for (const query of ['', 'sound=1']) await withFilm('rebuild-duration', async (film) => {
       const after = await film.eval<{ playing: boolean; frame: number; ended: boolean }>(`(async () => {
         let ended = false; movie.on('ended', () => { ended = true; });
         movie.loop = true;
@@ -116,9 +198,23 @@ runFilms('rebuild: the movie\'s length changes in place', () => {
         await new Promise(r => setTimeout(r, 1000));
         return { playing: movie.isPlaying, frame: movie.currentFrame, ended };
       })()`);
-      expect(after.ended).toBe(false);
-      expect(after.playing).toBe(true);
-      expect(after.frame).toBeLessThanOrEqual(30);
-    });
-  }, 2 * T);
+      expect(after.ended, query).toBe(false);
+      expect(after.playing, query).toBe(true);
+      expect(after.frame, query).toBeLessThanOrEqual(30);
+    }, { query });
+  }, 4 * T);
+
+  it('with sound (mixed again, so the movie stops and plays on), shorter past the playhead: it ends at the new end, it does not start again from 0', async () => {
+    await withFilm('rebuild-duration', async (film) => {
+      const r = await film.eval<{ ended: boolean; paused: boolean; playing: boolean; frame: number; audio: string }>(`(async () => {
+        let ended = false, paused = false; movie.on('ended', () => { ended = true; }); movie.on('pause', () => { paused = true; });
+        movie.play();
+        while (movie.currentFrame < 45) await new Promise(r => setTimeout(r, 20));
+        const report = await movie.rebuild({ duration: 1 });
+        await new Promise(r => setTimeout(r, 300));
+        return { ended, paused, playing: movie.isPlaying, frame: movie.currentFrame, audio: report.audio };
+      })()`);
+      expect(r).toEqual({ ended: true, paused: true, playing: false, frame: 30, audio: 'mixed' });
+    }, { query: 'sound=1' });
+  }, T);
 });

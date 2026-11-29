@@ -31,7 +31,7 @@ import { normalizeVars, applyVars, numericVars, lintVars, type Vars } from './va
 import { expandComponents } from './components';
 import { resolveMoments, type MarkerTime } from './moments';
 import { lintTransitions } from './transitionLint';
-import { rootSize, rebuildDuration } from './rootSize';
+import { rootSize, rebuildDuration, positiveNumber } from './rootSize';
 import { mixKey, MixCache } from './mixCache';
 import { startWhenRunning, audioIsBlocked } from './startWhenRunning';
 import { normalizePoster } from './poster';
@@ -280,7 +280,7 @@ export class Movie {
   set isPlaying(_v: boolean) { readOnly('isPlaying', 'call movie.play() or movie.pause()'); }
   /** How many frames the movie has: duration × frameRate (read-only). */
   get totalFrames(): number { return this._totalFrames; }
-  set totalFrames(_v: number) { readOnly('totalFrames', 'it is duration × frameRate, set by movie.init({ duration, frameRate })'); }
+  set totalFrames(_v: number) { readOnly('totalFrames', 'it is duration × frameRate, set by movie.init({ duration, frameRate }) and movie.rebuild({ duration })'); }
   /** The canvas width in pixels (read-only: `resize()`). */
   get width(): number { return this._width; }
   set width(_v: number) { readOnly('width', 'to change the size, await movie.resize(width, height)'); }
@@ -289,7 +289,7 @@ export class Movie {
   set height(_v: number) { readOnly('height', 'to change the size, await movie.resize(width, height)'); }
   /** The length in seconds (read-only). */
   get duration(): number { return this._duration; }
-  set duration(_v: number) { readOnly('duration', 'it is set by movie.init({ duration })'); }
+  set duration(_v: number) { readOnly('duration', 'it is set by movie.init({ duration }) and movie.rebuild({ duration })'); }
   /** Frames a second (read-only). */
   get frameRate(): number { return this._frameRate; }
   set frameRate(_v: number) { readOnly('frameRate', 'it is set by movie.init({ frameRate })'); }
@@ -322,8 +322,12 @@ export class Movie {
   private _lengthWritten = false;
   /** `init({ poster })` as given: a rebuild that changes the length counts it again (a negative one from the new end). */
   private _posterOption: unknown = undefined;
-  /** The length warnings a rebuild said: each once for the movie's life (a slider rebuilds on every move). */
-  private _saidLength = new Set<string>();
+  /** The warnings about the length, the poster and the stops said so far: each once for the movie's life (a slider rebuilds on every move). */
+  private _said = new Set<string>();
+  /** Say `w` unless a warning with the same `key` was said. */
+  private _sayOnce(w: string, key = w): void { if (!this._said.has(key)) { this._said.add(key); console.warn(w); } }
+  /** The same warning about a poster or a stop at another length (a length slider): said once. */
+  private _sayOnceAnyLength = (w: string): void => this._sayOnce(w, w.replace(/\((?:0 to )?[\d.]+ s\)/g, '(…)'));
   private _declared = new Set<string>();
   /** The composition as the author wrote it (before `{name}` is replaced): a rebuild starts from it. */
   private _composition: CompositionSpec | undefined;
@@ -512,7 +516,7 @@ export class Movie {
       this._posterOption = options.poster;
       this._frameRate = options.frameRate ?? 30;
       this._totalFrames = Math.round(this._duration * this._frameRate);
-      const poster = normalizePoster(options.poster, this._duration, this._frameRate);
+      const poster = normalizePoster(options.poster, this._duration, this._frameRate, this._sayOnceAnyLength);
       this.poster = poster.seconds;
       this.motionBlur = resolveMotionBlur(options.motionBlur, 'movie.init()');
       this._loop = options.loop === true;
@@ -522,7 +526,7 @@ export class Movie {
       this._resized = false;
       for (const w of lintComposition(options.composition, this._vars)) console.warn(w);
       this._mixCache.set(null, null);
-      this.stops = normalizeStops(this._stopsOf(options.composition, this._vars), this._duration, this._frameRate);
+      this.stops = normalizeStops(this._stopsOf(options.composition, this._vars), this._duration, this._frameRate, this._sayOnceAnyLength);
       this._posterFrame = poster.frame;
       this._background = options.background ?? '#000000';
 
@@ -716,8 +720,9 @@ export class Movie {
   }
 
   /**
-   * Build the composition again, with what `change` replaces (variables, the composition, the size, the list of assets), and put the movie
-   * back where it was: the same frame, playing or not, the poster if that was shown. The new composition is built first: when that fails the
+   * Build the composition again, with what `change` replaces (variables, the composition, the size, the length, the list of assets), and put
+   * the movie back where it was: the same frame (the new last frame when the movie got shorter than that), playing or not, the poster if that
+   * was shown. The new composition is built first: when that fails the
    * old one stays (with its assets), `error` is emitted and the promise rejects. The sound is mixed again only when it changed (`audio: 'reused'`
    * otherwise). Calls that arrive while a rebuild runs are joined into one more rebuild (the latest values win), so a slider can call it on
    * every move.
@@ -736,7 +741,9 @@ export class Movie {
         this._rebuildNext = { change: {}, reason, promise, resolve, reject };
       }
       const next = this._rebuildNext;
-      next.change = { ...next.change, ...change, vars: { ...(next.change.vars ?? {}), ...(change.vars ?? {}) } };
+      // (a key given as undefined says nothing: it does not erase a value a call before it queued, as running them one after the other would not)
+      const given = Object.fromEntries(Object.entries(change).filter(([, v]) => v !== undefined)) as RebuildOptions;
+      next.change = { ...next.change, ...given, vars: { ...(next.change.vars ?? {}), ...(change.vars ?? {}) } };
       if (reason !== 'vars') next.reason = reason;
       return next.promise;
     }
@@ -764,6 +771,8 @@ export class Movie {
     let sequence: CompositionSequence | null = null;
     let reusePool: ReusePool | null = null;
     let swapped = false;
+    /** The sound before the mix: put back when the rebuild fails after it (the mix is made before the swap). */
+    let soundBefore: { buffer: AudioBuffer | null; stats: MixStats | null; sources: AudioDescriptor[] } | null = null;
     /** `rebuild({ assets })`: the new list made ready; committed after the swap, taken back when the rebuild fails before it. */
     let staged: AssetChange | null = null;
     const alive = () => { if (this._initState !== 'ready') throw new Error('pixi-effects: the movie was destroyed while it was being rebuilt'); };
@@ -785,7 +794,7 @@ export class Movie {
       for (const [k, v] of [['width', change.width], ['height', change.height]] as const) {
         if (v !== undefined && !(Number.isFinite(v) && v >= 1)) throw new Error(`pixi-effects: movie.rebuild(): ${k} must be a number of pixels (1 or more), got ${JSON.stringify(v)}`);
       }
-      if (change.duration !== undefined && !(typeof change.duration === 'number' && Number.isFinite(change.duration) && change.duration > 0)) {
+      if (change.duration !== undefined && positiveNumber(change.duration) === undefined) {
         throw new Error(`pixi-effects: movie.rebuild(): duration must be a length in seconds (more than 0), got ${JSON.stringify(change.duration)}`);
       }
       const width = change.width ?? this._width, height = change.height ?? this._height;
@@ -793,10 +802,16 @@ export class Movie {
       const composition = change.composition ?? this._composition;
       if (change.composition !== undefined) for (const w of lintComposition(change.composition, vars)) console.warn(w);
       // the length, by the size's rule: rebuild({ duration }) sets it; one nobody wrote follows the new composition's own duration
-      const length = rebuildDuration({ current: this._duration, written: this._lengthWritten, given: change.duration, composition });
-      if (length.warning && !this._saidLength.has(length.warning)) { this._saidLength.add(length.warning); console.warn(length.warning); }
+      // (a composition only when the rebuild brings one: the one on stage was said when it came)
+      const length = rebuildDuration({ current: this._duration, written: this._lengthWritten, given: change.duration, composition: change.composition });
+      if (length.warning) this._sayOnce(length.warning);
       const duration = length.duration;
       const lengthChanged = duration !== this._duration;
+      // the movie at the new length: its frames, its poster (counted again from the one init was given; said at the swap)
+      const posterWarnings: string[] = [];
+      const nextLength = lengthChanged
+        ? { duration, totalFrames: Math.round(duration * this._frameRate), poster: normalizePoster(this._posterOption, duration, this._frameRate, w => posterWarnings.push(w)) }
+        : null;
       changed = changed || sizeChanged || lengthChanged || change.composition !== undefined || reason === 'rebuild';
       if (!changed) return { reason, ms: 0, audio: 'none', frame: this._currentFrame, playing: this._isPlaying, unchanged: true };
 
@@ -820,6 +835,7 @@ export class Movie {
       lengthen(timeline, duration);
       sequence.bindTimeline(timeline);
       const hadSound = this.audioBuffer !== null;
+      soundBefore = { buffer: this.audioBuffer, stats: this._mixStats, sources: this._audioSources };
       const audio = await this._mixSound(sequence, this._ensureAudioContext(), undefined, duration);
       const soundChanged = audio === 'mixed' || (audio === 'none' && hadSound);
       // not under a render() / peek(); when the photos stream, not between a frame made ready for the old tree and its draw either (the
@@ -847,12 +863,13 @@ export class Movie {
           const pins = own ? this._imagePins(onStage, retired) : new Map<string, PinReason>();
           for (const [name, reason] of collectImagePins(sequence)) if (!pins.has(name)) pins.set(name, reason);
           images.setPlan(planImages([...(own ? this._imageUses(onStage, retired) : []), ...collectImageUses(sequence)], pins));
-          await images.prepare(this._shownTime());
+          // (at a new length the new tree shows the moment shown clamped to its end, or its own poster: the old tree's moment is kept)
+          await images.prepare(this._shownTimeAt(nextLength), nextLength ? this._shownTime() : undefined);
           alive();
           // no turn holds a playing movie without a streamer still: the moment shown may have moved on meanwhile, its photos are made ready
           // again (nothing waits from this check to the swap). A few times at most: loads slower than playback swap on, and the put-back
           // below draws the moment then with its photos
-          for (let again = 0; again < SWAP_PREPARES && !own && !images.residentAt(this._shownTime()); again++) { await images.prepare(this._shownTime()); alive(); }
+          for (let again = 0; again < SWAP_PREPARES && !own && !images.residentAt(this._shownTimeAt(nextLength)); again++) { await images.prepare(this._shownTimeAt(nextLength)); alive(); }
         }
       } catch (e) { release(); throw e; }
 
@@ -880,7 +897,7 @@ export class Movie {
         const old = this._rootSequence, oldTimeline = this.timeline;
         // the new tree goes on stage at the moment shown, not at its timeline's 0: PixiJS's ticker may draw it before the put-back below
         // has its turn (a playback frame queued meanwhile may be loading a photo)
-        if (images) timeline.time(this._shownTime());
+        if (images) timeline.time(this._shownTimeAt(nextLength));
         if (old?.target) root.removeChild(old.target);
         if (sequence.target) root.addChild(sequence.target);
         this._rootSequence = sequence;
@@ -903,16 +920,16 @@ export class Movie {
         }
         this._vars = vars;
         this._composition = composition;
-        if (lengthChanged || length.written !== this._lengthWritten) {
-          // the length goes with the tree: the frames, the poster (counted again from the poster init was given)
-          this._duration = duration;
-          this._totalFrames = Math.round(duration * this._frameRate);
-          this._lengthWritten = length.written;
-          const poster = normalizePoster(this._posterOption, duration, this._frameRate);
-          this.poster = poster.seconds;
-          this._posterFrame = poster.frame;
+        this._lengthWritten = length.written;
+        if (nextLength) {
+          // the length goes with the tree: the frames, the poster
+          this._duration = nextLength.duration;
+          this._totalFrames = nextLength.totalFrames;
+          this.poster = nextLength.poster.seconds;
+          this._posterFrame = nextLength.poster.frame;
+          for (const w of posterWarnings) this._sayOnceAnyLength(w);
         }
-        this.stops = normalizeStops(this._stopsOf(composition, vars, duration), duration, this._frameRate);
+        this.stops = normalizeStops(this._stopsOf(composition, vars, duration), duration, this._frameRate, this._sayOnceAnyLength);
         sequence = null;
         swapped = true;
       } finally { this._silent--; release(); }
@@ -924,13 +941,19 @@ export class Movie {
         else if (wasAtPoster) await this._showPoster();
         else await this._quietly(() => this.gotoFrame(frame, true));
       } catch (e) { console.warn('pixi-effects: could not draw the frame after a rebuild:', e); this._emitError('playback', e); }
-      if (wasPlaying && !goOn && this._initState === 'ready' && !this._isPlaying) { this._silent++; try { this.play(); } finally { this._silent--; } }
+      if (wasPlaying && !goOn && this._initState === 'ready' && !this._isPlaying) {
+        // a shorter movie whose playhead was past its new end has ended there, as at any end (a looping one goes on from 0)
+        if (frame >= this._totalFrames && !this._loop && this._gotoAsked === askedAtSwap) { this.emit('pause'); this.emit('ended'); }
+        else { this._silent++; try { this.play(); } finally { this._silent--; } }
+      }
       const report: RebuildReport = { reason, ms: Math.round((performance.now() - started) * 10) / 10, audio, frame, playing: wasPlaying,
         ...(change.assets !== undefined ? { assets: { added: assetsAdded, removed: assetsRemoved } } : {}) };
       this.emit('rebuilt', report);
       return report;
     } catch (err) {
       if (sequence) safeRun(() => sequence!.destroy());
+      // the sound as it was (the mix is made before the swap)
+      if (soundBefore && !swapped) { this.audioBuffer = soundBefore.buffer; this._mixStats = soundBefore.stats; this._audioSources = soundBefore.sources; }
       // the assets as they were (after the tree that failed is gone: it may show an added photo)
       if (staged) { const back = staged; staged = null; safeRun(() => back.rollback()); }
       // the tree that failed may have pinned photos (a luma map, a scene2d texture), or been planned beside the one on stage: that one's plan again
@@ -1091,6 +1114,13 @@ export class Movie {
   /** The moment the canvas shows: the playhead's frame, or the poster while it is shown. */
   private _shownTime(): number {
     return this._atPoster && this._posterFrame !== null ? this._timeOf(this._posterFrame) : this._timeOf(this._currentFrame);
+  }
+
+  /** The moment shown, at the length a rebuild is about to give (`null`: the length now): the frame shown clamped to its end, or its poster. */
+  private _shownTimeAt(next: { duration: number; totalFrames: number; poster: { frame: number | null } } | null): number {
+    if (!next) return this._shownTime();
+    const frame = this._atPoster && next.poster.frame !== null ? next.poster.frame : Math.min(this._currentFrame, next.totalFrames);
+    return Math.min(frame / this._frameRate, Math.max(0, next.duration - END_MARGIN));
   }
 
   /** While a call draws other frames and then puts the canvas back (peek, review, contactSheet, onionSkin): the moment it goes back to. */

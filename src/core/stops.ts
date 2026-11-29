@@ -40,20 +40,20 @@ const KEYS = ['at', 'page', 'notes', 'advance', 'pdf'] as const;
  * own, otherwise only the stops that say `page` start one (the first stop always does). Negative times count back from the end;
  * two stops on the same frame are one; anything outside the movie or not a number is dropped, with a warning that names it.
  */
-export function normalizeStops(raw: ReadonlyArray<unknown> | undefined, duration: number, frameRate: number): Stop[] {
+export function normalizeStops(raw: ReadonlyArray<unknown> | undefined, duration: number, frameRate: number, warn: (w: string) => void = console.warn): Stop[] {
   if (!raw || raw.length === 0) return [];
   const total = Math.round(duration * frameRate);
   const specs: Array<StopSpec & { at: number }> = [];
   raw.forEach((r, i) => {
     const spec = (typeof r === 'number' ? { at: r } : (r && typeof r === 'object' ? r : null)) as StopSpec | null;
     if (!spec || typeof spec.at !== 'number' || !Number.isFinite(spec.at)) {
-      console.warn(`pixi-effects: stops[${i}] ${JSON.stringify(r)} is not a time in seconds (or { at, page?, notes?, advance?, pdf? }); ignored`);
+      warn(`pixi-effects: stops[${i}] ${JSON.stringify(r)} is not a time in seconds (or { at, page?, notes?, advance?, pdf? }); ignored`);
       return;
     }
     if (typeof r === 'object') warnUnknownOptions(`stops[${i}]`, r as object, KEYS);
     const at = spec.at < 0 ? duration + spec.at : spec.at;
     if (at < -1e-9 || at > duration + 1e-9) {
-      console.warn(`pixi-effects: stops[${i}] at ${spec.at} s is outside the movie (0 to ${duration} s); ignored`);
+      warn(`pixi-effects: stops[${i}] at ${spec.at} s is outside the movie (0 to ${duration} s); ignored`);
       return;
     }
     specs.push({ ...spec, at });
@@ -65,7 +65,7 @@ export function normalizeStops(raw: ReadonlyArray<unknown> | undefined, duration
     const frame = Math.min(total, Math.max(0, Math.round(s.at * frameRate)));
     const last = kept[kept.length - 1];
     if (last && Math.min(total, Math.max(0, Math.round(last.at * frameRate))) === frame) {
-      console.warn(`pixi-effects: two stops are on the same frame (${frame}, about ${s.at.toFixed(2)} s); one is kept`);
+      warn(`pixi-effects: two stops are on the same frame (${frame}, about ${s.at.toFixed(2)} s); one is kept`);
       continue;
     }
     kept.push(s);
@@ -80,11 +80,11 @@ export function normalizeStops(raw: ReadonlyArray<unknown> | undefined, duration
     if (typeof s.notes === 'string') stop.notes = s.notes;
     if (s.advance !== undefined) {
       if (typeof s.advance === 'number' && Number.isFinite(s.advance) && s.advance >= 0) stop.advance = s.advance;
-      else console.warn(`pixi-effects: stops[${index}] advance must be a number of seconds >= 0, got ${JSON.stringify(s.advance)}; ignored`);
+      else warn(`pixi-effects: stops[${index}] advance must be a number of seconds >= 0, got ${JSON.stringify(s.advance)}; ignored`);
     }
     if (s.pdf !== undefined) {
       if (typeof s.pdf === 'boolean') stop.pdf = s.pdf;
-      else console.warn(`pixi-effects: stops[${index}] pdf must be true or false, got ${JSON.stringify(s.pdf)}; ignored`);
+      else warn(`pixi-effects: stops[${index}] pdf must be true or false, got ${JSON.stringify(s.pdf)}; ignored`);
     }
     return stop;
   });

@@ -8,7 +8,8 @@
 <body>
   <!--
     Test film (tests/films/rebuild-duration.test.ts): a 4 s movie whose length comes from its composition (init writes none, unless
-    ?written=1); window.make(seconds, { sound }) is the page's layout function, called again for a rebuild. A Controller wraps the canvas.
+    ?written=1); window.make(seconds, { sound }) is the page's layout function, called again for a rebuild. A Controller wraps the canvas
+    (window.controller). ?sound=1 adds a sound, ?photos=1 a photo that streams (imageMemory far below it), ?poster=<s> another poster time, ?len=<s> another length for init's composition.
   -->
   <canvas id="stage" width="320" height="180"></canvas>
   <script>
@@ -25,13 +26,14 @@
     import { Movie } from '../../dist/index.js';
     import { Controller } from '../../dist/controller.js';
     const q = new URLSearchParams(location.search);
-    const sound = q.has('sound');
+    const sound = q.has('sound'), photos = q.has('photos');
     // the box moves to x 300 in the last half second, wherever the end is (a negative `at` counts back from it)
     window.make = (d, o = {}) => ({
       duration: d,
       stops: [{ at: 1 }, { at: 3.5 }],
       layers: [
-        { type: 'shape', shape: 'rect', name: 'box', width: 40, height: 40, initial: { x: 0, y: 90, fill: '#ffffff' },
+        ...(photos ? [{ type: 'image', asset: 'p', name: 'photo', initial: { x: 160, y: 90 } }] : []),
+        { type: 'shape', shape: 'rect', name: 'box', width: 40, height: 40, initial: { x: 0, y: '90 + shift', fill: '#ffffff' },
           keyframes: [{ at: -0.5, to: { x: 300 }, duration: 0.5 }] },
         ...((o.sound ?? sound) ? [{ type: 'audio', asset: 'tone' }] : []),
       ],
@@ -41,13 +43,15 @@
     window.movie = movie;
     window.__errors = [];
     movie.on('error', e => window.__errors.push(e.where));
-    new Controller(movie, { canvas: document.getElementById('stage') });
+    window.controller = new Controller(movie, { canvas: document.getElementById('stage') });
     try {
       await movie.init({
-        canvas: document.getElementById('stage'), width: 320, height: 180, frameRate: 30, poster: -0.5,
+        canvas: document.getElementById('stage'), width: 320, height: 180, frameRate: 30, poster: q.has('poster') ? Number(q.get('poster')) : -0.5,
         ...(q.has('written') ? { duration: 4 } : {}),
-        assets: [{ name: 'tone', src: './media/tone.wav' }],
-        composition: window.make(4),
+        vars: { shift: 0 },
+        assets: [{ name: 'tone', src: './media/tone.wav' }, ...(photos ? [{ name: 'p', src: './media/photo8.png' }] : [])],
+        ...(photos ? { imageMemory: 0.001 } : {}),
+        composition: window.make(q.has('len') ? Number(q.get('len')) : 4),
       });
       window.__ready = true;
     } catch (e) { window.__logs.push('init: ' + e.message); }
