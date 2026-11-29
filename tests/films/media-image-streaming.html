@@ -130,8 +130,8 @@
     const composition = compose(n);
     const toneUrl = async () => URL.createObjectURL(await (await fetch('media/tone.wav')).blob());
     if (q.get('sound') === 'bloburl') assets.push({ name: 'tone', src: await toneUrl() });
-    if (q.has('json')) assets.push({ name: 'data', src: 'media/data.json' });
-    if (q.has('gif2x')) assets.push({ name: 'dot', src: 'media/dot@2x.gif' });   // a 1 x 1 white gif at resolution 2: loaded whole through Assets   // not a picture, a sound or a video: PixiJS's JSON loader takes it
+    if (q.has('json')) assets.push({ name: 'data', src: 'media/data.json' });   // not a picture, a sound or a video: PixiJS's JSON loader takes it
+    if (q.has('gif2x')) assets.push({ name: 'dot', src: 'media/dot@2x.gif' });   // a 1 x 1 white gif at resolution 2: loaded whole through Assets
     if (q.has('pagejson')) await Assets.load('media/data.json');               // ?pagejson=1: the page loaded that file itself before init
     if (q.has('dup')) assets.push({ name: 'again', src: assets[0].src });   // p0's file under a second name, no layer showing it
     if (q.has('other')) {
