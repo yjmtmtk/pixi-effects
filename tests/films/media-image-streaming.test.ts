@@ -1473,6 +1473,113 @@ runFilms('Media: a streamed photo is on the GPU only; a photo held whole counts 
     }
   }, 180_000);
 
+  // the review of the change: PixiJS's own texture GC (ImageSource: autoGarbageCollect on, 60 s unused) unloads a GPU copy and the next draw
+  // uploads it again from the bitmap: a streamed photo's is closed, so the streamer is its memory manager and the GC leaves it alone
+  for (const backend of ['webgpu', 'webgl'])
+  it(`${backend}: PixiJS's texture GC leaves a streamed photo alone: after a GC run that would unload every texture, the photo on screen and one loaded before still draw`, async () => {
+    const r = await withFilm('media-image-streaming', (film) => film.eval<any>(`(async () => {
+      const want = [await frameAt(7), await frameAt(20)];
+      await movie.gotoFrame(7); await movie.gotoFrame(20);
+      const gc = movie.app.renderer.gc; gc.maxUnusedTime = -1; gc.run(); gc.maxUnusedTime = 60000;
+      const shown = (await stageNow()).c;
+      const back = await frameAt(7);
+      return { want, shown, back, logs: window.__logs, errors: window.__errors };
+    })()`), { query: `mem=0.05${backend === 'webgl' ? '&backend=webgl' : ''}` });
+    expect(r.shown, 'the photo on screen after the GC run').toEqual(r.want[1].c);
+    expect(r.back.h, 'the photo shown before it').toBe(r.want[0].h);
+    expect(r).toMatchObject({ logs: [], errors: [] });
+  }, 120_000);
+
+  it('a photo released between the prepare and the draw (the GPU lost its textures then) is prepared again before the frame is drawn', async () => {
+    const r = await withFilm('media-image-streaming', (film) => film.eval<any>(`(async () => {
+      const want = await frameAt(40);
+      await movie.gotoFrame(0);
+      const wait = movie._awaitVideoFrames.bind(movie);
+      movie._awaitVideoFrames = async (...a) => { movie._awaitVideoFrames = wait; movie._images.gpuLost(); return wait(...a); };
+      await movie.gotoFrame(40);
+      return { want: want.c, shown: (await stageNow()).c, logs: window.__logs };
+    })()`), { query: 'mem=0.05' });
+    expect(r.shown).toEqual(r.want);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('WebGL: a context given back while a seek waits for its turn does not drop that seek: it lands on its frame', async () => {
+    const r = await withFilm('media-image-streaming', (film) => film.eval<any>(`(async () => {
+      const want = await frameAt(130);
+      await movie.gotoFrame(0);
+      const held = holdNextLoad();
+      const first = movie.gotoFrame(100);
+      const release = await held;
+      const second = movie.gotoFrame(130);
+      await loseContext();
+      release();
+      await first; await second;
+      return { frame: movie.currentFrame, want: want.c, shown: (await stageNow()).c, logs: window.__logs };
+    })()`), { query: 'mem=0.05&backend=webgl' });
+    expect(r.frame).toBe(130);
+    expect(r.shown).toEqual(r.want);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('WebGL: a context given back while a rebuild that starts to stream builds its tree: the photos it made ready load again, every frame draws its photo', async () => {
+    const run = (lose: boolean) => withFilm('media-image-streaming', (film) => film.eval<any>(`(async () => {
+      const layers = [12, 13, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((k, i) => ({ type: 'image', name: 'photo ' + i, asset: 'p' + k, at: i * 0.5, duration: 0.5, initial: { scale: 'cover' } }));
+      const held = ${lose} ? holdNextConstruct() : null;
+      const rebuilt = rebuildWith(14, { composition: { layers } });
+      if (held) { const go = await held; await loseContext(); go(); }
+      const r = await rebuilt;
+      return { error: r.error, streaming: stats().streaming, colours: await colours(), logs: window.__logs, errors: window.__errors };
+    })()`), { query: 'mem=0.4&backend=webgl' });
+    const plain = await run(false), lost = await run(true);
+    expect(plain).toMatchObject({ error: null, streaming: true, logs: [] });
+    expect(lost).toMatchObject({ error: null, streaming: true, logs: [], errors: [] });
+    expect(lost.colours).toEqual(plain.colours);
+  }, 180_000);
+
+  it('WebGPU: after the device is lost and PixiJS makes a new one, the paused movie shows its frame again and every frame draws its photo', async () => {
+    const r = await withFilm('media-image-streaming', (film) => film.eval<any>(`(async () => {
+      if (movie.app.renderer.name !== 'webgpu') return { renderer: movie.app.renderer.name };
+      const before = await colours();
+      await movie.gotoFrame(40);
+      const shown = (await stageNow()).c;
+      const renewed = await loseDevice();
+      const after = (await stageNow()).c;
+      const again = await colours();
+      return { renderer: 'webgpu', renewed, same: JSON.stringify(before) === JSON.stringify(again), shown, after, logs: window.__logs, errors: window.__errors };
+    })()`), { query: 'mem=0.05' });
+    expect(r.renderer).toBe('webgpu');
+    expect(r.renewed, 'PixiJS made a new device').toBe(true);
+    expect(r.after).toEqual(r.shown);
+    expect(r).toMatchObject({ same: true, errors: [] });
+    expect(r.logs.filter((l: string) => !/WebGPU device|device was lost/i.test(l))).toEqual([]);
+  }, 180_000);
+
+  it('pick { alpha }: a streamed photo whose GPU copy cannot be read says so (not the advice about another origin), and the box counts as the picture', async () => {
+    const r = await withFilm('media-image-streaming', (film) => film.eval<any>(`(async () => {
+      await movie.gotoFrame(0);
+      movie.app.renderer.extract.pixels = () => { throw new Error('no read'); };
+      const hits = movie.pickAll(40, 90, { alpha: 0.1 }).map(h => h.name);
+      return { hits, logs: window.__logs };
+    })()`), { query: 'mem=0.05&holes=1' });
+    expect(r.hits).toEqual(['photo 0']);
+    expect(r.logs).toHaveLength(1);
+    expect(r.logs[0]).toMatch(/pick: the picture of layer "photo 0" could not be read from the GPU for \{ alpha \}/);
+    expect(r.logs[0]).not.toMatch(/another origin/);
+  }, 120_000);
+
+  it('pictures that are not photos count in whether the photos load whole: 192 KB of photos and two SVGs of 64 B stream under 0.3751 MB, the photos alone do not', async () => {
+    expect((await read('src=bloburl&mem=0.3751')).stats).toMatchObject({ streaming: false });
+    expect((await read('src=bloburl&mem=0.3751&svgs=1')).stats).toMatchObject({ streaming: true });
+  }, 120_000);
+
+  it('the pictures held whole are reserved before the photos decoded at init are made resident: right after init they are within imageMemory together', async () => {
+    // 0.04692 MB holds three photos of 16 KB without the SVGs' 256 B (twice their 128), two with them
+    const r = await read('src=bloburl&mem=0.04692&svgs=1');
+    expect(r.stats.reservedBytes).toBe(256);
+    expect(r.stats.residentBytes + r.stats.reservedBytes).toBeLessThanOrEqual(0.04692 * 1024 * 1024);
+    expect(r.stats.residentCount).toBe(2);
+  }, 120_000);
+
   it('WebGL: after the context is lost and given back, the paused movie shows its frame again and every frame draws its photo', async () => {
     const r = await withFilm('media-image-streaming', (film) => film.eval<any>(`(async () => {
       if (movie.app.renderer.name !== 'webgl') return { renderer: movie.app.renderer.name };

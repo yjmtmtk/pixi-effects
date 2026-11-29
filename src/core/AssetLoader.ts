@@ -2,7 +2,7 @@ import { Assets, Cache, ExtensionType, Texture, extensions, getResolutionOfUrl, 
 import type { VideoSampleSink, InputVideoTrack } from 'mediabunny';
 import { loadMediabunny } from './mediabunny';   // fetched for the first video asset, never by a movie without one
 import type { AssetSpec } from '../types';
-import { AUDIO_FORMATS, MB, SOUND_EXTENSIONS, fitsWhole, kindFromMime, kindFromName, photoBytes, unknownKindMessage, type AssetKind } from './imageBudget';
+import { AUDIO_FORMATS, MB, SOUND_EXTENSIONS, WHOLE_COPIES, fitsWhole, kindFromMime, kindFromName, photoBytes, textureBytes, unknownKindMessage, type AssetKind } from './imageBudget';
 import { ImageStreamer, photoLoadError, type TextureOps } from './ImageStreamer';
 import { quietUnbind } from './quietUnbind';
 import { unknownAsset, unloadedAsset, type AssetBinding, type AssetLookup } from './assetLookup';
@@ -589,6 +589,17 @@ async function fillStreamer(streamer: ImageStreamer, items: StreamerItem[], deco
   }
 }
 
+/** The bytes on the GPU of a picture loaded whole (an SVG, a KTX2, an `@2x` photo; `textureBytes`), or 0 when it is not a texture. */
+export function pictureBytes(value: unknown): number {
+  const source = (value as { source?: Parameters<typeof textureBytes>[0] } | null | undefined)?.source;
+  return source ? textureBytes(source) : 0;
+}
+
+/** `pictureBytes` of each name in Assets' cache: the pictures held whole under those names. */
+export function heldWholeBytes(names: string[]): number {
+  return names.reduce((sum, name) => sum + (Assets.cache.has(name) ? pictureBytes(Assets.cache.get(name)) : 0), 0);
+}
+
 /**
  * Loads `movie.init({ assets })`. Sounds, videos and pictures that are not photos go through the `'pixi-effects'` Assets bundle as before.
  * Photos are decoded by our own loader, 6 at a time, adding up their bytes (decision 2): while twice the total stays within `budget.mb` (`fitsWhole`:
@@ -667,6 +678,15 @@ export async function loadAssets(
     photos.sort((a, b) => a.index - b.index);
     const others = otherImages.sort((a, b) => a.index - b.index).map(o => o.name);
 
+    await bundled;
+    if (late.length > 0) {
+      Assets.add(late);
+      await loadMarked(() => Assets.load(late.map(e => e.alias), p => { lateDone = p * late.length; tell(); }), late.map(e => path.toAbsolute(e.src)));
+    }
+    // imageMemory holds every picture: the ones that are not photos (held whole, twice) count in whether the photos load whole, and are
+    // reserved before the decoded photos go in the streamer
+    const wholeOthers = heldWholeBytes(others);
+    if (!fitsWhole(totalBytes + wholeOthers, budgetBytes)) over = true;
     let found = new Map<string | Blob, Found>();
     if (!over) {
       // as Assets would have it: one texture per file, under every name it has
@@ -674,18 +694,13 @@ export async function loadAssets(
     } else {
       // the photos decoded so far stay resident, in the order of the assets, while they fit; the rest were only to be measured
       streamer = new ImageStreamer(ops, budgetBytes, { budgetMB: budget.mb });
+      streamer.reserve(WHOLE_COPIES * wholeOthers);
       const items: StreamerItem[] = [];
       for (const p of photos) {
         const d = await decoded.get(p.key)!;
         items.push({ name: p.name, again: p.again, width: d.width, height: d.height, source: d.source });
       }
-      await fillStreamer(streamer, items, decoded, budgetBytes, handed);
-    }
-
-    await bundled;
-    if (late.length > 0) {
-      Assets.add(late);
-      await loadMarked(() => Assets.load(late.map(e => e.alias), p => { lateDone = p * late.length; tell(); }), late.map(e => path.toAbsolute(e.src)));
+      await fillStreamer(streamer, items, decoded, budgetBytes - WHOLE_COPIES * wholeOthers, handed);
     }
     const state: AssetState = { streamer, totalBytes, otherImages: others, objectUrls: made, held: new Map(), budget, ops, audioContext, retired: null };
     const photoBy = new Map(photos.map(p => [p.name, p]));
@@ -840,6 +855,9 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
       totalBytes += photoBytes(d.width, d.height);
       if (!fitsWhole(totalBytes, budgetBytes)) over = true;
     });
+    // the pictures of the new list that are not photos (held whole) count too, as at init
+    const wholeOthers = heldWholeBytes(state.otherImages.filter(same)) + others.filter(o => o.r.kind === 'image').reduce((sum, o) => sum + pictureBytes(o.value), 0);
+    if (!fitsWhole(totalBytes + wholeOthers, budgetBytes)) over = true;
     const sizes = new Map<string, Decoded>();
     for (const p of photos) sizes.set(p.name, await decoded.get(p.key)!);
     const fresh = streamer0 === null && over;
@@ -854,6 +872,7 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
       // tree, and until the swap the movie holds it twice (the budget and the old list's photos at most, for that moment). The added ones
       // decoded so far are resident while they fit.
       const s = streamer = new ImageStreamer(ops, budgetBytes, { budgetMB: state.budget.mb });
+      s.reserve(WHOLE_COPIES * wholeOthers);   // before the fill and the adoption at the commit (the movie sets it again after the swap)
       undo.push(() => s.destroy());
       const addedPhoto = new Map(photos.map(p => [p.name, p]));
       const items: StreamerItem[] = [];
@@ -865,7 +884,7 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
         const d = sizes.get(p.name)!;
         items.push({ name: p.name, again: p.again, width: d.width, height: d.height, source: d.source });
       }
-      await fillStreamer(s, items, decoded, budgetBytes, handed);
+      await fillStreamer(s, items, decoded, budgetBytes - WHOLE_COPIES * wholeOthers, handed);
     }
     for (const f of found.values()) {
       if (f.texture.destroyed) throw new Error(`pixi-effects: movie.rebuild({ assets }): a photo's texture (${f.url.startsWith('data:') ? 'a data URL' : f.url}) was unloaded from Assets while the rebuild loaded it; call rebuild again`);

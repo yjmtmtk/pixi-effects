@@ -234,9 +234,15 @@ export function pickScene(root: CompositionSequence, x: number, y: number, opts:
             if (tex?.source?.resource) {
               const res = tex.source.resolution ?? 1;
               const px = (tex.frame.x + ((local.x - lb.x) / lb.width) * tex.frame.width) * res, py = (tex.frame.y + ((local.y - lb.y) / lb.height) * tex.frame.height) * res;
-              const a = isClosedBitmap(tex.source.resource) && deps.gpuAlpha ? deps.gpuAlpha(tex.source, px, py) : readAlpha(tex.source.resource, px, py);
+              const onGpu = isClosedBitmap(tex.source.resource);   // a streamed photo: only its GPU copy is left
+              const a = onGpu ? (deps.gpuAlpha?.(tex.source, px, py) ?? null) : readAlpha(tex.source.resource, px, py);
               if (a === null) {
-                if (!saidBlind.has(path)) { saidBlind.add(path); console.warn(`pixi-effects: pick: the picture of layer "${path}" cannot be read for { alpha } (a picture from another origin: load it with crossorigin="anonymous" or from the same site), so the box counts as the picture`); }
+                if (!saidBlind.has(path)) {
+                  saidBlind.add(path);
+                  console.warn(onGpu
+                    ? `pixi-effects: pick: the picture of layer "${path}" could not be read from the GPU for { alpha }, so the box counts as the picture`
+                    : `pixi-effects: pick: the picture of layer "${path}" cannot be read for { alpha } (a picture from another origin: load it with crossorigin="anonymous" or from the same site), so the box counts as the picture`);
+                }
               } else opaque = a > opts.alpha!;
             }
             if (opaque) hit = { name, path, type: seq.spec.type, kind: 'flat', point, local: { x: local.x - lb.x, y: local.y - lb.y } };

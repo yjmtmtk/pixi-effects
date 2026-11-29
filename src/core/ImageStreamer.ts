@@ -20,6 +20,8 @@ export interface TextureOps<T, S> {
   measure(src: string | Blob): Promise<{ width: number; height: number }>;
   /** Puts a source on the GPU now, so the upload does not land on a playback frame, and lets go of its decoded picture (drawn from the GPU copy from then on). */
   upload(src: S): void;
+  /** Tells `streamer.gpuLost()` when the GPU loses its textures, until the returned function is called (a fake may leave it out). */
+  track?(streamer: { gpuLost(): void }): () => void;
   destroySource(src: S): void;
   /** Destroys a texture `makeTexture` made, not its source. */
   destroyTexture(tex: T): void;
@@ -28,7 +30,12 @@ export interface TextureOps<T, S> {
 }
 
 /** The ops over PixiJS: the loader mirrors `loadTextures` (Assets), the upload is the renderer's own. */
-export function pixiTextureOps(renderer: Renderer): TextureOps<Texture, TextureSource> {
+export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = () => {}): TextureOps<Texture, TextureSource> {
+  // the GPU lost its textures (a WebGL context given back, a new WebGPU device: PixiJS's systems dropped their copies first, as they were
+  // added before this): every streamer made with these ops lets its photos go (the movie's, and one a rebuild is filling), then the movie
+  // draws again
+  const streamers = new Set<{ gpuLost(): void }>();
+  renderer.runners.contextChange.add({ contextChange: () => { for (const s of streamers) s.gpuLost(); afterGpuLost(); } });
   const decode = (src: string | Blob): Promise<ImageBitmap> => (typeof src === 'string' ? loadImageBitmap(src) : createImageBitmap(src));
   const resolution = (src: string | Blob): number => (typeof src === 'string' ? getResolutionOfUrl(src) : 1);
   return {
@@ -44,7 +51,8 @@ export function pixiTextureOps(renderer: Renderer): TextureOps<Texture, TextureS
       if (typeof src === 'string') source.label = src;   // as Assets labels it
       // PixiJS's destroy() only lets go of the bitmap, whose pixels then wait for the garbage collector beside the GPU copy (on a phone, in
       // the same memory): closed as the source is destroyed, wherever that is (a release, a rebuild letting it go, Assets.unload). The
-      // bitmap is this source's alone: decoded here, never a texture the page or another library made.
+      // bitmap was decoded here, never by the page or another library (a photo held whole in Assets keeps it while it is there: page
+      // code and another renderer upload from it; `upload` closes it once the photo streams).
       if (typeof ImageBitmap !== 'undefined' && resource instanceof ImageBitmap) source.once('destroy', () => resource.close());
       return source;
     },
@@ -57,15 +65,18 @@ export function pixiTextureOps(renderer: Renderer): TextureOps<Texture, TextureS
     },
     // WebGPU makes the GPU texture and copies the picture; WebGL binds it once, which uploads it. Both copy at the call, so the bitmap is
     // closed right after: PixiJS would keep it beside the GPU copy, twice the photo in memory (an iPhone reloaded the tab for it). Only
-    // this movie's renderer draws a streamed photo, and it uploads it once: a WebGL context given back makes the streamer load it again
-    // (`gpuLost`), and pick { alpha } reads it from the GPU.
+    // this movie's renderer draws a streamed photo, and nothing uploads it again: PixiJS's texture GC (on for an ImageSource: unused for
+    // 60 s, its GPU copy goes and the next draw uploads the bitmap again) is turned off for it, as the streamer decides when it goes; the
+    // GPU losing its textures makes the streamer load it again (`track`, `gpuLost`); pick { alpha } reads it from the GPU.
     upload: src => {
+      src.autoGarbageCollect = false;
       renderer.texture.initSource(src);
       if (typeof ImageBitmap !== 'undefined' && src.resource instanceof ImageBitmap) src.resource.close();
     },
     // a released photo is off screen, but the bind group of its last draw still holds it: the next draw makes a new one, so PixiJS need not warn
     destroySource: src => { const loud = quietUnbind(); try { src.destroy(); } finally { loud(); } },
     destroyTexture: tex => { tex.destroy(false); },
+    track: s => { streamers.add(s); return () => { streamers.delete(s); }; },
     placeholder: () => new BufferImageSource({ resource: new Uint8Array(4), width: 1, height: 1, label: 'pixi-effects image placeholder' }),
   };
 }
@@ -83,7 +94,7 @@ export function gpuAlphaReader(renderer: Renderer): (source: { resolution?: numb
     const texture = new Texture({ source, frame: new Rectangle(px / r, py / r, 1 / r, 1 / r) });
     const sprite = new Sprite(texture);
     try {
-      const { pixels } = renderer.extract.pixels({ target: sprite, resolution: r });
+      const { pixels } = renderer.extract.pixels({ target: sprite, resolution: r, antialias: false });
       return pixels[3]! / 255;
     } catch { return null; } finally {
       sprite.destroy();
@@ -218,7 +229,11 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     this.warn = opts.warn ?? (s => console.warn(s));
     this.budgetMB = opts.budgetMB;
     this.placeholderSource = ops.placeholder();
+    this.untrack = ops.track?.(this) ?? (() => {});
   }
+
+  /** Stops `gpuLost` reaching this streamer (`destroy`). */
+  private readonly untrack: () => void;
 
   /**
    * `url` is where the photo loads from each time: a URL, or a Blob / File (loaded again from that Blob). `loaded` is a source the init
@@ -271,7 +286,8 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
 
   /**
    * A photo decoded elsewhere (Assets held it whole) becomes the asset's resident photo when it is not resident yet and fits the budget;
-   * otherwise it is destroyed. Whether it was taken.
+   * otherwise it is destroyed. Whether it was taken. Once taken it is the movie's alone, as any streamed photo (its decoded picture is
+   * closed): a texture page code got from `Assets.get` before the photos streamed is not one to draw with another renderer any more.
    */
   adopt(name: string, src: S): boolean {
     const e = this.entries.get(name);
@@ -547,6 +563,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.untrack();
     for (const e of this.entries.values()) {
       if (e.texture) this.ops.destroyTexture(e.texture);
       if (e.source) this.ops.destroySource(e.source);
@@ -681,8 +698,8 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   }
 
   /**
-   * The GPU lost every texture (a WebGL context given back): PixiJS would upload each again from its decoded picture, but a resident
-   * photo's was closed once it was on the GPU. Each is released, so the next prepare loads it again.
+   * The GPU lost every texture (a WebGL context given back, a new WebGPU device): PixiJS would upload each again from its decoded picture,
+   * but a resident photo's was closed once it was on the GPU. Each is released, so the next prepare loads it again.
    */
   gpuLost(): void {
     for (const e of this.entries.values()) this.release(e);

@@ -1,7 +1,7 @@
 import { usesAdvancedBlend, enableAdvancedBlend, usesBackdropFilter, useBackBuffer } from './blend';
 import { Application, Assets, Container, Culler, Rectangle, extensions, CullerPlugin } from 'pixi.js';
 import { createTimeline, lengthen, type Timeline } from './timelineEngine';
-import { forgetAssets, loadAssets, lookupOf, stageAssets, type AssetChange, type AssetState } from './AssetLoader';
+import { forgetAssets, heldWholeBytes, loadAssets, lookupOf, stageAssets, type AssetChange, type AssetState } from './AssetLoader';
 import type { AssetLookup } from './assetLookup';
 import { gpuAlphaReader, pixiTextureOps, type ImageStreamer, type ImageStreamerStats } from './ImageStreamer';
 import { WHOLE_COPIES, resolveImageMemory, textureBytes, type DeviceClass } from './imageBudget';
@@ -459,7 +459,7 @@ export class Movie {
       this.timeline.time(this._timeOf(this._posterFrame));
       await this._awaitVideoFrames(undefined, true);
       this._updateSpace();
-      this._renderNow();
+      await this._drawWhenResident(this._timeOf(this._posterFrame));
       await this._preparePhotos(this._timeOf(this._posterFrame));    // drawn: the frame it left need not be kept now
     } finally {
       this._currentFrame = back;
@@ -558,8 +558,6 @@ export class Movie {
         this.app = new Application();
         await this.app.init({ ...baseAppOptions, preference: 'webgl' });
       }
-      // a WebGL context given back (the first one was made in init, before this): the streamed photos load again (see _gpuLost)
-      this.app.renderer.runners.contextChange.add({ contextChange: () => this._gpuLost() });
 
       const root = new Container();
       root.cullable = true;
@@ -578,7 +576,7 @@ export class Movie {
       const assetCount = (options.assets ?? []).length;
       lp.begin('assets', assetCount);
       let assetsSeen = 0;
-      const loaded = await loadAssets(options.assets ?? [], audioContext, imageBudget, pixiTextureOps(this.app.renderer), p => { const n = Math.round(p * assetCount); if (n > assetsSeen) { lp.tick(n - assetsSeen); assetsSeen = n; } });
+      const loaded = await loadAssets(options.assets ?? [], audioContext, imageBudget, pixiTextureOps(this.app.renderer, () => this._afterGpuLost()), p => { const n = Math.round(p * assetCount); if (n > assetsSeen) { lp.tick(n - assetsSeen); assetsSeen = n; } });
       this._imageBudget = imageBudget;                          // only once the photos loaded: a failed init has no imageMemory
       this._images = loaded.streamer;
       this._assets = loaded;
@@ -1052,17 +1050,24 @@ export class Movie {
   }
 
   /**
-   * The GPU lost its textures (a WebGL context given back). PixiJS uploads each texture again from its decoded picture when it is drawn,
-   * but a streamed photo's was closed once it was on the GPU: the streamer lets every photo go, the next frame of playback loads its
-   * photos, and a movie at rest draws its frame (or its poster) again.
+   * The GPU lost its textures (a WebGL context given back, a new WebGPU device) and every streamer let its photos go (`pixiTextureOps`:
+   * a streamed photo's decoded picture was closed once it was on the GPU, PixiJS cannot upload it again). A movie at rest draws its frame
+   * (or its poster) again; a playing one loads them at its next frame, and a turn already waiting prepares its own (each draw makes sure
+   * its photos are resident first: `_drawWhenResident`), so it is not overtaken by this one.
    */
-  private _gpuLost(): void {
-    const images = this._images;
-    if (!images || this._initState !== 'ready') return;
-    images.gpuLost();
-    if (this._isPlaying) return;
+  private _afterGpuLost(): void {
+    if (!this._images || this._initState !== 'ready' || this._isPlaying || this._turns > 0) return;
     const again = this._atPoster ? this._showPosterStreaming() : this._goto(this._currentFrame);
-    again.catch(err => this._playbackFailed('the frame could not be drawn again after the WebGL context came back:', err));
+    again.catch(err => this._playbackFailed('the frame could not be drawn again after the GPU lost its textures:', err));
+  }
+
+  /**
+   * Draws the stage once every photo on screen at `t` is resident: a prepare made them ready, but the GPU losing its textures between it
+   * and the draw (`_awaitVideoFrames` may wait) lets them go, and the frame would show the transparent placeholder (an export would keep it).
+   */
+  private async _drawWhenResident(t: number, playback = false, inOrder = false): Promise<void> {
+    for (let again = 0; again < SWAP_PREPARES && this._images && !this._images.residentAt(t); again++) await this._preparePhotos(t, playback, inOrder);
+    this._renderNow();
   }
 
   /** Counts the `_goto`s asked for: a droppable one that waited for its turn and is not the last asked returns without drawing. */
@@ -1088,7 +1093,7 @@ export class Movie {
       this.timeline.time(this._timeOf(this._currentFrame));
       await this._awaitVideoFrames(undefined, true);
       this._updateSpace();
-      this._renderNow();
+      await this._drawWhenResident(this._timeOf(this._currentFrame), playback, inOrder);
       await this._preparePhotos(this._timeOf(this._currentFrame), playback, inOrder);   // drawn: the frame it left need not be kept now (back under imageMemory)
     } finally { this._moving--; release(); }
     this.emit('frame', { frame: this._currentFrame, totalFrames: this._totalFrames } satisfies FrameEvent);
@@ -1177,7 +1182,7 @@ export class Movie {
   private _reserveWhole(): void {
     const images = this._images, a = this._assets;
     if (!images || !a) return;
-    images.reserve(WHOLE_COPIES * a.otherImages.reduce((sum, name) => sum + wholeImageBytes(name), 0));
+    images.reserve(WHOLE_COPIES * heldWholeBytes(a.otherImages));
   }
 
   /**
@@ -1640,7 +1645,7 @@ export class Movie {
         this.timeline!.time(t);
         await this._awaitVideoFrames(t, false, inOrder);
         this._updateSpace(t);
-        this._renderNow();
+        await this._drawWhenResident(t, false, inOrder);
         if (k === 0) g.clearRect(0, 0, target.width, target.height);
         g.globalAlpha = 1 / (k + 1);                                     // a running mean: sample k weighs 1/(k + 1)
         g.drawImage(stage, 0, 0, target.width, target.height);
@@ -1872,11 +1877,7 @@ export class Movie {
   }
 }
 
-/** The bytes on the GPU of a picture loaded whole into Assets (an SVG, a KTX2, an `@2x` photo; `textureBytes`), or 0 when it is not a texture. */
-function wholeImageBytes(name: string): number {
-  const t = Assets.cache.has(name) ? Assets.cache.get(name) as { source?: Parameters<typeof textureBytes>[0] } : null;
-  return t?.source ? textureBytes(t.source) : 0;
-}
+
 
 /** How many times a rebuild whose photos start to stream makes the moment shown ready again before the swap, while the movie plays on. */
 const SWAP_PREPARES = 4;
