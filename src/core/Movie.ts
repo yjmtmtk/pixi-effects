@@ -395,7 +395,7 @@ export class Movie {
     const budget = this._imageBudget, init = this._assets;
     if (!budget || !init) return null;
     if (!this._images) {
-      return { budgetMB: budget.mb, totalBytes: init.totalBytes, residentBytes: 0, reservedBytes: 0, residentCount: 0, peakBytes: 0, peakAt: null, streamed: 0, pinned: [], loads: 0, from: budget.from, streaming: false };
+      return { budgetMB: budget.mb, totalBytes: init.totalBytes, residentBytes: 0, reservedBytes: 0, residentCount: 0, peakBytes: 0, peakAt: null, neededPeakBytes: 0, neededPeakAt: null, streamed: 0, pinned: [], loads: 0, from: budget.from, streaming: false };
     }
     const stats = this._images.stats;
     // the pictures that are not photos are whole in Assets: kept loaded, said beside the streamer's own pins

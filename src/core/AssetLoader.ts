@@ -276,15 +276,35 @@ export function forgetAssets(state: AssetState): void {
   }
 }
 
-/** The textures this library put in Assets (a photo cached under the budget, one loaded whole over it), with the loader cache entry it made. */
-const libraryTextures = new WeakMap<Texture, { key: string; url: string; entry: unknown }>();
+/**
+ * The textures this library put in Assets (a photo cached under the budget, one loaded whole over it), with the loader cache entry it made,
+ * and the Blob it was given as (its URL is then an object URL: one this library made when `madeUrls` has it).
+ */
+const libraryTextures = new WeakMap<Texture, { key: string; url: string; entry: unknown; blob: Blob | null }>();
+/** The object URLs this library made for photos given as Blobs, to put them in Assets by a URL. */
+const madeUrls = new Set<string>();
 
-/** Destroys a texture this library put in Assets, and takes it out of the loader cache and the cache by its URL (as `Assets.unload` does). */
-function letGo(texture: Texture): void {
+/**
+ * Takes a texture this library put in Assets out of the loader cache and the cache by its URL (as `Assets.unload` does), and out of its own
+ * lists. No movie shows it any more and its names are unbound: nothing loads from an object URL made for it, so that is revoked (the Blob
+ * it keeps in memory goes). Whether it was this library's and still alive.
+ */
+function forgetTexture(texture: Texture): boolean {
   const own = libraryTextures.get(texture);
-  if (!own || texture.destroyed) return;   // the page's own, or unloaded by page code meanwhile
+  if (!own || texture.destroyed) return false;   // the page's own, or unloaded by page code meanwhile
   if (Assets.loader.promiseCache[own.key] === own.entry) delete Assets.loader.promiseCache[own.key];
   if (Cache.has(own.url) && Cache.get(own.url) === texture) Cache.remove(own.url);
+  libraryTextures.delete(texture);
+  if (own.blob) {
+    if (blobTextures.get(own.blob)?.texture === texture) blobTextures.delete(own.blob);
+    if (madeUrls.delete(own.url)) URL.revokeObjectURL(own.url);
+  }
+  return true;
+}
+
+/** Destroys a texture this library put in Assets, after `forgetTexture` (its decoded picture is closed with its source). */
+function letGo(texture: Texture): void {
+  if (!forgetTexture(texture)) return;
   const loud = quietUnbind();   // the tree that drew it is gone; a bind group of its last draw may still hold it
   try { texture.destroy(true); } finally { loud(); }
 }
@@ -327,13 +347,13 @@ function bindPhoto(names: string[], url: string, texture: Texture): void {
  * PixiJS's texture parser, so `Assets.load(name)` gives this texture and `Assets.unload(name)` destroys it), the texture in the cache
  * under its URL and its names. As PixiJS's own texture loader does, a texture destroyed by hand leaves the caches.
  */
-function cacheAsLoaded(names: string[], url: string, source: TextureSource, label: string): Texture {
+function cacheAsLoaded(names: string[], url: string, source: TextureSource, label: string, blob: Blob | null): Texture {
   source.label = label;
   const texture = new Texture({ source, label });
   const key = path.toAbsolute(url);
   const loaded = { promise: Promise.resolve(texture), parser: loadTextures };
   ourLoads.set(loaded, texture);
-  libraryTextures.set(texture, { key, url, entry: loaded });
+  libraryTextures.set(texture, { key, url, entry: loaded, blob });
   // first, so that a source destroyed after a failure below takes its entries with it
   const forget = () => {
     if (Assets.loader.promiseCache[key] !== loaded) return;   // unloaded already, or loaded again since
@@ -495,18 +515,21 @@ async function handOver(key: string | Blob, named: Photo[], d: Decoded, ops: Tex
     if (names.length > 0) bindPhoto(names, before.url, before.texture);
     return before;
   }
-  // Assets knows a file by a URL: a Blob's object URL stays for the page's life like any src (Assets.unload then Assets.load of the
-  // name loads it again, also after this movie is destroyed while another shows the photo), so it is not one this movie revokes
+  // Assets knows a file by a URL: a Blob's object URL stays like any src (Assets.unload then Assets.load of the name loads it again, also
+  // after this movie is destroyed while another shows the photo), so destroy() does not revoke it; a rebuild that lets the photo go does
   const known = typeof key === 'string' ? key : blobTextures.get(key)?.url;
   const url = known ?? URL.createObjectURL(key as Blob);
   let texture: Texture;
-  try { texture = cacheAsLoaded(names, url, source!, named[0].label); }
+  try { texture = cacheAsLoaded(names, url, source!, named[0].label, typeof key === 'string' ? null : key); }
   catch (err) {
     if (known === undefined) URL.revokeObjectURL(url);   // made just now and never cached: nothing will load from it
     throw err;
   }
   handed.add(source!);   // in the cache now: a later failure leaves it there
-  if (typeof key !== 'string') blobTextures.set(key, { url, texture });
+  if (typeof key !== 'string') {
+    blobTextures.set(key, { url, texture });
+    if (known === undefined) madeUrls.add(url);
+  }
   return { url, texture };
 }
 
@@ -935,13 +958,7 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
           h.photo!.texture = null;
           if (Cache.has(name) && Cache.get(name) === texture && !namedByOthers(texture, state, name)) unbindName(name);
           if (unhold(texture, state, name)) return;
-          const own = libraryTextures.get(texture);
-          if (!own || texture.destroyed) return;
-          if (Assets.loader.promiseCache[own.key] === own.entry) delete Assets.loader.promiseCache[own.key];
-          if (Cache.has(own.url) && Cache.get(own.url) === texture) Cache.remove(own.url);
-          if (typeof h.src !== 'string' && blobTextures.get(h.src)?.texture === texture) blobTextures.delete(h.src);
-          libraryTextures.delete(texture);
-          streamer!.adopt(name, texture.source);
+          if (forgetTexture(texture)) streamer!.adopt(name, texture.source);
         });
       }
     };

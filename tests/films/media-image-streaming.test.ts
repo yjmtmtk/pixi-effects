@@ -322,6 +322,26 @@ runFilms('Media: over imageMemory every frame path prepares the photos it draws,
     expect(r.peak).toBeLessThanOrEqual(MEM + PHOTO);
   }, 120_000);
 
+  // the final review (item 3): PixiJS's TextureSource.destroy() drops an ImageBitmap without close(), so its pixels wait for the garbage
+  // collector on top of the GPU copy (on iOS, the same memory). A closed ImageBitmap is 0 x 0.
+  it('a released photo\'s decoded picture is closed at once, not left to the garbage collector; the one loaded again draws', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      await movie.gotoFrame(7);
+      const bitmap = movie._images.entries.get('p0').source.resource;
+      const before = bitmap.width;
+      for (const fr of [60, 120, 170]) await movie.gotoFrame(fr);
+      const released = !residents().resident.includes('p0');
+      const after = bitmap.width;
+      return { before, after, released, frame: await frameAt(7), logs: window.__logs };
+    })()`), { query: 'mem=0.05' });
+    const want = await reference();
+    expect(r.released, 'p0 was released').toBe(true);
+    expect(r.before).toBe(64);
+    expect(r.after, 'closed').toBe(0);
+    expect(r.frame.h, 'loaded again, it draws').toBe(want[7]!.h);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
   it('sizes after a reload: a keyframed width and a cover scale give the same box after the photo was released and loaded again', async () => {
     const boxes = `(async () => { const out = [];
       for (const fr of [0, 7, 14, 22]) { const r = await movie.inspect(fr, { layers: 'all' }); out.push(r.layers.filter(l => /^photo [01]$/.test(l.name ?? '')).map(l => ({ name: l.name, bounds: l.bounds }))); }
@@ -468,10 +488,20 @@ runFilms('Media: over imageMemory every frame path prepares the photos it draws,
     const want = await reference('atonce=1');
     const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => ({ pics: await allFrames(), logs: window.__logs }))()`), { query: 'atonce=1&mem=0.05' });
     expectFrames(r.pics, forward, want, 'at once');
-    expect(r.logs).toHaveLength(1);
-    expect(r.logs[0]).toContain('on screen at once');
-    expect(r.logs[0]).toContain('imageMemory 0.05 MB');
+    expect(r.logs).toEqual(['warn: pixi-effects: 6 photos on screen at 0 s need 0.094 MB, over imageMemory 0.05 MB: they are all kept loaded; show fewer at once or set imageMemory to 1 MB']);
   }, 300_000);
+
+  it('photos kept loaded that take the photo on screen over the budget: the warning counts them apart, with their reasons, and gives no duration advice', async () => {
+    // p1 (a composition with speed 0.5), p2 (a luma map) and p3 (scene2d) are 48 KB; with p0 on screen at 0 s, 64 KB, over 0.05 MB (52 KB)
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => { await movie.gotoFrame(0); return { error: window.__error ?? null, logs: window.__logs }; })()`), { query: 'pins=1&noduration=1&mem=0.05' });
+    expect(r.error).toBeNull();
+    expect(r.logs).toHaveLength(1);
+    const m = /^warn: pixi-effects: (\d+) photos? on screen at 0 s plus 3 kept loaded \(([^)]*)\) need [\d.]+ MB, over imageMemory 0\.05 MB: they are all kept loaded(.*)$/.exec(r.logs[0]);
+    expect(m, r.logs[0]).not.toBeNull();
+    expect(m![2].split('; ').sort()).toEqual(['a luma map: p2', 'inside a composition with its own time: p1', 'read by scene2d: p3']);
+    // every photo layer here has no duration; p1's own layer is one of them, but p1 is kept loaded by its composition all the same
+    expect(m![3], 'the duration advice is about the photos on screen only').toContain('(layer "photo 0")');
+  }, 120_000);
 
   it('layers with no duration over the budget: the warning says to give them a duration', async () => {
     // photo k lasts from k × 0.5 s to the end: at 1.5 s four are on screen (64 KB)
@@ -996,19 +1026,37 @@ runFilms('Media: rebuild({ assets }) adds, removes and replaces assets in place'
     expect(r.logs).toEqual([]);
   }, 120_000);
 
+  for (const how of ['data', 'blob'])
+  it(`under the budget, a removed photo (${how}) is let go whole: its decoded picture closed${how === 'blob' ? ', the object URL made for its Blob revoked' : ''}`, async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const bitmap = cached('p9').source.resource, url = urlOf('p9');
+      const before = { width: bitmap.width, answers: await answers(url) };
+      const r = await rebuildWith(9);
+      return { ...r, before, width: bitmap.width, answers: await answers(url), blobUrl: url.startsWith('blob:'), logs: window.__logs };
+    })()`), { query: `src=${how}` });
+    expect(r.error).toBeNull();
+    expect(r.before).toEqual({ width: 64, answers: true });
+    expect(r.width, 'closed').toBe(0);
+    expect(r.blobUrl).toBe(how === 'blob');
+    if (how === 'blob') expect(r.answers, 'nothing loads from it now: revoked').toBe(false);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
   it('two movies with the same photos under the budget: one rebuilt without 3 of them, the other still shows them under their names', async () => {
     const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
       const r = await rebuildWith(9);
       const two = [];
       for (const i of [8, 9, 10, 11]) two.push(await colour2At(i * 15 + 7));
       const tex = movie2._rootSequence._children[9].target.texture;
-      return { ...r, two, alive: !tex.destroyed, p9: hasAsset('p9'), logs: window.__logs };
-    })()`), { query: 'two=1' });
+      return { ...r, two, alive: !tex.destroyed, width: tex.source.resource.width, url: await answers(urlOf('p9')), p9: hasAsset('p9'), logs: window.__logs };
+    })()`), { query: 'two=1&src=blob' });
     const want = await reference();
     expect(r.error).toBeNull();
     expect(r.report.assets.removed).toEqual(['p9', 'p10', 'p11']);
     expect(r.two).toEqual([8, 9, 10, 11].map(i => want[i * 15 + 7]!.c));
     expect(r.alive, 'the texture the second movie shows is not destroyed').toBe(true);
+    expect(r.width, 'nor is its picture closed').toBe(64);
+    expect(r.url, 'nor the object URL made for its Blob revoked').toBe(true);
     expect(r.p9, 'the second movie knows p9 by that name: it stays in Assets').toBe(true);
     expect(r.logs).toEqual([]);
   }, 120_000);
@@ -1315,8 +1363,9 @@ runFilms('Media: rebuild({ assets }), the review round', () => {
 });
 
 // `check` prints one images line (docs/superpowers/specs/2026-11-29-image-streaming-design.md §1 and §5): when the photos stream, how many,
-// their total if all were loaded, the budget and where it came from, how many stream, the most of photos loaded at once and when, and the kept-loaded
-// ones with their reason; under the budget nothing (the 192 KB of this film would not stream on a phone either).
+// their total if all were loaded, the budget and where it came from, how many stream, the most the frames need at once and when (from the plan:
+// over the budget it is the least imageMemory to write), and the kept-loaded ones with their reason; under the budget nothing (the 192 KB of this
+// film would not stream on a phone either).
 const checkRoot = resolve(__dirname, '../..');
 async function check(query: string): Promise<{ code: number; stdout: string; report: any }> {
   const out = mkdtempSync(join(tmpdir(), 'streaming-check-'));
@@ -1328,27 +1377,27 @@ async function check(query: string): Promise<{ code: number; stdout: string; rep
 }
 
 runFilms('check: the images line', () => {
-  it('imageMemory 0.05 (3 of the 12 photos): the line says the 12 photos, the written budget, that 12 stream and the most at once', async () => {
+  it('imageMemory 0.05 (3 of the 12 photos): the line says the 12 photos, the written budget, that 12 stream and the most the frames need at once', async () => {
     const r = await check('mem=0.05');
     expect(r.code, r.stdout).toBe(0);
-    // the three photos decoded at init are the most ever loaded (the budget holds three), reached before any frame was prepared: no time
-    expect(r.stdout).toContain('\n  images    12 photos, 192 KB if all loaded · imageMemory 0.05 MB (written): 12 stream, at most 48 KB of photos at once\n');
+    // not the three photos init decoded (it fills the budget): at 0.5 s photo 0 ends as photo 1 starts, two on screen (an end counts)
+    expect(r.stdout).toContain('\n  images    12 photos, 192 KB if all loaded · imageMemory 0.05 MB (written): 12 stream, at most 32 KB needed at once (at 0.5 s)\n');
     expect(r.report.images).toMatchObject({ streaming: true, from: 'written', streamed: 12 });
   }, 200_000);
 
-  it('six photos on screen at once over the budget: the most at once is over it, with its time, and the warning is a problem', async () => {
+  it('six photos on screen at once over the budget: the most needed at once is over it, with its time and the imageMemory to write, and the warning is a problem', async () => {
     const r = await check('atonce=1&mem=0.05');
     expect(r.code).toBe(1);
-    const m = /\n {2}images {4}12 photos, 192 KB if all loaded · imageMemory 0\.05 MB \(written\): 12 stream, at most (\d+) KB of photos at once \(at ([\d.]+) s\)\n/.exec(r.stdout);
-    expect(m, r.stdout).not.toBeNull();
-    expect(Number(m![1])).toBeGreaterThanOrEqual(6 * 16);                       // the six on screen together, at least
-    expect(r.report.images.peakBytes).toBe(Number(m![1]) * 1024);
-    expect(r.report.logs.some((l: string) => /6 images are on screen at once/.test(l))).toBe(true);
+    // the six for the whole movie, and at 3.5 s photo 6 ends as photo 7 starts: eight of 16 KB
+    expect(r.stdout, r.stdout).toContain('\n  images    12 photos, 192 KB if all loaded · imageMemory 0.05 MB (written): 12 stream, at most 128 KB needed at once (at 3.5 s), more than imageMemory: set it to 1 MB or more\n');
+    expect(r.report.images).toMatchObject({ neededPeakBytes: 128 * 1024, neededPeakAt: 3.5 });
+    expect(r.report.logs.some((l: string) => /6 photos on screen at 0 s need/.test(l))).toBe(true);
   }, 200_000);
 
   it('three photos kept loaded: the line names each with its reason', async () => {
     const r = await check('pins=1&mem=0.1');
-    expect(r.stdout).toMatch(/\n {2}images {4}12 photos, 192 KB if all loaded · imageMemory 0\.1 MB \(written\): 9 stream, at most [\d.]+ KB of photos at once[^\n]* · kept loaded: [^\n]*\n/);
+    // the three kept loaded (48 KB) and, at 2.5 s, photos 4 and 5 (the first two on screen together that are not kept loaded)
+    expect(r.stdout).toMatch(/\n {2}images {4}12 photos, 192 KB if all loaded · imageMemory 0\.1 MB \(written\): 9 stream, at most 80 KB needed at once \(at 2\.5 s\) · kept loaded: [^\n]*\n/);
     const kept = /kept loaded: ([^\n]*)/.exec(r.stdout)![1];
     expect(kept.split(/, (?=p\d)/).sort()).toEqual(['p1 (inside a composition with its own time)', 'p2 (a luma map)', 'p3 (read by scene2d)']);
   }, 200_000);

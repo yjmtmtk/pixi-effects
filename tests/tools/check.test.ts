@@ -79,16 +79,26 @@ describe('check.mjs — pure helpers', () => {
 
   // movie.imageStats as the page gives it: photos stream over imageMemory (docs/superpowers/specs/2026-11-29-image-streaming-design.md §1, §5)
   const KB = 1024, MB = 1024 * KB;
-  const stats = (o: Record<string, unknown>) => ({ budgetMB: 1024, from: 'desktop', streaming: false, totalBytes: 0, streamed: 0, pinned: [], peakBytes: 0, peakAt: null, ...o });
+  const stats = (o: Record<string, unknown>) => ({ budgetMB: 1024, from: 'desktop', streaming: false, totalBytes: 0, streamed: 0, pinned: [], peakBytes: 0, peakAt: null, neededPeakBytes: 0, neededPeakAt: null, ...o });
 
-  it('formatImages: streaming — the photos, their total, the budget and where it came from, how many stream, the most at once and when', () => {
-    expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 0.05, totalBytes: 192 * KB, streamed: 12, peakBytes: 48 * KB, peakAt: 2.5 })))
-      .toBe('12 photos, 192 KB if all loaded · imageMemory 0.05 MB (written): 12 stream, at most 48 KB of photos at once (at 2.5 s)');
-    // the peak reached at init, before any frame was prepared: no time; sizes from a megabyte on as the warnings write them
-    expect(tool.formatImages(stats({ streaming: true, totalBytes: 2.3 * 1024 * MB, streamed: 200, peakBytes: 600 * MB })))
-      .toBe('200 photos, 2.3 GB if all loaded · imageMemory 1024 MB (desktop default): 200 stream, at most 600 MB of photos at once');
-    expect(tool.formatImages(stats({ streaming: true, from: 'mobile', budgetMB: 384, totalBytes: 400 * MB, streamed: 1, peakBytes: 4.2 * MB, peakAt: 1 / 3 })))
-      .toBe('1 photo, 400 MB if all loaded · imageMemory 384 MB (phone default): 1 stream, at most 4.2 MB of photos at once (at 0.33 s)');
+  it('formatImages: streaming — the photos, their total, the budget and where it came from, how many stream, the most the frames need at once and when', () => {
+    // the most needed at once comes from the plan, not from what was loaded (init fills the budget: peakBytes says nothing of the frames)
+    expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 0.05, totalBytes: 192 * KB, streamed: 12, peakBytes: 48 * KB, neededPeakBytes: 32 * KB, neededPeakAt: 2.5 })))
+      .toBe('12 photos, 192 KB if all loaded · imageMemory 0.05 MB (written): 12 stream, at most 32 KB needed at once (at 2.5 s)');
+    // only kept-loaded ones need room: no time; sizes from a megabyte on as the warnings write them
+    expect(tool.formatImages(stats({ streaming: true, totalBytes: 2.3 * 1024 * MB, streamed: 200, peakBytes: 1024 * MB, neededPeakBytes: 600 * MB })))
+      .toBe('200 photos, 2.3 GB if all loaded · imageMemory 1024 MB (desktop default): 200 stream, at most 600 MB needed at once');
+    expect(tool.formatImages(stats({ streaming: true, from: 'mobile', budgetMB: 384, totalBytes: 400 * MB, streamed: 1, neededPeakBytes: 4.2 * MB, neededPeakAt: 1 / 3 })))
+      .toBe('1 photo, 400 MB if all loaded · imageMemory 384 MB (phone default): 1 stream, at most 4.2 MB needed at once (at 0.33 s)');
+  });
+
+  it('formatImages: what the frames need at once over imageMemory is the least imageMemory that holds them: the line says what to write', () => {
+    expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 0.05, totalBytes: 192 * KB, streamed: 12, neededPeakBytes: 128 * KB, neededPeakAt: 3.5 })))
+      .toBe('12 photos, 192 KB if all loaded · imageMemory 0.05 MB (written): 12 stream, at most 128 KB needed at once (at 3.5 s), more than imageMemory: set it to 1 MB or more');
+    expect(tool.formatImages(stats({ streaming: true, from: 'mobile', budgetMB: 384, totalBytes: 2 * 1024 * MB, streamed: 40, neededPeakBytes: 400.5 * MB, neededPeakAt: 12 })))
+      .toMatch(/at most 401 MB needed at once \(at 12 s\), more than imageMemory: set it to 401 MB or more$/);
+    expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 1, totalBytes: 2 * MB, streamed: 3, neededPeakBytes: MB, neededPeakAt: 0 })), 'at the budget: it holds them')
+      .not.toContain('more than imageMemory');
   });
 
   it('formatImages: the kept-loaded ones with their reason (a photo of them counts among the photos; a picture that is not a photo does not)', () => {
@@ -96,11 +106,11 @@ describe('check.mjs — pure helpers', () => {
       { name: 'p1', reason: 'inside a composition with its own time' }, { name: 'p2', reason: 'a luma map' },
       { name: 'p3', reason: 'read by scene2d' }, { name: 'p4', reason: 'a luma map' }, { name: 'logo', reason: 'not a photo format' },
     ];
-    expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 0.1, totalBytes: 192 * KB, streamed: 8, pinned, peakBytes: 96 * KB, peakAt: 4 })))
-      .toBe('12 photos, 192 KB if all loaded · imageMemory 0.1 MB (written): 8 stream, at most 96 KB of photos at once (at 4 s) · '
+    expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 0.1, totalBytes: 192 * KB, streamed: 8, pinned, neededPeakBytes: 96 * KB, neededPeakAt: 4 })))
+      .toBe('12 photos, 192 KB if all loaded · imageMemory 0.1 MB (written): 8 stream, at most 96 KB needed at once (at 4 s) · '
         + 'kept loaded: p1 (inside a composition with its own time), p2, p4 (a luma map), p3 (read by scene2d), logo (not a photo format)');
     const many = Array.from({ length: 9 }, (_, i) => ({ name: `m${i}`, reason: 'a luma map' }));
-    expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 1, totalBytes: 2 * MB, streamed: 3, pinned: many, peakBytes: MB })))
+    expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 1, totalBytes: 2 * MB, streamed: 3, pinned: many, neededPeakBytes: MB })))
       .toMatch(/kept loaded: m0, m1, m2, m3, m4, m5 and 3 more \(a luma map\)$/);
   });
 

@@ -79,7 +79,9 @@ function photoSize(bytes) {
 
 /**
  * The images line from `movie.imageStats`, or null when there is nothing to say. When the photos stream: how many, their total if all were
- * loaded, the budget and where it came from, how many stream, the most of photos loaded at once and when, and the kept-loaded ones with their reason.
+ * loaded, the budget and where it came from, how many stream, the most the frames need loaded at once and when (from the plan: the photos on
+ * screen together, the kept-loaded ones and the pictures held whole; above the budget it is the least imageMemory to write), and the
+ * kept-loaded ones with their reason.
  * When they do not stream under this desktop's default but would on a phone, that; otherwise null.
  */
 export function formatImages(stats) {
@@ -91,9 +93,12 @@ export function formatImages(stats) {
   const pinned = stats.pinned ?? [];
   const photos = stats.streamed + pinned.filter(p => p.reason !== 'not a photo format').length;
   const from = stats.from === 'written' ? 'written' : stats.from === 'mobile' ? 'phone default' : 'desktop default';
-  const when = stats.peakAt == null ? '' : ` (at ${Number(stats.peakAt.toFixed(2))} s)`;
+  const needed = stats.neededPeakBytes ?? 0;
+  const when = stats.neededPeakAt == null ? '' : ` (at ${Number(stats.neededPeakAt.toFixed(2))} s)`;
+  const MB = 1024 * 1024;
+  const floor = needed > stats.budgetMB * MB ? `, more than imageMemory: set it to ${Math.ceil(needed / MB)} MB or more` : '';
   let line = `${photos} photo${photos === 1 ? '' : 's'}, ${photoSize(stats.totalBytes)} if all loaded · imageMemory ${stats.budgetMB} MB (${from}): `
-    + `${stats.streamed} stream, at most ${photoSize(stats.peakBytes)} of photos at once${when}`;
+    + `${stats.streamed} stream, at most ${photoSize(needed)} needed at once${when}${floor}`;
   if (pinned.length) {
     const byReason = new Map();
     for (const p of pinned) byReason.set(p.reason, [...(byReason.get(p.reason) ?? []), p.name]);
@@ -789,7 +794,7 @@ export async function runCheck(opts, log = console.log) {
       report.logs.push(...fresh);
       report.problems.push(`${fresh.length} more console warning(s) / error(s) while the page was built at the other size(s) — each says what to change`);
     }
-    // the photos over imageMemory: read after the reviews, the sheets and the export walked the timeline, so the most of photos loaded at once is known
+    // the photos over imageMemory: the most the frames need at once comes from the plan; read after the reviews, the sheets and the export walked the timeline, so the loads are counted too
     report.images = await cdp.eval('(window.movie && window.movie.imageStats) || null').catch(() => null);
     // --do: real clicks, hovers, drags and keys on the page, last (they change what the page shows and remembers)
     if (opts.do.length) {

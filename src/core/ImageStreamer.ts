@@ -42,6 +42,10 @@ export function pixiTextureOps(renderer: Renderer): TextureOps<Texture, TextureS
       const resource = await decode(src);
       const source = new ImageSource({ resource, alphaMode: 'premultiply-alpha-on-upload', resolution: resolution(src) });
       if (typeof src === 'string') source.label = src;   // as Assets labels it
+      // PixiJS's destroy() only lets go of the bitmap, whose pixels then wait for the garbage collector beside the GPU copy (on a phone, in
+      // the same memory): closed as the source is destroyed, wherever that is (a release, a rebuild letting it go, Assets.unload). The
+      // bitmap is this source's alone: decoded here, never a texture the page or another library made.
+      if (typeof ImageBitmap !== 'undefined' && resource instanceof ImageBitmap) source.once('destroy', () => resource.close());
       return source;
     },
     async measure(src) {
@@ -91,6 +95,13 @@ export interface ImageStreamerStats {
   peakBytes: number;
   /** The movie time of the `prepare` during which the peak was reached; `null` when it was reached before any. */
   peakAt: number | null;
+  /**
+   * The most the plan needs loaded at one moment: the photos on screen together, the kept-loaded ones and the reserve. It is the least
+   * `imageMemory` that holds every frame; read from the plan, not from what was loaded (init fills the budget whatever the frames need).
+   */
+  neededPeakBytes: number;
+  /** The first movie time at which `neededPeakBytes` is needed; `null` when no photo has a time on screen (only kept-loaded ones). */
+  neededPeakAt: number | null;
   /** Assets that load near their turn (all but the pinned ones). */
   streamed: number;
   pinned: Array<{ name: string; reason: PinReason }>;
@@ -398,8 +409,8 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
 
   /**
    * Starts the loads of the photos on screen at `t` without waiting for them, as ahead loads: each may release the
-   * least recently needed photos, never those on screen at `protectAt` (the playhead) or the last frame made ready,
-   * and is skipped when it still does not fit.
+   * least recently needed photos, never those on screen at `protectAt` (the playhead) or within its lead, nor the last
+   * frame made ready, and is skipped when it still does not fit.
    *
    * It may release photos, like a prepare: call it only once the frame of the last resolved prepare is drawn (or will not be).
    */
@@ -413,9 +424,11 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       this.loadQuietly(e);
     }
     const keep = new Set([...this.neededAt(t), ...(protectAt === undefined ? [] : this.neededAt(protectAt)), ...this.recentAt(t)]);
+    // what comes next at the playhead is not released for it either (a seek bar hovered while playing would evict the next photo)
+    const ahead = protectAt === undefined ? [] : this.aheadOf(protectAt);
     for (const e of this.live(this.neededAt(t))) {
       if (e.source || e.loading) continue;
-      if (!this.makeRoom(e.bytes, keep, [], false)) continue;
+      if (!this.makeRoom(e.bytes, keep, ahead, false)) continue;
       e.lastUsed = ++this.clock;
       e.failed = null;                                             // asked for again (a thumbnail of it): tried again
       e.aheadFailed = false;
@@ -478,10 +491,27 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       residentCount,
       peakBytes: this.peakBytes,
       peakAt: this.peakAt,
+      ...this.neededPeak(),
       streamed: this.entries.size - this.retired.size - pinned.length,
       pinned,
       loads: this.loads,
     };
+  }
+
+  /**
+   * The most needed at once over the plan: a sum of closed intervals is largest at one of their starts (the intervals there all still
+   * hold it), so only the starts are looked at; the first of the largest wins.
+   */
+  private neededPeak(): { neededPeakBytes: number; neededPeakAt: number | null } {
+    const pins = this.pinNames();
+    const sum = (names: Iterable<string>) => this.live(names).reduce((total, e) => total + e.bytes, this.reservedBytes);
+    let best = { neededPeakBytes: sum(pins), neededPeakAt: null as number | null };
+    const starts = [...new Set([...(this.plan?.intervals.values() ?? [])].flatMap(list => list.map(([start]) => start)))].sort((a, b) => a - b);
+    for (const t of starts) {
+      const bytes = sum(new Set([...this.neededAt(t), ...pins]));
+      if (best.neededPeakAt === null ? bytes >= best.neededPeakBytes : bytes > best.neededPeakBytes) best = { neededPeakBytes: bytes, neededPeakAt: t };
+    }
+    return best;
   }
 
   /** Destroys every texture it made, every photo and the placeholder; a load that lands later is destroyed on arrival. */
@@ -640,12 +670,17 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     this.ops.destroySource(src);
   }
 
-  /** Once per streamer: what is on screen at once (and pinned) is over the budget, so it is all kept loaded. */
+  /**
+   * Once per streamer: what is on screen at `t` and what is kept loaded are over the budget, so it is all kept loaded. The two are counted
+   * apart: a kept-loaded photo is not on screen because of its layer's time, so the advice about a duration is for those on screen only.
+   */
   private warnOverBudget(t: number, needed: Array<Entry<T, S>>): void {
     if (this.warned) return;
-    const all = new Set([...needed.map(e => e.name), ...this.pinNames()]);
+    const pins = this.pinNames();
+    const shown = needed.filter(e => !pins.has(e.name));
+    const kept = this.live(pins);
     let bytes = this.reservedBytes;
-    for (const e of this.live(all)) bytes += e.bytes;
+    for (const e of [...shown, ...kept]) bytes += e.bytes;
     if (bytes <= this.budgetBytes) return;
     this.warned = true;
     const enough = `set imageMemory to ${Math.ceil(bytes / MB)} MB`;
@@ -655,16 +690,31 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
         `over imageMemory ${this.budgetMB} MB by themselves: no photo loads ahead of its turn; ${enough}`);
       return;
     }
-    const whole = this.reservedBytes > 0 ? `, with ${formatBytes(this.reservedBytes)} of images kept loaded whole` : '';
-    let s = `pixi-effects: ${all.size} images are on screen at once at ${Number(t.toFixed(2))} s (${formatBytes(bytes)}${whole}), over imageMemory ${this.budgetMB} MB: they are all kept loaded`;
-    const layers = [...all].map(name => this.plan?.noDuration.get(name) ?? []).filter(list => list.length > 0);
+    const photos = (n: number) => `${n} photo${n === 1 ? '' : 's'}`;
+    const keptPart = kept.length > 0 ? `${kept.length === shown.length + kept.length ? photos(kept.length) : kept.length} kept loaded (${this.pinList(kept)})` : '';
+    const who = shown.length === 0 ? keptPart : `${photos(shown.length)} on screen at ${Number(t.toFixed(2))} s${kept.length > 0 ? ` plus ${keptPart}` : ''}`;
+    const whole = this.reservedBytes > 0 ? ` with the ${formatBytes(this.reservedBytes)} of images kept loaded whole` : '';
+    let s = `pixi-effects: ${who} need${shown.length + kept.length === 1 ? 's' : ''} ${formatBytes(bytes)}${whole}, over imageMemory ${this.budgetMB} MB: they are all kept loaded`;
+    const layers = shown.map(e => this.plan?.noDuration.get(e.name) ?? []).filter(list => list.length > 0);
     if (layers.length > 0) {
       const names = layers.flat();
       s += ` — ${layers.length} of them last to their parent's end because their layers have no duration (${names.slice(0, 3).join(', ')}${names.length > 3 ? '…' : ''}): ` +
         `give them a duration and they load only around their turn, or ${enough}`;
-    } else {
+    } else if (shown.length > 0) {
       s += `; show fewer at once or ${enough}`;
+    } else {
+      s += `; ${enough}`;
     }
     this.warn(s);
+  }
+
+  /** The kept-loaded photos by their reason, as a sentence lists them: `a luma map: wipe; read by scene2d: bg, sky` (three names a reason at most). */
+  private pinList(kept: Array<Entry<T, S>>): string {
+    const byReason = new Map<PinReason, string[]>();
+    for (const e of kept) {
+      const reason = this.ownPins.get(e.name) ?? this.planPins.get(e.name)!;
+      byReason.set(reason, [...(byReason.get(reason) ?? []), this.retired.get(e.name) ?? e.name]);   // (a retired one by its name)
+    }
+    return [...byReason].map(([reason, names]) => `${reason}: ${names.slice(0, 3).join(', ')}${names.length > 3 ? '…' : ''}`).join('; ');
   }
 }

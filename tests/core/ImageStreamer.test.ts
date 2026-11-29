@@ -176,7 +176,27 @@ describe('ImageStreamer', () => {
     await s.prepare(1);
     expect(resident()).toEqual(['p1', 'p2', 'p3', 'p4']);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toBe('pixi-effects: 4 images are on screen at once at 0 s (0.15 MB), over imageMemory 0.0762939453125 MB: they are all kept loaded; show fewer at once or set imageMemory to 1 MB');
+    expect(warn.mock.calls[0][0]).toBe('pixi-effects: 4 photos on screen at 0 s need 0.15 MB, over imageMemory 0.0762939453125 MB: they are all kept loaded; show fewer at once or set imageMemory to 1 MB');
+  });
+
+  it('counts the photos kept loaded apart from those on screen in the over-budget warning, and gives the duration advice only for those on screen', async () => {
+    const { s, warn } = setup(['a', 'b', 'p', 'q'], { auto: true });
+    // q is in a composition with its own time and its layer has no duration: a duration would change nothing there
+    s.setPlan(planImages([use('a', 0, 1), use('b', 0, 1), use('q', 0, 4, { clocked: true, noDuration: true })]));
+    s.pin('p', 'read by scene2d');
+    s.setPlan(planImages([use('a', 0, 1), use('b', 0, 1), use('q', 0, 4, { clocked: true, noDuration: true })], s.pins));
+    await s.prepare(0.5);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toBe('pixi-effects: 2 photos on screen at 0.5 s plus 2 kept loaded (read by scene2d: p; inside a composition with its own time: q) need 0.15 MB, ' +
+      'over imageMemory 0.0762939453125 MB: they are all kept loaded; show fewer at once or set imageMemory to 1 MB');
+  });
+
+  it('says only the photos kept loaded when they alone are over the budget, nothing on screen', async () => {
+    const { s, warn } = setup(['m1', 'm2', 'm3'], { auto: true });
+    s.setPlan(planImages([], new Map<string, PinReason>([['m1', 'a luma map'], ['m2', 'a luma map'], ['m3', 'a luma map']])));
+    await s.prepare(0.5);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toBe('pixi-effects: 3 photos kept loaded (a luma map: m1, m2, m3) need 0.11 MB, over imageMemory 0.0762939453125 MB: they are all kept loaded; set imageMemory to 1 MB');
   });
 
   it('names the layers without a duration in the over-budget warning', async () => {
@@ -185,7 +205,7 @@ describe('ImageStreamer', () => {
     await s.prepare(1.25);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toBe(
-      'pixi-effects: 4 images are on screen at once at 1.25 s (0.15 MB), over imageMemory 0.0762939453125 MB: they are all kept loaded' +
+      'pixi-effects: 4 photos on screen at 1.25 s need 0.15 MB, over imageMemory 0.0762939453125 MB: they are all kept loaded' +
       ' — 4 of them last to their parent\'s end because their layers have no duration (layer "p1", layer "p2", layer "p3"…): give them a duration and they load only around their turn, or set imageMemory to 1 MB');
   });
 
@@ -196,7 +216,7 @@ describe('ImageStreamer', () => {
     for (const n of ['a', 'b', 'c']) s.add(n, `${n}.png`, { width: 16384, height: 8192 });   // 512 MB each
     s.setPlan(planImages(['a', 'b', 'c'].map(a => use(a, 0, 1))));
     await s.prepare(0);
-    expect(warn.mock.calls[0][0]).toContain('at 0 s (1.5 GB), over imageMemory 1024 MB: they are all kept loaded; show fewer at once or set imageMemory to 1536 MB');
+    expect(warn.mock.calls[0][0]).toContain('at 0 s need 1.5 GB, over imageMemory 1024 MB: they are all kept loaded; show fewer at once or set imageMemory to 1536 MB');
   });
 
   it('tells whether a frame is resident and starts its loads on request', async () => {
@@ -271,6 +291,18 @@ describe('ImageStreamer', () => {
     expect(waits, 'the seconds at which the photo on screen was not resident yet').toEqual([0]);
   });
 
+  it('startAhead (a thumbnail hovered while playing) does not release the photo coming next at the playhead to make room', async () => {
+    const { s, resident, loads } = setup(['a', 'b', 'c', 'd'], { auto: true });
+    s.setPlan(planImages([use('a', 0, 1), use('b', 1, 2), use('c', 2, 3), use('d', 5, 6)]));
+    await s.prepare(0.5, undefined, { playback: true });
+    await settle();
+    expect(resident(), 'a on screen, b loaded ahead').toEqual(['a', 'b']);
+    s.startAhead(5.5, 0.5);                                   // the seek bar hovered at d, the playhead at 0.5 s
+    await settle();
+    expect(resident(), 'b is next at the playhead: d does not fit, it is skipped').toEqual(['a', 'b']);
+    expect(loads).not.toContain('d.png');
+  });
+
   it('startAhead loads a pin that is not resident (its quiet load failed), so a thumbnail does not stay without a picture', async () => {
     const { s, fail, release, loads } = setup(['a', 'p']);
     s.setPlan(planImages([use('a', 0, 1)]));
@@ -309,7 +341,7 @@ describe('ImageStreamer', () => {
     s.reserve(100_000);
     await s.prepare(1.5);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0]![0]).toMatch(/1 images are on screen at once at 1\.5 s .*with 0\.095 MB of images kept loaded whole/);
+    expect(warn.mock.calls[0]![0]).toBe('pixi-effects: 1 photo on screen at 1.5 s needs 0.13 MB with the 0.095 MB of images kept loaded whole, over imageMemory 0.11444091796875 MB: they are all kept loaded; show fewer at once or set imageMemory to 1 MB');
   });
 
   it('loaded(name) waits for a pinned photo made while a frame is drawn', async () => {
@@ -408,7 +440,8 @@ describe('ImageStreamer', () => {
     const { s, release } = setup(['a', 'b', 'c']);
     s.setPlan(planImages([use('a', 0, 1), use('b', 5, 6), use('c', 10, 11)]));
     s.pin('c', 'a luma map');
-    expect(s.stats).toEqual({ budgetMB: 80_000 / MB, totalBytes: 120_000, residentBytes: 0, reservedBytes: 0, residentCount: 0, peakBytes: 0, peakAt: null, streamed: 2, pinned: [{ name: 'c', reason: 'a luma map' }], loads: 1 });
+    expect(s.stats).toEqual({ budgetMB: 80_000 / MB, totalBytes: 120_000, residentBytes: 0, reservedBytes: 0, residentCount: 0, peakBytes: 0, peakAt: null,
+      neededPeakBytes: 80_000, neededPeakAt: 0, streamed: 2, pinned: [{ name: 'c', reason: 'a luma map' }], loads: 1 });
     const p = s.prepare(0.5);
     await settle();
     release('c.png');
@@ -421,6 +454,18 @@ describe('ImageStreamer', () => {
     release('b.png');
     await q;
     expect(s.stats).toMatchObject({ residentBytes: 80_000, residentCount: 2, peakBytes: 80_000, peakAt: 0.5, loads: 3 });
+  });
+
+  it('says the most the plan needs at once and when: the photos on screen together, the kept-loaded ones and the reserve, from the plan alone', async () => {
+    const { s } = setup(['a', 'b', 'c', 'd', 'p']);
+    expect(s.stats, 'no plan yet: nothing needed').toMatchObject({ neededPeakBytes: 0, neededPeakAt: null });
+    s.reserve(10_000);
+    s.pin('p', 'read by scene2d');
+    expect(s.stats, 'no plan yet: the kept-loaded ones and the reserve, at no time').toMatchObject({ neededPeakBytes: 50_000, neededPeakAt: null });
+    // at 1 s a and b (an end counts); at 1.5 s b, c and d: the most, the first moment it is reached
+    s.setPlan(planImages([use('a', 0, 1), use('b', 1, 2), use('c', 1.5, 3), use('d', 1.5, 2), use('p', 2, 3)], s.pins));
+    expect(s.stats).toMatchObject({ neededPeakBytes: 3 * 40_000 + 40_000 + 10_000, neededPeakAt: 1.5 });
+    expect(s.residentAt(1.5), 'nothing was loaded for it').toBe(false);
   });
 
   it('drops an asset: its photo is destroyed and it no longer counts', () => {
