@@ -136,7 +136,9 @@ interface MovieStub {
   timelineData(): { rows: Array<{ name: string; start: number; end: number; depth: number }> };
   audioBuffer: AudioBuffer | null;
   gotoFrame(frame: number, force?: boolean): Promise<void>;
-  _exposeFrame(frame: number, mb: unknown, canvas: unknown, force: boolean): Promise<void>;
+  /** One frame of the export, drawn in order (Movie: the quiet `gotoFrame(frame, true)` that also says the frames come in order). */
+  _drawExportFrame(frame: number): Promise<void>;
+  _exposeFrame(frame: number, mb: unknown, canvas: unknown, settle: boolean, inOrder?: boolean): Promise<void>;
   emit(event: string, data: unknown): void;
 }
 
@@ -145,7 +147,9 @@ function fakeMovie(opts: { totalFrames?: number; frameRate?: number; audioBuffer
   const frameRate = opts.frameRate ?? 30;
   const local = {
     gotoFrame: [] as Array<{ frame: number; force?: boolean }>,
+    drawn: [] as number[],
     exposed: [] as number[],
+    exposedInOrder: [] as Array<boolean | undefined>,
     emit: [] as Array<{ event: string; data: unknown }>,
     tickerStops: 0,
     tickerStarts: 0,
@@ -164,7 +168,8 @@ function fakeMovie(opts: { totalFrames?: number; frameRate?: number; audioBuffer
     timelineData: () => ({ rows: [{ name: 'title', start: 1, end: 2, depth: 0 }] }),
     audioBuffer: opts.audioBuffer ?? null,
     async gotoFrame(frame: number, force?: boolean) { local.gotoFrame.push({ frame, force }); },
-    async _exposeFrame(frame: number) { local.exposed.push(frame); },
+    async _drawExportFrame(frame: number) { local.drawn.push(frame); },
+    async _exposeFrame(frame: number, _mb: unknown, _c: unknown, _settle: boolean, inOrder?: boolean) { local.exposed.push(frame); local.exposedInOrder.push(inOrder); },
     emit(event: string, data: unknown) { local.emit.push({ event, data }); },
   };
   return { movie, local };
@@ -253,11 +258,11 @@ describe('Renderer — quality preset mapping', () => {
 // ── encode loop & keyframes ──────────────────────────────────────────────
 
 describe('Renderer — encode loop', () => {
-  it('iterates frame 0..totalFrames-1 (the end moment is not a frame: 5 frames are a file of 5 frames), calling gotoFrame(force=true)', async () => {
+  it('iterates frame 0..totalFrames-1 (the end moment is not a frame: 5 frames are a file of 5 frames), drawing each as a frame of the export (in order)', async () => {
     const { movie, local } = fakeMovie({ totalFrames: 5, frameRate: 30 });
     await exportFrames(asMovie(movie));
-    expect(local.gotoFrame.map((c) => c.frame)).toEqual([0, 1, 2, 3, 4]);
-    expect(local.gotoFrame.every((c) => c.force === true)).toBe(true);
+    expect(local.drawn).toEqual([0, 1, 2, 3, 4]);
+    expect(local.gotoFrame, 'no seek: the stage is left on the last frame drawn').toEqual([]);
     expect(calls.canvasSourceAdds.map((c) => c.t)).toEqual([0, 1 / 30, 2 / 30, 3 / 30, 4 / 30]);
     expect(calls.canvasSourceAdds.every((c) => c.dt === 1 / 30)).toBe(true);
   });
@@ -265,7 +270,7 @@ describe('Renderer — encode loop', () => {
   it('a range encodes only those frames [from, to) (a second is 30 frames), the file starts at 0, and progress counts within the range', async () => {
     const { movie, local } = fakeMovie({ totalFrames: 300, frameRate: 30 });
     await exportFrames(asMovie(movie), { range: [2, 3] });
-    expect(local.gotoFrame.map((c) => c.frame)).toEqual(Array.from({ length: 30 }, (_, i) => 60 + i));
+    expect(local.drawn).toEqual(Array.from({ length: 30 }, (_, i) => 60 + i));
     expect(calls.canvasSourceAdds[0]!.t).toBe(0);
     expect(calls.canvasSourceAdds[29]!.t).toBeCloseTo(29 / 30, 10);
     const progress = local.emit.filter((e) => e.event === 'renderprogress').map((e) => (e.data as { progress: number }).progress);
@@ -277,20 +282,22 @@ describe('Renderer — encode loop', () => {
     const { movie, local } = fakeMovie({ totalFrames: 300, frameRate: 30 });
     await exportFrames(asMovie(movie), { range: [1, 2], motionBlur: { samples: 2 } });
     expect(local.exposed).toEqual(Array.from({ length: 30 }, (_, i) => 30 + i));
+    expect(local.exposedInOrder.every((x) => x === true), 'each blurred frame is drawn in order').toBe(true);
+    expect(local.drawn).toEqual([]);
     expect(local.gotoFrame.map((c) => c.frame)).toEqual([59]);                  // only the final "show the frame itself, not its last sample": the last exported frame
   });
 
   it('a layer by its name is a scene', async () => {
     const { movie, local } = fakeMovie({ totalFrames: 300, frameRate: 30 });
     await exportFrames(asMovie(movie), { scene: 'title' });
-    expect(local.gotoFrame[0]!.frame).toBe(30);
-    expect(local.gotoFrame[local.gotoFrame.length - 1]!.frame).toBe(59);          // the layer's span is [30, 60): its last frame is 59
+    expect(local.drawn[0]).toBe(30);
+    expect(local.drawn[local.drawn.length - 1]).toBe(59);          // the layer's span is [30, 60): its last frame is 59
   });
 
   it('a movie that is encoded whole is unchanged: the same frames and timestamps as without any new option', async () => {
     const { movie, local } = fakeMovie({ totalFrames: 4, frameRate: 30 });
     await exportFrames(asMovie(movie), { range: [0, 4 / 30] });
-    expect(local.gotoFrame.map((c) => c.frame)).toEqual([0, 1, 2, 3]);
+    expect(local.drawn).toEqual([0, 1, 2, 3]);
   });
 
   it('forces a keyframe at frame 0 and every ~2 seconds (fps 30 → every 60 frames)', async () => {
@@ -375,7 +382,7 @@ describe('Renderer — ticker, blob, error handling', () => {
 
   it('restarts the PIXI ticker even if the encode loop throws', async () => {
     const { movie, local } = fakeMovie();
-    movie.gotoFrame = async () => { throw new Error('boom'); };
+    movie._drawExportFrame = async () => { throw new Error('boom'); };
     await expect(exportFrames(asMovie(movie))).rejects.toThrow('boom');
     expect(local.tickerStops).toBe(1);
     expect(local.tickerStarts).toBe(1);
@@ -480,6 +487,7 @@ describe('Renderer — sound-only formats (wav, ogg)', () => {
     expect(calls.AudioBufferSource[0]).toEqual({ codec: 'pcm-s16' });
     expect(calls.audioSourceAdds.length).toBe(1);
     expect(local.gotoFrame.length).toBe(0);
+    expect(local.drawn.length).toBe(0);
     expect(local.tickerStops).toBe(0);
   });
 

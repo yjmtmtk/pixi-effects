@@ -93,7 +93,7 @@ describe('Movie events: the names an HTML5 <video> has', () => {
   it('render() does not emit seeking / seeked for the frames it steps through, and reports a failure as an error event, then rethrows', async () => {
     const m = readyMovie();
     const log = record(m, 'seeking', 'seeked', 'error');
-    (exportFrames as unknown as ReturnType<typeof vi.fn>).mockImplementationOnce(async (movie: Movie) => { await movie.gotoFrame(3, true); await movie.gotoFrame(4, true); });
+    (exportFrames as unknown as ReturnType<typeof vi.fn>).mockImplementationOnce(async (movie: Movie) => { await movie._drawExportFrame(3); await movie._drawExportFrame(4); });   // as the real export path draws its frames
     await m.render();
     expect(log).toEqual([]);
 
