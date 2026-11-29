@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   deviceClass, resolveImageMemory, DEFAULT_IMAGE_MEMORY, kindFromName, kindFromMime,
-  unknownKindMessage, photoBytes, MB, AUDIO_FORMATS,
+  unknownKindMessage, photoBytes, textureBytes, MB, AUDIO_FORMATS,
 } from '../../src/core/imageBudget';
 import { AUDIO_FORMATS as AUDIO_FORMATS_VIA_LOADER } from '../../src/core/AssetLoader';
 
@@ -98,5 +98,10 @@ describe('the sentence and the sizes', () => {
   it('a photo costs 4 bytes a pixel', () => {
     expect(MB).toBe(1048576);
     expect(photoBytes(1000, 500)).toBe(2_000_000);
+  });
+
+  it('a texture held whole costs its data when it is compressed (every mip level), else 4 bytes a pixel', () => {
+    expect(textureBytes({ pixelWidth: 64, pixelHeight: 32 })).toBe(64 * 32 * 4);
+    expect(textureBytes({ pixelWidth: 256, pixelHeight: 256, uploadMethodId: 'compressed', resource: [new Uint8Array(32768), new Uint8Array(8192), { byteLength: 2048 }] })).toBe(32768 + 8192 + 2048);
   });
 });

@@ -74,3 +74,14 @@ export function unknownKindMessage(name: string, mime: string, src?: string): st
 
 /** What a decoded photo holds in memory: 4 bytes a pixel. */
 export const photoBytes = (w: number, h: number): number => w * h * 4;
+
+/**
+ * The bytes on the GPU of a texture source held whole: a compressed one (KTX2, Basis: PixiJS keeps its data as its resource, one array per
+ * mip level) is the size of that data; any other is its pixels × 4.
+ */
+export function textureBytes(source: { pixelWidth?: number; pixelHeight?: number; uploadMethodId?: string; resource?: unknown }): number {
+  if (source.uploadMethodId === 'compressed' && Array.isArray(source.resource)) {
+    return (source.resource as Array<{ byteLength?: number } | null>).reduce((sum, level) => sum + (level?.byteLength ?? 0), 0);
+  }
+  return photoBytes(source.pixelWidth ?? 0, source.pixelHeight ?? 0);
+}

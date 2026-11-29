@@ -211,26 +211,69 @@ describe('ImageStreamer', () => {
     expect(s.residentAt(1.5)).toBe(false);
   });
 
-  it('rejects prepare with a sentence when a load fails, the same error each time until the next plan, which tries again', async () => {
+  it('rejects prepare with a sentence when a load fails; a playback prepare gives the same error without a fetch, any other prepare tries again', async () => {
     const { s, fail, release, loads } = setup(['a']);
-    const plan = planImages([use('a', 0, 1)]);
-    s.setPlan(plan);
-    const p = s.prepare(0.5);
+    s.setPlan(planImages([use('a', 0, 1)]));
+    const p = s.prepare(0.5, undefined, { playback: true });
     await settle();
     fail('a.png', new Error('404 Not Found'));
     const first = await p.then(() => null, (e: Error) => e);
     expect(first?.message).toBe('pixi-effects: image asset "a" (a.png) could not be loaded: 404 Not Found');
-    // remembered: no fetch, the same error (a playing movie says it once, not once a frame)
-    const second = await s.prepare(0.5).then(() => null, (e: Error) => e);
+    // playback: remembered, no fetch, the same error (a playing movie says it once, not once a frame)
+    const second = await s.prepare(0.5, undefined, { playback: true }).then(() => null, (e: Error) => e);
     expect(second).toBe(first);
     expect(loads).toEqual(['a.png']);
-    s.setPlan(plan);                                            // a rebuild tries again
+    // a seek, a snapshot, an export frame: tries again
     const again = s.prepare(0.5);
     await settle();
     expect(loads).toEqual(['a.png', 'a.png']);
     release('a.png');
     await again;
     expect(s.residentAt(0.5)).toBe(true);
+  });
+
+  it('does not remember the failure of a load nobody waited for (ahead): the next prepare that needs the photo tries again', async () => {
+    const { s, fail, release, loads } = setup(['a', 'b']);
+    s.setPlan(planImages([use('a', 0, 1), use('b', 1, 2)]));
+    const p = s.prepare(0.5);
+    await settle();
+    release('a.png');
+    await p;
+    await settle();
+    expect(loads).toEqual(['a.png', 'b.png']);                  // b started ahead
+    fail('b.png', new Error('network went away'));
+    await settle();
+    await s.prepare(0.6, undefined, { playback: true });       // b still ahead: not tried ahead again (no request on every frame)
+    expect(loads).toEqual(['a.png', 'b.png']);
+    const q = s.prepare(1.5, undefined, { playback: true });   // needed now, even by playback: nobody was told of that failure
+    await settle();
+    expect(loads).toEqual(['a.png', 'b.png', 'b.png']);
+    release('b.png');
+    await q;
+    expect(s.residentAt(1.5)).toBe(true);
+  });
+
+  it('loads every photo ahead of its turn in plain forward playback at a budget of three', async () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+    const { s } = setup(names, { auto: true, budget: 120_000 });
+    s.setPlan(planImages(names.map((n, i) => use(n, i, i + 1))));
+    const waits: number[] = [];
+    for (let f = 0; f < 7 * 30; f++) {                            // every frame at 30 fps
+      const t = f / 30 + 1e-3;
+      if (f % 30 === 0 && !s.residentAt(t)) waits.push(f / 30);
+      await s.prepare(t);
+      await settle();
+    }
+    expect(waits, 'the seconds at which the photo on screen was not resident yet').toEqual([0]);
+  });
+
+  it('says when the images held whole are over the budget by themselves, not that anything is on screen at once', async () => {
+    const { s, warn } = setup(['a'], { auto: true, budget: 80_000 });
+    s.reserve(100_000);
+    s.setPlan(planImages([use('a', 0, 1)]));
+    await s.prepare(5);                                            // nothing on screen
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![0]).toMatch(/^pixi-effects: the images kept loaded whole \(.*\) are 0\.095 MB, over imageMemory 0\.076\d* MB by themselves: no photo loads ahead of its turn; set imageMemory to 1 MB$/);
   });
 
   it('counts the bytes reserved for images held elsewhere against the budget, and in the at-once warning', async () => {
@@ -551,15 +594,15 @@ describe('ImageStreamer', () => {
   });
 
   it('does not release the photo of the frame shown before to load one ahead: going back and forth across a boundary loads nothing again', async () => {
-    // a budget of three; b and c meet at 2 s; d, e start within the lead
+    // a budget of three; b and c meet at 2 s; d, e start within the lead; the seeks jump a second (moving on by a frame is playing)
     const { s, loads } = setup(['a', 'b', 'c', 'd', 'e'], { auto: true, budget: 120_000 });
     s.setPlan(planImages([use('a', 0, 1), use('b', 1, 2), use('c', 2, 3), use('d', 3, 4), use('e', 4, 5)]));
-    await s.prepare(1.9);
+    await s.prepare(1.5);
     await settle();
-    await s.prepare(2.1);
+    await s.prepare(2.5);
     await settle();
     const before = loads.length;
-    for (let i = 0; i < 6; i++) { await s.prepare(i % 2 ? 2.1 : 1.9); await settle(); }
+    for (let i = 0; i < 6; i++) { await s.prepare(i % 2 ? 2.5 : 1.5); await settle(); }
     expect(loads.slice(before), 'nothing loaded again').toEqual([]);
   });
 

@@ -236,9 +236,11 @@ export class Scene2DSequence extends Sequence {
   async awaitFrameAt(local: number): Promise<void> {
     if (!this._ctx || this._borrowed) return;                            // a layer waiting for the swap: the scene is still the old layer's
     this._frame(Math.max(0, Math.min(local, this.duration ?? local)));
-    const late = this._photos.late.splice(0);
-    const images = this.root.images;
-    if (late.length > 0 && images) await Promise.all(late.map(name => images.loaded(name)));   // a photo update() asked for first: this frame shows it
+    // a photo update() asked for first: this frame shows it (kept on the list until it is loaded: a failure is said by the frame, and the
+    // next frame tries again). A thumbnail does not wait: it sees the photo is not resident and gives null.
+    const late = this._photos.late, images = this.root.images;
+    if (late.length === 0 || !images || this.root.drawingThumbnail) return;
+    await Promise.all([...late].map(name => images.loaded(name).then(() => { const i = late.indexOf(name); if (i >= 0) late.splice(i, 1); })));
   }
 
   private _frame(t: number): void {

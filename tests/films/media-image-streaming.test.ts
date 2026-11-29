@@ -364,27 +364,27 @@ runFilms('Media: over imageMemory every frame path prepares the photos it draws,
     expect(r.logs).toEqual([]);
   }, 300_000);
 
-  // the same back and forth from a page that seeks while the movie plays on (no pause): playback's own frames come between the seeks. The
-  // seeks are 30 ms apart so that playback stays in photo 0 meanwhile (a new photo of its own is new memory, a reload is then fair)
+  // the same back and forth from a page that seeks while the movie plays on (no pause): playback's own frames come between the seeks. What
+  // is checked is the part in which playback is still in photo 0 (a photo of its own is new memory: a reload is then fair), read from the
+  // frames drawn (each with the fetch counts at that moment), not from the clock
   it('scrub while playing: seeks back and forth across the boundary of photos 3 and 4 without a pause draw no wrong frame and do not loop on reloads', async () => {
     const want = await reference();
     const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
       movie.play();
       await sleep(100);
       startRecording();
-      const names = Array.from({ length: 12 }, (_, i) => 'p' + i), counts = () => names.map(fetches);
-      const before = counts();
       for (let i = 0; i < 10; i++) { movie.gotoFrame(i % 2 ? 65 : 55); await sleep(30); }
-      const during = counts().map((c, i) => c - before[i]);
       const rec = stopRecording();
       movie.pause();
-      return { rec, during, logs: window.__logs, errors: window.__errors };
+      return { rec, logs: window.__logs, errors: window.__errors };
     })()`), { query: 'mem=0.05' });
-    expect(r.rec.length).toBeGreaterThan(10);
-    expect(r.rec.filter((x: Rec) => x.frame < 50).every((x: Rec) => x.frame < 15), 'playback stayed in photo 0').toBe(true);
-    expect(r.rec.some((x: Rec) => x.frame < 50) && r.rec.some((x: Rec) => x.frame >= 50), 'playback frames and seeks were both drawn').toBe(true);
-    for (const [i, n] of r.during.entries()) expect(n, `p${i} fetched during the back and forth`).toBeLessThanOrEqual(1);
     expectRecorded(r.rec, want, 'while scrubbing and playing');
+    const left = r.rec.findIndex((x: Rec & { fetched: number[] }) => x.frame >= 15 && x.frame < 50);   // playback reached photo 1
+    const part = (left < 0 ? r.rec : r.rec.slice(0, left)) as Array<Rec & { fetched: number[] }>;
+    expect(part.filter(x => x.frame >= 50).length, 'seeks drawn while playback was in photo 0').toBeGreaterThanOrEqual(4);
+    expect(part.some(x => x.frame < 15), 'and playback frames between them').toBe(true);
+    const first = part[0]!.fetched, last = part.at(-1)!.fetched;
+    for (let i = 0; i < first.length; i++) expect(last[i]! - first[i]!, `p${i} fetched during the back and forth`).toBeLessThanOrEqual(1);
     expect(r.errors).toEqual([]);
     expect(r.logs).toEqual([]);
   }, 300_000);
@@ -513,8 +513,9 @@ runFilms('Media: over imageMemory every frame path prepares the photos it draws,
     const want = await reference();
     const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
       startRecording();
+      window.__seeked = [];
       await Promise.all([40, 100, 7, 160, 70, 130].map(fr => movie.gotoFrame(fr)));
-      const seeks = stopRecording();
+      const seeks = stopRecording(), seeked = window.__seeked.slice();
       const last = await stageNow();
       await movie.gotoFrame(0);
       startRecording();
@@ -527,12 +528,14 @@ runFilms('Media: over imageMemory every frame path prepares the photos it draws,
         await sleep(30);
       }
       movie.pause();
-      return { seeks, last, played: stopRecording(), thumbs, logs: window.__logs, errors: window.__errors };
+      return { seeks, seeked, last, played: stopRecording(), thumbs, logs: window.__logs, errors: window.__errors };
     })()`), { query: 'mem=0.05' });
     // a seek overtaken while it waited draws nothing (only the newest is worth its photos): the first is drawn, the last lands
     expect(r.seeks.length).toBeGreaterThan(0);
     expect(r.seeks.at(-1).frame, 'the last seek lands').toBe(130);
     for (const x of r.seeks) expect([40, 100, 7, 160, 70, 130]).toContain(x.frame);
+    // docs/api.md: 'seeked' carries the frame a seek lands on; an overtaken one says the frame it was asked for, in the order asked
+    expect(r.seeked).toEqual([40, 100, 7, 160, 70, 130]);
     expectRecorded(r.seeks, want, 'seeks not awaited');
     expect(r.last.h, 'the canvas is left on the last seek').toBe(want[130]!.h);
     expect(r.played.length).toBeGreaterThan(10);
@@ -646,5 +649,74 @@ runFilms('Media: streaming, the review round', () => {
     expect(r.logs).toEqual(['warn: pixi-effects: scene2d layer "late reader": ctx.texture("p0") was first called in update(); call it in setup() so the picture is ready before the first frame']);
     const under = await withFilm('media-image-streaming', f => f.eval<string[]>('window.__logs'), { query: 'late=1' });
     expect(under, 'under the budget the texture is there: nothing to say').toEqual([]);
+  }, 300_000);
+
+  it('a photo that answers 404 for a while and then comes back: playback says it once; a seek and render() afterwards load it again', async () => {
+    const want = await reference('lost=1');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      window.__fail404 = true;
+      await movie.gotoFrame(100);
+      movie.play();
+      while (movie.isPlaying && movie.currentFrame < 140) await sleep(20);   // through p8's half second (frames 120 to 135)
+      movie.pause();
+      window.__fail404 = false;                                     // the file is back
+      const seek = await frameAt(127);
+      const render = await movie.render().then(() => 'ok', e => e.message);
+      return { seek, render, errors: window.__errors, logs: window.__logs };
+    })()`), { query: 'lost=1&mem=0.05' });
+    expect(r.errors.filter((e: { where: string }) => e.where === 'playback')).toHaveLength(1);
+    expect(r.seek.h, 'frame 127 after the file came back').toBe(want[127]!.h);
+    expect(r.render).toBe('ok');
+    expect(r.errors.filter((e: { where: string }) => e.where !== 'playback')).toEqual([]);
+  }, 300_000);
+
+  it('a seek asked while a rebuild waits to swap lands where it was asked, on the new tree', async () => {
+    const tinted = await withFilm('media-image-streaming', f => f.eval<Pic[]>(`(async () => { await movie.setVars({ tint: '#ff0000' }); return allFrames(); })()`), { query: 'vars=1' });
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      await movie.gotoFrame(20);
+      const held = holdNextPrepare();                              // the swap's prepare (paused: nothing else prepares)
+      const rebuilt = movie.setVars({ tint: '#ff0000' });
+      const go = await held;
+      const seek = movie.gotoFrame(40);                            // asked while the swap waits
+      go();
+      await Promise.all([rebuilt, seek]);
+      return { frame: movie.currentFrame, pic: await stageNow(), logs: window.__logs, errors: window.__errors };
+    })()`), { query: 'vars=1&mem=0.05' });
+    expect(r.frame).toBe(40);
+    expect(r.pic.h, 'frame 40 of the new tree').toBe(tinted[40]!.h);
+    expect(r.errors).toEqual([]);
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  it('a thumbnail during which a scene2d update() asks for a photo not resident gives null (it does not wait), and later the picture', async () => {
+    const want = await withFilm('media-image-streaming', f => f.eval<string>(`(async () => canvasHash(await movie.thumbnail(100)))()`), { query: 'late=p8' });
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const first = await movie.thumbnail(100);                    // photo 6 not resident: its load starts
+      await sleep(500);
+      const second = await movie.thumbnail(100);                   // drawn, but update() asks for p8 first now: not resident
+      const stage = await stageNow();
+      await sleep(500);
+      const third = await movie.thumbnail(100);
+      return { first, second, stage, third: third ? canvasHash(third) : null, logs: window.__logs };
+    })()`), { query: 'late=p8&mem=0.05' });
+    const ref = await reference('late=p8');
+    expect(r.first).toBeNull();
+    expect(r.second).toBeNull();
+    expect(r.stage.h, 'the canvas still shows frame 0').toBe(ref[0]!.h);
+    expect(r.third).toBe(want);
+    expect(r.logs).toHaveLength(1);
+    expect(r.logs[0]).toContain('ctx.texture("p8") was first called in update()');
+  }, 300_000);
+
+  it('a photo first asked for in update() that fails to load stays asked for: the seek says the failure, the next frame loads it', async () => {
+    const want = await reference('late=p8&lost=1');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      window.__fail404 = true;
+      const failed = await movie.gotoFrame(100).then(() => null, e => e.message);
+      window.__fail404 = false;
+      return { failed, next: await frameAt(101), logs: window.__logs };
+    })()`), { query: 'late=p8&lost=1&mem=0.05' });
+    expect(r.failed).toMatch(/^pixi-effects: image asset "p8" \(media\/photo8\.png\) could not be loaded: .*404/);
+    expect(r.next.h, 'frame 101 shows p8 in the scene2d layer').toBe(want[101]!.h);
   }, 300_000);
 });

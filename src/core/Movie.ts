@@ -3,7 +3,7 @@ import { Application, Assets, Container, Culler, Rectangle, extensions, CullerPl
 import { createTimeline, lengthen, type Timeline } from './timelineEngine';
 import { loadAssets, loadIntoAssets } from './AssetLoader';
 import { pixiTextureOps, type ImageStreamer, type ImageStreamerStats } from './ImageStreamer';
-import { resolveImageMemory, photoBytes, type DeviceClass } from './imageBudget';
+import { resolveImageMemory, photoBytes, textureBytes, type DeviceClass } from './imageBudget';
 import { collectImagePins, collectImageUses, planImages } from './imagePlan';
 import { installQuietUnbind, quietUnbind } from './quietUnbind';
 import { CompositionSequence } from '../sequences/Composition';
@@ -425,7 +425,10 @@ export class Movie {
     this._atPoster = true;
   }
 
-  /** `_showPoster` when the photos stream: in a turn, the photos prepared before the scene moves (as a seek does). */
+  /**
+   * `_showPoster` when the photos stream: in a turn, the photos prepared before the scene moves (as a seek does). It and `_showPoster` draw
+   * the poster the same way: a change to one is a change to the other (`_showPoster` keeps the code from before the photos streamed).
+   */
   private async _showPosterStreaming(): Promise<void> {
     const turn = this._takeTurn(), release = typeof turn === 'function' ? turn : await turn;
     const back = this._currentFrame;
@@ -799,6 +802,7 @@ export class Movie {
         if (this._busy === 0) break;
         release();
       }
+      const askedAtSwap = this._gotoAsked;                                    // a seek asked from here on waits for the swap, then draws the new tree
       try {
         alive();
         const images = this._images, onStage = this._rootSequence;
@@ -857,8 +861,10 @@ export class Movie {
       } finally { this._silent--; release(); }
 
       // put the movie back where it was; the swap has happened, so a picture that cannot be drawn is a playback error, not a failed rebuild
+      // (a seek or a playback frame asked while the swap waited draws the new tree where it was asked: putting it back here would undo it)
       try {
-        if (wasAtPoster) await this._showPoster();
+        if (this._gotoAsked !== askedAtSwap) { /* drawn by that seek */ }
+        else if (wasAtPoster) await this._showPoster();
         else await this._quietly(() => this.gotoFrame(frame, true));
       } catch (e) { console.warn('pixi-effects: could not draw the frame after a rebuild:', e); this._emitError('playback', e); }
       if (wasPlaying && !goOn && this._initState === 'ready' && !this._isPlaying) { this._silent++; try { this.play(); } finally { this._silent--; } }
@@ -883,11 +889,13 @@ export class Movie {
     if (this._initState !== 'ready') return;
     this._cancelUntil();                                                          // a seek by someone else ends a `playUntil()` in flight
     if (!force && !this._atPoster && this._currentFrame === frame) return;      // (at the poster the canvas shows another frame)
-    if (this._quiet > 0) return this._goto(frame);
+    if (this._quiet > 0) return this._goto(frame) as Promise<unknown> as Promise<void>;   // (handed on as it is: the same steps as before)
     const target = Math.max(0, Math.min(frame, this._totalFrames));
     this.emit('seeking', { frame: target, totalFrames: this._totalFrames } satisfies FrameEvent);
-    await this._goto(frame, true);
-    this.emit('seeked', { frame: this._currentFrame, totalFrames: this._totalFrames } satisfies FrameEvent);
+    const drawn = await this._goto(frame, true);
+    // docs/api.md: `seeked` carries the frame the seek lands on; one overtaken by a newer seek (photos streaming) lands nowhere itself, and
+    // says the frame it was asked for (the newer one's `seeked` follows with its own)
+    this.emit('seeked', { frame: drawn ? this._currentFrame : target, totalFrames: this._totalFrames } satisfies FrameEvent);
   }
 
   /**
@@ -905,13 +913,17 @@ export class Movie {
     try { return await fn(); } finally { this._quiet--; }
   }
 
-  /** The last error playback said: a photo that could not be loaded fails every frame it is on screen with the same error, said once. */
-  private _saidPlayback: unknown = null;
+  /**
+   * The last error playback said, by its sentence: a photo that could not be loaded fails every frame it is on screen the same way, said
+   * once. A frame that plays again clears it.
+   */
+  private _saidPlayback: string | null = null;
 
-  /** A frame of playback could not be drawn: warned and sent as `error` (where `playback`), once for the same error. */
+  /** A frame of playback could not be drawn: warned and sent as `error` (where `playback`), once for the same sentence. */
   private _playbackFailed(what: string, err: unknown): void {
-    if (err === this._saidPlayback) return;
-    this._saidPlayback = err;
+    const said = err instanceof Error ? err.message : String(err);
+    if (said === this._saidPlayback) return;
+    this._saidPlayback = said;
     console.warn(`pixi-effects: ${what}`, err);
     this._emitError('playback', err);
   }
@@ -920,9 +932,16 @@ export class Movie {
     this.emit('error', { where, message: error instanceof Error ? error.message : String(error), error } satisfies MovieErrorEvent);
   }
 
-  /** `droppable`: a seek or a playback tick, which a newer seek makes pointless while it waits for its turn (photos streaming only). */
-  private async _goto(frame: number, droppable = false): Promise<void> {
-    if (this._images) return this._gotoStreaming(frame, droppable);
+  /**
+   * Draw `frame`; whether it was drawn (a seek overtaken by a newer one is not). `droppable`: a seek or a playback tick, which a newer seek
+   * makes pointless while it waits for its turn; `playback`: a frame of playback (a photo that failed is not fetched again for it). Both
+   * only matter when the photos stream.
+   *
+   * This body and `_gotoStreaming` draw a frame the same way: a change to one is a change to the other. This one is the code from before
+   * the photos streamed, kept as it was, so a film under the budget seeks exactly as before.
+   */
+  private async _goto(frame: number, droppable = false, playback = false): Promise<boolean> {
+    if (this._images) return this._gotoStreaming(frame, droppable, playback);
     if (this._thumbRun) await this._thumbRun;
     this._moving++;
     try {
@@ -934,6 +953,7 @@ export class Movie {
       this._renderNow();
     } finally { this._moving--; }
     this.emit('frame', { frame: this._currentFrame, totalFrames: this._totalFrames } satisfies FrameEvent);
+    return true;
   }
 
   /** Counts the `_goto`s asked for: a droppable one that waited for its turn and is not the last asked returns without drawing. */
@@ -943,26 +963,27 @@ export class Movie {
    * `_goto` when the photos stream: one turn from the prepare to the draw. A seek that waited behind another and has been overtaken by a
    * newer one draws nothing (the Controller seeks on every pointer move without waiting: only the newest is worth its photos).
    */
-  private async _gotoStreaming(frame: number, droppable: boolean): Promise<void> {
+  private async _gotoStreaming(frame: number, droppable: boolean, playback: boolean): Promise<boolean> {
     const asked = ++this._gotoAsked;
     const turn = this._takeTurn(), release = typeof turn === 'function' ? turn : await turn;
-    if (!this.timeline || (droppable && asked !== this._gotoAsked)) { release(); return; }   // destroyed meanwhile, or overtaken
+    if (!this.timeline || (droppable && asked !== this._gotoAsked)) { release(); return false; }   // destroyed meanwhile, or overtaken
     this._moving++;
     try {
       const target = Math.max(0, Math.min(frame, this._totalFrames));
       // the photos first, while the scene is still on the frame the canvas shows (they are kept): what PixiJS's ticker draws meanwhile is
       // that frame, never the next one with a photo missing
-      await this._preparePhotos(this._timeOf(target));
-      if (!this.timeline) return;
+      await this._preparePhotos(this._timeOf(target), playback);
+      if (!this.timeline) return false;
       this._atPoster = false;
       this._currentFrame = target;
       this.timeline.time(this._timeOf(this._currentFrame));
       await this._awaitVideoFrames(undefined, true);
       this._updateSpace();
       this._renderNow();
-      await this._preparePhotos(this._timeOf(this._currentFrame));   // drawn: the frame it left need not be kept now (back under imageMemory)
+      await this._preparePhotos(this._timeOf(this._currentFrame), playback);   // drawn: the frame it left need not be kept now (back under imageMemory)
     } finally { this._moving--; release(); }
     this.emit('frame', { frame: this._currentFrame, totalFrames: this._totalFrames } satisfies FrameEvent);
+    return true;
   }
 
   /** The frame being prepared and drawn, then each one waiting for its turn, as a chain; and how many hold or wait for a turn. */
@@ -993,8 +1014,8 @@ export class Movie {
    * Makes the photos on screen at `t` (and every pinned one) resident. Nothing on screen at the moment the canvas shows, or goes back to
    * (`_home`), is released meanwhile. Call it within a turn: the frame it made ready is drawn before the next one is prepared.
    */
-  private async _preparePhotos(t: number): Promise<void> {
-    await this._images?.prepare(t, this._home ?? this._shownTime());
+  private async _preparePhotos(t: number, playback = false): Promise<void> {
+    await this._images?.prepare(t, this._home ?? this._shownTime(), { playback });
   }
 
   /** The moment the canvas shows: the playhead's frame, or the poster while it is shown. */
@@ -1141,8 +1162,17 @@ export class Movie {
     const h = Math.max(1, Math.round(w * this._height / this._width));
     let done!: () => void;
     this._thumbRun = new Promise<void>(r => { done = r; });
-    try { return await this._drawThumbnail(target, w, h); }
-    finally { this._thumbRun = null; done(); }
+    const shape = images ? this._rootSequence?.root : undefined;
+    if (shape) shape.drawingThumbnail = true;
+    try {
+      const picture = await this._drawThumbnail(target, w, h);
+      // a photo a layer asked for while it was drawn (a scene2d update() that reads one first) is not there yet: no picture this time
+      if (images && !images.residentAt(this._timeOf(target))) return null;
+      return picture;
+    } finally {
+      if (shape) shape.drawingThumbnail = false;
+      this._thumbRun = null; done();
+    }
   }
 
   private async _drawThumbnail(frame: number, w: number, h: number): Promise<HTMLCanvasElement> {
@@ -1569,20 +1599,20 @@ export class Movie {
       if (this._until !== null && frame >= this._until) { void this._arriveUntil(); return; }
       if (frame <= this._totalFrames) {
         inFlight = true;
-        this._goto(frame, true)
-          .catch((err) => this._playbackFailed('gotoFrame failed during playback:', err))
+        this._goto(frame, true, true)
+          .then(() => { this._saidPlayback = null; }, (err) => this._playbackFailed('gotoFrame failed during playback:', err))
           .finally(() => { inFlight = false; });
         this._raf = requestAnimationFrame(tick);
       } else if (this._loop && this._untilWaiters.length === 0) {
         // loop: back to the start, playing on (the stop and start are the movie's own: no pause / play events, no ended)
         this._silent++;
-        try { this.pause(); this._goto(0).catch((err) => this._playbackFailed('gotoFrame failed at the loop:', err)); this.play(); }
+        try { this.pause(); this._goto(0, false, true).catch((err) => this._playbackFailed('gotoFrame failed at the loop:', err)); this.play(); }
         finally { this._silent--; }
       } else {
         const toEnd = this._untilWaiters; this._untilWaiters = []; this._until = null;     // `playUntil()` to the end: it has landed
         this.pause();
         // Final frame — also catch so the play loop never leaves an unhandled rejection.
-        this._goto(this._totalFrames).catch((err) => this._playbackFailed('final gotoFrame failed:', err));
+        this._goto(this._totalFrames, false, true).catch((err) => this._playbackFailed('final gotoFrame failed:', err));
         this.emit('ended');
         toEnd.forEach(w => w(true));
       }
@@ -1697,10 +1727,10 @@ export class Movie {
   }
 }
 
-/** The decoded bytes of a picture loaded whole into Assets (an SVG, a KTX2, an `@2x` photo): its pixels × 4, or 0 when it is not a texture. */
+/** The bytes on the GPU of a picture loaded whole into Assets (an SVG, a KTX2, an `@2x` photo; `textureBytes`), or 0 when it is not a texture. */
 function wholeImageBytes(name: string): number {
-  const t = Assets.cache.has(name) ? Assets.cache.get(name) as { source?: { pixelWidth?: number; pixelHeight?: number } } : null;
-  return t?.source ? photoBytes(t.source.pixelWidth ?? 0, t.source.pixelHeight ?? 0) : 0;
+  const t = Assets.cache.has(name) ? Assets.cache.get(name) as { source?: Parameters<typeof textureBytes>[0] } : null;
+  return t?.source ? textureBytes(t.source) : 0;
 }
 
 /** How far before the end of the movie its last frame is drawn (seconds): inside every layer's lifespan, far below a frame. */

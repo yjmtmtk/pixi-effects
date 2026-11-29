@@ -89,11 +89,13 @@
     if (q.has('vars')) layers[2].initial = { scale: 'cover', tint: '{tint}' };   // a film var: photo 2 is tinted
     if (q.has('nearest')) { if (q.get('nearest') === 'var') layers[5].scaleMode = '{mode}'; else if (q.get('nearest') !== 'linear') layers[5].scaleMode = 'nearest'; }
     if (q.has('late')) {
-      // a scene2d layer that asks for p0 only in update(), first at 3 s (frame 90; p0's own layer ended at 0.5 s, so it is not resident then)
+      // a scene2d layer that asks for p0 (or the photo ?late= names) only in update(), first at 3 s (frame 90; p0's own layer ended at
+      // 0.5 s, so it is not resident then)
+      const lateName = q.get('late') === '1' ? 'p0' : q.get('late');
       let shown = null;
       layers.push({ type: 'scene2d', name: 'late reader', width: 60, height: 60, at: 0, duration: end, initial: { x: 250, y: 110 },
         setup: (ctx) => { shown = new Sprite(Texture.EMPTY); ctx.root.addChild(shown); return { objects: { s: shown } }; },
-        update: (t, ctx) => { shown.texture = t >= 3 ? ctx.texture('p0') : Texture.EMPTY; shown.width = 60; shown.height = 60; } });   // a function of t
+        update: (t, ctx) => { shown.texture = t >= 3 ? ctx.texture(lateName) : Texture.EMPTY; shown.width = 60; shown.height = 60; } });   // a function of t
     }
     if (q.has('pins')) {
       // three photos kept loaded for the whole movie: p1 inside a composition with speed 0.5, p2 as a luma map, p3 read by a scene2d layer
@@ -173,7 +175,11 @@
       window.stageNow = () => new Promise((resolve) => { const t = movie.app.ticker; const once = () => { t.remove(once); resolve(readStage(movie)); }; t.add(once, null, -50); });
       window.canvasPicture = (c) => { const g = c.getContext('2d'); const d = g.getImageData(0, 0, c.width, c.height).data; const i = (Math.floor(c.height / 2) * c.width + Math.floor(c.width / 2)) * 4; return [d[i], d[i + 1], d[i + 2]]; };
       let recording = null;
-      movie.on('frame', ({ frame }) => { if (recording) recording.push({ frame, playing: movie.isPlaying, ...readStage(movie) }); });
+      const photoNames = Array.from({ length: n }, (_, i) => `p${i}`);
+      movie.on('frame', ({ frame }) => { if (recording) recording.push({ frame, playing: movie.isPlaying, fetched: photoNames.map(fetches), ...readStage(movie) }); });
+      window.__seeked = [];
+      movie.on('seeked', ({ frame }) => window.__seeked.push(frame));
+      window.canvasHash = (c) => fnv(c.getContext('2d').getImageData(0, 0, c.width, c.height).data);
       window.startRecording = () => { recording = []; };
       window.stopRecording = () => { const r = recording; recording = null; return r; };
       window.recorded = () => (recording ? recording.length : 0);
@@ -190,6 +196,11 @@
       window.__errors = [];
       movie.on('error', e => window.__errors.push({ where: e.where, message: e.message }));
       // how many times a photo given as a URL or a data URI was fetched (each decode fetches it)
+      // holds the next prepare of the streamer until release() (?mem only): a seek can then be asked while a rebuild's swap waits
+      window.holdNextPrepare = () => new Promise((entered) => {
+        const imgs = movie._images, prepare = imgs.prepare.bind(imgs);
+        imgs.prepare = (...a) => { imgs.prepare = prepare; return new Promise((go) => entered(() => go(prepare(...a)))); };
+      });
       window.fetches = (name) => { const a = assets.find(x => x.name === name); return typeof a.src === 'string' ? (window.__fetched.get(a.src) ?? 0) : null; };
       window.sleep = (ms) => new Promise(r => setTimeout(r, ms));
       window.stats = () => movie.imageStats;

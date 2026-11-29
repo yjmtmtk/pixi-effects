@@ -70,8 +70,13 @@ interface Entry<T, S> {
   texture: T | null;
   source: S | null;
   loading: Promise<void> | null;
-  /** The error its last load ended with: given again, without a fetch, until the next `setPlan` (a rebuild) tries again. */
+  /**
+   * The error a load that a prepare waited for ended with: a playback prepare gives it again without a fetch (a playing movie says it
+   * once); any other prepare, and the next `setPlan`, try again.
+   */
   failed: Error | null;
+  /** A load nobody waited for (ahead) failed: no further ahead load is tried until a prepare needs the photo (which tries again). */
+  aheadFailed: boolean;
   /** A `texture()` or a `pin()` asked for it. */
   taken: boolean;
   /** When it was last needed (or started ahead): a counter, not movie time, so scrubbing back does not reorder it. */
@@ -96,6 +101,8 @@ export interface ImageStreamerStats {
 }
 
 const GB = 1024 * MB;
+/** Seconds the playhead may move on from one prepare to the next and still be playing, not jumping (a slow tick skips a few frames). */
+const CONTIGUOUS = 0.25;
 
 /** A size the way the warnings write it: MB below a gigabyte (two figures below 10 MB), GB with one decimal from there. */
 function formatBytes(bytes: number): string {
@@ -147,6 +154,9 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
    * movie's frames between the seeks) loads nothing again. A load that is needed still may release them.
    */
   private shown: Array<Set<string>> = [];
+  /** The time of the last prepare, and whether the playhead jumped to it (a seek) rather than moved on (playback, export). */
+  private lastT: number | null = null;
+  private jumped = false;
   /** Textures of dropped or replaced assets: a layer may still hold one, so they are destroyed with the streamer. */
   private readonly orphans: T[] = [];
   private seq = 0;
@@ -174,7 +184,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
    */
   add(name: string, url: string | Blob, size: { width: number; height: number }, loaded?: S): void {
     this.drop(name);
-    const e: Entry<T, S> = { name, url, width: size.width, height: size.height, bytes: photoBytes(size.width, size.height), texture: null, source: null, loading: null, failed: null, taken: false, lastUsed: 0 };
+    const e: Entry<T, S> = { name, url, width: size.width, height: size.height, bytes: photoBytes(size.width, size.height), texture: null, source: null, loading: null, failed: null, aheadFailed: false, taken: false, lastUsed: 0 };
     this.entries.set(name, e);
     if (loaded !== undefined) {
       this.ops.upload(loaded);
@@ -236,7 +246,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   /** The plan's pinned assets are kept loaded until a later plan lets them go. A photo whose load failed is tried again. */
   setPlan(plan: ImagePlan): void {
     this.plan = plan;
-    for (const e of this.entries.values()) e.failed = null;
+    for (const e of this.entries.values()) { e.failed = null; e.aheadFailed = false; }
     this.planPins = new Map(plan.pinned);
     for (const name of this.planPins.keys()) {
       const e = this.entries.get(name);
@@ -253,9 +263,23 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
    * or do not draw that frame at all. A prepare started later may release its photos (Movie keeps
    * "prepare, video frames, draw" in that order).
    */
-  async prepare(t: number, protectAt?: number): Promise<void> {
+  async prepare(t: number, protectAt?: number, opts: { playback?: boolean } = {}): Promise<void> {
     if (this.destroyed) return;
     this.now = t;
+    // moving on by a little (a frame, a slow tick that skips a few) is playing: the frames left behind are not kept for an ahead load;
+    // a jump (a seek, back or far) keeps the frames shown last, which a seek bar dragged to and fro comes back to (the same moment: as before)
+    if (this.lastT !== null && t !== this.lastT) this.jumped = !(t > this.lastT && t - this.lastT <= CONTIGUOUS);
+    this.lastT = t;
+    // a photo whose load failed: a playback prepare gives the same error again, any other one loads it again
+    const want = async (list: Array<Entry<T, S>>): Promise<void> => {
+      for (const e of list) {
+        e.aheadFailed = false;
+        if (!e.failed) continue;
+        if (opts.playback) throw e.failed;
+        e.failed = null;
+      }
+      await Promise.all(list.map(e => this.load(e).catch((err: Error) => { e.failed = err; throw err; })));
+    };
     const id = ++this.seq;
     const keep = new Set<string>();
     const refreshKeep = () => {
@@ -271,7 +295,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       for (;;) {
         const pins = this.live(this.pinNames()).filter(e => !e.source);
         if (pins.length > 0) {
-          await Promise.all(pins.map(e => this.load(e)));
+          await want(pins);
           if (this.destroyed) return;
           refreshKeep();
           continue;
@@ -283,7 +307,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
         if (missing.length === 0) break;
         const room = missing.filter(e => !e.loading).reduce((sum, e) => sum + e.bytes, 0);
         this.makeRoom(room, keep, this.aheadOf(t), true, id);
-        await Promise.all(missing.map(e => this.load(e)));
+        await want(missing);
         if (this.destroyed) return;
         refreshKeep();
       }
@@ -292,7 +316,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       const stay = new Set([...keep, ...this.recentAt(t)]);
       for (const name of ahead) {
         const e = this.entries.get(name);
-        if (!e || e.source || e.loading) continue;
+        if (!e || e.source || e.loading || e.failed || e.aheadFailed) continue;   // (a photo that failed is tried again when it is needed)
         if (!this.makeRoom(e.bytes, stay, ahead, false, id)) continue;   // does not fit: the frame that needs it waits for it
         e.lastUsed = ++this.clock;
         this.loadQuietly(e);
@@ -329,6 +353,8 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       if (e.source || e.loading) continue;
       if (!this.makeRoom(e.bytes, keep, [], false)) continue;
       e.lastUsed = ++this.clock;
+      e.failed = null;                                             // asked for again (a thumbnail of it): tried again
+      e.aheadFailed = false;
       this.loadQuietly(e);
     }
   }
@@ -408,8 +434,9 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     return false;
   }
 
-  /** The photos of the two frames shown last other than the one at `t` (those are its own). */
+  /** After a jump, the photos of the two frames shown last other than the one at `t` (those are its own); none while the playhead moves on. */
   private recentAt(t: number): Set<string> {
+    if (!this.jumped) return new Set();
     const now = this.neededAt(t);
     return new Set(this.shown.filter(set => !sameNames(set, now)).slice(0, 2).flatMap(set => [...set]));
   }
@@ -459,16 +486,18 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     return fits();
   }
 
-  /** A load nobody awaits now: a failure is told by the next prepare that needs the photo, which loads it again. */
+  /**
+   * A load nobody awaits now (ahead, a pin): its failure stops no prepare (the next one that needs the photo loads it again and tells it);
+   * it only keeps further ahead loads of that photo from trying until then.
+   */
   private loadQuietly(e: Entry<T, S>): void {
-    this.load(e).catch(() => {});
+    this.load(e).catch(() => { e.aheadFailed = true; });
   }
 
   /** One load per asset at a time: every caller shares its promise. */
   private load(e: Entry<T, S>): Promise<void> {
     if (e.source) return Promise.resolve();
     if (e.loading) return e.loading;
-    if (e.failed) return Promise.reject(e.failed);
     this.loads++;
     this.inflightBytes += e.bytes;
     let done = false;
@@ -489,13 +518,13 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
           this.ops.upload(src);
         } catch (err) {
           this.ops.destroySource(src);
-          throw (e.failed = this.loadError(e, err));
+          throw this.loadError(e, err);
         }
         this.makeResident(e, src);
       },
       err => {
         settle();
-        throw (e.failed = this.loadError(e, err));
+        throw this.loadError(e, err);
       },
     );
     return e.loading;
@@ -533,6 +562,12 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     if (bytes <= this.budgetBytes) return;
     this.warned = true;
     const enough = `set imageMemory to ${Math.ceil(bytes / MB)} MB`;
+    if (this.reservedBytes > this.budgetBytes) {
+      // not what is on screen: the images held whole are over the budget by themselves
+      this.warn(`pixi-effects: the images kept loaded whole (pictures that are not photos, photos no image layer shows) are ${formatBytes(this.reservedBytes)}, ` +
+        `over imageMemory ${this.budgetMB} MB by themselves: no photo loads ahead of its turn; ${enough}`);
+      return;
+    }
     const whole = this.reservedBytes > 0 ? `, with ${formatBytes(this.reservedBytes)} of images kept loaded whole` : '';
     let s = `pixi-effects: ${all.size} images are on screen at once at ${Number(t.toFixed(2))} s (${formatBytes(bytes)}${whole}), over imageMemory ${this.budgetMB} MB: they are all kept loaded`;
     const layers = [...all].map(name => this.plan?.noDuration.get(name) ?? []).filter(list => list.length > 0);
