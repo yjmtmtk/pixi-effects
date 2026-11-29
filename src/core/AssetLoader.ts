@@ -244,6 +244,21 @@ async function eachLimited<T>(items: T[], limit: number, fn: (item: T) => Promis
 /** Photos loaded or measured at once. */
 const PHOTO_LOADS = 6;
 
+/**
+ * The photos of one movie's init at a time on a page: a second init then finds what the first cached (the same photo is not decoded
+ * twice, and putting it in the cache again does not warn) or, when the first went over its budget and cached nothing, decodes its own.
+ * Waiting for a whole pass, not for each photo, cannot deadlock: two inits waiting each for a photo the other is decoding would.
+ */
+let photoPass: Promise<void> = Promise.resolve();
+
+async function onePhotoPassAtATime(): Promise<() => void> {
+  const before = photoPass;
+  let release!: () => void;
+  photoPass = new Promise<void>(resolve => { release = resolve; });
+  await before;
+  return release;
+}
+
 interface Photo {
   name: string;
   /** Its place in `movie.init({ assets })`: the handoff follows it, not the order the loads land in. */
@@ -283,6 +298,9 @@ export async function loadAssets(
   let totalBytes = 0;
   let over = false;
   let bundled: Promise<unknown> = Promise.resolve();
+  let release = () => {};
+  let streamer: ImageStreamer | null = null;
+  let handedOver = false;
   try {
     const count = assets.length;
     let done = 0, bundleDone = 0, lateDone = 0;
@@ -335,6 +353,7 @@ export async function loadAssets(
       if (totalBytes > budgetBytes) over = true;
     };
     const work: Array<Photo | { spec: AssetSpec; index: number }> = [...unknown, ...photos];
+    if (work.length > 0) release = await onePhotoPassAtATime();
     await eachLimited(work, PHOTO_LOADS, async item => {
       if ('spec' in item) {
         const { spec, index } = item;
@@ -347,11 +366,6 @@ export async function loadAssets(
       done++;
       tell();
     });
-    await bundled;
-    if (late.length > 0) {
-      Assets.add(late);
-      await Assets.load(late.map(e => e.alias), p => { lateDone = p * late.length; tell(); });
-    }
     photos.sort((a, b) => a.index - b.index);
     const others = otherImages.sort((a, b) => a.index - b.index).map(o => o.name);
 
@@ -373,35 +387,48 @@ export async function loadAssets(
         const texture = cacheAsLoaded(names, url, d.source!, named[0].label);
         if (typeof key !== 'string') blobTextures.set(key, { url, texture });
       }
-      return { streamer: null, totalBytes, otherImages: others, objectUrls: made };
-    }
-    // the photos decoded so far stay resident, in the order of the assets, while they fit; the rest were only to be measured
-    const streamer = new ImageStreamer(ops, budgetBytes, { budgetMB: budget.mb });
-    const given = new Set<TextureSource>();
-    let resident = 0;
-    let full = false;
-    for (const p of photos) {
-      const d = await decoded.get(p.key)!;
-      let loaded: TextureSource | undefined;
-      if (d.source && !given.has(d.source) && !full) {   // a file named twice: one name holds the decoded picture
-        const bytes = photoBytes(d.width, d.height);
-        if (resident + bytes <= budgetBytes) {
-          loaded = d.source;
-          given.add(d.source);
-          resident += bytes;
-        } else full = true;
+    } else {
+      // the photos decoded so far stay resident, in the order of the assets, while they fit; the rest were only to be measured
+      streamer = new ImageStreamer(ops, budgetBytes, { budgetMB: budget.mb });
+      const given = new Set<TextureSource>();
+      let resident = 0;
+      let full = false;
+      for (const p of photos) {
+        const d = await decoded.get(p.key)!;
+        let loaded: TextureSource | undefined;
+        if (d.source && !given.has(d.source) && !full) {   // a file named twice: one name holds the decoded picture
+          const bytes = photoBytes(d.width, d.height);
+          if (resident + bytes <= budgetBytes) {
+            loaded = d.source;
+            given.add(d.source);
+            resident += bytes;
+          } else full = true;
+        }
+        streamer.add(p.name, p.again, { width: d.width, height: d.height }, loaded);
       }
-      streamer.add(p.name, p.again, { width: d.width, height: d.height }, loaded);
+      for (const d of decoded.values()) {
+        const { source } = await d;
+        if (source && !given.has(source)) source.destroy();
+      }
     }
-    for (const d of decoded.values()) {
-      const { source } = await d;
-      if (source && !given.has(source)) source.destroy();
+    handedOver = true;
+    release();   // the photos are cached (or the streamer's): the next init's photo pass may start, and finds them
+
+    await bundled;
+    if (late.length > 0) {
+      Assets.add(late);
+      await Assets.load(late.map(e => e.alias), p => { lateDone = p * late.length; tell(); });
     }
     return { streamer, totalBytes, otherImages: others, objectUrls: made };
   } catch (err) {
-    for (const d of decoded.values()) d.then(x => x.source?.destroy(), () => {});
+    // the decoded photos are destroyed before they are handed over; after, a streamer destroys its own (cached ones stay, as Assets keeps
+    // what a bundle loaded before one of its files failed)
+    if (handedOver) streamer?.destroy();
+    else for (const d of decoded.values()) d.then(x => x.source?.destroy(), () => {});
     await Promise.allSettled([bundled]);   // an object URL is revoked only once nothing loads from it
     for (const url of made) URL.revokeObjectURL(url);
     throw err;
+  } finally {
+    release();   // a failed pass lets the next one go too
   }
 }

@@ -67,13 +67,14 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
     expect(r.pinned).toEqual([{ name: 'sa', reason: 'not a photo format' }, { name: 'sb', reason: 'not a photo format' }]);
   }, 120_000);
 
-  it('two movies on one page with the same photos under the budget: both draw every photo, no warning', async () => {
+  for (const query of ['two=1', 'two=1&src=blob', 'two=1&together=1', 'two=1&together=1&src=blob'])
+  it(`two movies on one page with the same photos under the budget (${query}): both draw every photo, no warning`, async () => {
     const r = await withFilm('media-image-streaming', async f => f.eval<any>(`(async () => {
       const frames = Array.from({ length: 12 }, (_, i) => i * 15 + 7);
       const one = [], two = [];
       for (const f of frames) { one.push(await colourAt(f)); two.push(await colour2At(f)); }   // one snapshot at a time
       return { error: window.__error ?? null, logs: window.__logs, one, two };
-    })()`), { query: 'two=1' });
+    })()`), { query });
     expect(r.error).toBeNull();
     expect(r.logs).toEqual([]);
     expect(r.two).toEqual(r.one);
@@ -162,6 +163,20 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
     expect(r.logs).toEqual([]);
     expect(r.json).toEqual({ title: 'streaming', photos: 12 });
     expect(r.ticks.at(-1)).toBe(13);
+  }, 120_000);
+
+  it('two inits at once, the first over its budget (it caches nothing): the second decodes its own photos and draws them, no warning', async () => {
+    for (const src of ['', '&src=blob']) {
+      const r = await withFilm('media-image-streaming', async f => f.eval<any>(`(async () => {
+        const two = [];
+        for (let i = 0; i < 12; i++) two.push(await colour2At(i * 15 + 7));
+        return { error: window.__error ?? null, logs: window.__logs, two, first: movie.imageStats.streaming, second: movie2.imageStats.streaming };
+      })()`), { query: `two=1&together=1&mem=0.05${src}` });
+      expect(r.error, src).toBeNull();
+      expect(r.logs, src).toEqual([]);
+      expect([r.first, r.second], src).toEqual([true, false]);
+      expect(new Set(r.two.map((c: Rgb) => c.join(','))).size, `${src}: the second movie shows its 12 photos`).toBe(12);
+    }
   }, 120_000);
 
   it('a photo that cannot be loaded stops init with the sentence playback gives; nothing is left unhandled and the object URLs made are revoked', async () => {
