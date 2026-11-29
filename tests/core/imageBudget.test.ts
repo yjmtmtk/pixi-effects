@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   deviceClass, resolveImageMemory, DEFAULT_IMAGE_MEMORY, kindFromName, kindFromMime,
-  unknownKindMessage, photoBytes, MB,
+  unknownKindMessage, photoBytes, MB, AUDIO_FORMATS,
 } from '../../src/core/imageBudget';
-import { AUDIO_FORMATS } from '../../src/core/AssetLoader';
+import { AUDIO_FORMATS as AUDIO_FORMATS_VIA_LOADER } from '../../src/core/AssetLoader';
 
 const desktop = { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36', platform: 'MacIntel', maxTouchPoints: 0 };
 const iphone = { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1', platform: 'iPhone', maxTouchPoints: 5 };
@@ -21,6 +21,9 @@ describe('deviceClass', () => {
   it('an iPad that asks for the desktop site (MacIntel with touch) is mobile; a Mac without touch is not', () => {
     expect(deviceClass({ ...desktop, maxTouchPoints: 5 })).toBe('mobile');
     expect(deviceClass({ ...desktop, maxTouchPoints: 0 })).toBe('desktop');
+  });
+  it('"Mobile" alone, without one of the four words, is desktop', () => {
+    expect(deviceClass({ ...desktop, userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Mobile Safari/537.36' })).toBe('desktop');
   });
   it('no navigator at all is desktop', () => {
     const real = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
@@ -70,6 +73,11 @@ describe('kindFromMime', () => {
     expect(kindFromMime('application/ogg')).toBe('sound');
     expect(kindFromMime('video/mp4')).toBe('video');
   });
+  it('parameters after the type are ignored, and image/jpg is a photo', () => {
+    expect(kindFromMime('image/jpeg; charset=binary')).toBe('photo');
+    expect(kindFromMime(' Image/PNG ;q=1')).toBe('photo');
+    expect(kindFromMime('image/jpg')).toBe('photo');
+  });
   it('an unknown MIME is null', () => {
     expect(kindFromMime('application/octet-stream')).toBeNull();
     expect(kindFromMime('')).toBeNull();
@@ -81,6 +89,7 @@ describe('the sentence and the sizes', () => {
     expect(unknownKindMessage('pic', 'text/plain')).toBe(
       `pixi-effects: asset "pic": could not tell what kind of file it is (MIME "text/plain"); use a picture (png, jpg, webp, avif, gif, bmp, svg), a sound (${AUDIO_FORMATS}) or a video (mp4, webm, mov, mkv)`);
   });
+  it('AssetLoader still exports the same AUDIO_FORMATS', () => { expect(AUDIO_FORMATS_VIA_LOADER).toBe(AUDIO_FORMATS); });
   it('a photo costs 4 bytes a pixel', () => {
     expect(MB).toBe(1048576);
     expect(photoBytes(1000, 500)).toBe(2_000_000);

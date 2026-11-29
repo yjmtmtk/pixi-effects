@@ -2,7 +2,7 @@ import { Assets, ExtensionType, extensions } from 'pixi.js';
 import type { VideoSampleSink, InputVideoTrack } from 'mediabunny';
 import { loadMediabunny } from './mediabunny';   // fetched for the first video asset, never by a movie without one
 import type { AssetSpec } from '../types';
-import { AUDIO_FORMATS } from './imageBudget';
+import { AUDIO_FORMATS, SOUND_EXTENSIONS } from './imageBudget';
 
 export interface AudioAssetData {
   audioBuffer: AudioBuffer;
@@ -19,7 +19,7 @@ export interface VideoAssetData {
 }
 
 /** The sound files an audio asset may be: what browsers decode with `decodeAudioData` (a query or a hash after the name is allowed). */
-const AUDIO_FILE = /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus)([?#].*)?$/i;
+const AUDIO_FILE = new RegExp(`\\.(${SOUND_EXTENSIONS.join('|')})([?#].*)?$`, 'i');
 export { AUDIO_FORMATS };   // lives in imageBudget.ts (pure); the old import path keeps working
 
 let registered = false;

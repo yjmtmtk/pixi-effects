@@ -17,7 +17,7 @@ export const DEFAULT_IMAGE_MEMORY: Record<DeviceClass, number> = { desktop: 1024
 export function deviceClass(nav: NavigatorLike | undefined = (globalThis as { navigator?: NavigatorLike }).navigator): DeviceClass {
   if (!nav) return 'desktop';
   if (nav.userAgentData?.mobile === true) return 'mobile';
-  if (/iPhone|iPad|iPod|Android|Mobile/i.test(nav.userAgent ?? '')) return 'mobile';
+  if (/iPhone|iPad|iPod|Android/.test(nav.userAgent ?? '')) return 'mobile';
   if (nav.platform === 'MacIntel' && (nav.maxTouchPoints ?? 0) > 1) return 'mobile';
   return 'desktop';
 }
@@ -39,13 +39,15 @@ export type AssetKind = 'photo' | 'image' | 'sound' | 'video';
 
 const PHOTO_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'bmp']);
 const IMAGE_EXT = new Set(['svg', 'ktx2']);
-const SOUND_EXT = new Set(['mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac', 'opus']);
+/** The sound file extensions: the one list (AssetLoader builds its file test from it). */
+export const SOUND_EXTENSIONS: readonly string[] = ['mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac', 'opus'];
+const SOUND_EXT = new Set(SOUND_EXTENSIONS);
 const VIDEO_EXT = new Set(['mp4', 'webm', 'mov', 'mkv']);
 
 /** The kind a MIME type says; `null` when it says none we know. */
 export function kindFromMime(mime: string): AssetKind | null {
-  const m = mime.trim().toLowerCase();
-  if (m.startsWith('image/')) return /^image\/(png|jpeg|webp|avif|gif|bmp)$/.test(m) ? 'photo' : 'image';
+  const m = mime.split(';')[0].trim().toLowerCase();   // parameters (`; charset=binary`) are not part of the type
+  if (m.startsWith('image/')) return /^image\/(png|jpe?g|webp|avif|gif|bmp)$/.test(m) ? 'photo' : 'image';
   if (m.startsWith('audio/') || m === 'application/ogg') return 'sound';
   if (m.startsWith('video/')) return 'video';
   return null;
