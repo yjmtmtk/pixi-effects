@@ -93,7 +93,7 @@ export function formatImages(stats) {
   const from = stats.from === 'written' ? 'written' : stats.from === 'mobile' ? 'phone default' : 'desktop default';
   const when = stats.peakAt == null ? '' : ` (at ${Number(stats.peakAt.toFixed(2))} s)`;
   let line = `${photos} photo${photos === 1 ? '' : 's'}, ${photoSize(stats.totalBytes)} if all loaded · imageMemory ${stats.budgetMB} MB (${from}): `
-    + `${stats.streamed} stream, at most ${photoSize(stats.peakBytes)} at once${when}`;
+    + `${stats.streamed} stream, at most ${photoSize(stats.peakBytes)} of photos at once${when}`;
   if (pinned.length) {
     const byReason = new Map();
     for (const p of pinned) byReason.set(p.reason, [...(byReason.get(p.reason) ?? []), p.name]);

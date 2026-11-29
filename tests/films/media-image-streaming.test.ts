@@ -226,7 +226,7 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
   it('a Blob whose MIME is no picture, sound or video stops init with one sentence naming the asset and the MIME', async () => {
     const r = await read('src=junk');
     expect(r.memory, 'no imageMemory after a failed init').toBeNull();
-    expect(r.error).toBe('pixi-effects: asset "p0": could not tell what kind of file it is (MIME "application/octet-stream"); use a picture (png, jpg, webp, avif, gif, bmp, svg), a sound (mp3, wav, ogg, m4a, flac or opus) or a video (mp4, webm, mov, mkv)');
+    expect(r.error).toBe('pixi-effects: asset "p0": could not tell what kind of file it is (MIME "application/octet-stream"); use a picture (png, jpg, webp, avif, gif, bmp, svg, ktx2), a sound (mp3, wav, ogg, m4a, flac or opus) or a video (mp4, webm, mov, mkv)');
   }, 120_000);
 });
 
@@ -1332,14 +1332,14 @@ runFilms('check: the images line', () => {
     const r = await check('mem=0.05');
     expect(r.code, r.stdout).toBe(0);
     // the three photos decoded at init are the most ever loaded (the budget holds three), reached before any frame was prepared: no time
-    expect(r.stdout).toContain('\n  images    12 photos, 192 KB if all loaded · imageMemory 0.05 MB (written): 12 stream, at most 48 KB at once\n');
+    expect(r.stdout).toContain('\n  images    12 photos, 192 KB if all loaded · imageMemory 0.05 MB (written): 12 stream, at most 48 KB of photos at once\n');
     expect(r.report.images).toMatchObject({ streaming: true, from: 'written', streamed: 12 });
   }, 200_000);
 
   it('six photos on screen at once over the budget: the most at once is over it, with its time, and the warning is a problem', async () => {
     const r = await check('atonce=1&mem=0.05');
     expect(r.code).toBe(1);
-    const m = /\n {2}images {4}12 photos, 192 KB if all loaded · imageMemory 0\.05 MB \(written\): 12 stream, at most (\d+) KB at once \(at ([\d.]+) s\)\n/.exec(r.stdout);
+    const m = /\n {2}images {4}12 photos, 192 KB if all loaded · imageMemory 0\.05 MB \(written\): 12 stream, at most (\d+) KB of photos at once \(at ([\d.]+) s\)\n/.exec(r.stdout);
     expect(m, r.stdout).not.toBeNull();
     expect(Number(m![1])).toBeGreaterThanOrEqual(6 * 16);                       // the six on screen together, at least
     expect(r.report.images.peakBytes).toBe(Number(m![1]) * 1024);
@@ -1348,7 +1348,7 @@ runFilms('check: the images line', () => {
 
   it('three photos kept loaded: the line names each with its reason', async () => {
     const r = await check('pins=1&mem=0.1');
-    expect(r.stdout).toMatch(/\n {2}images {4}12 photos, 192 KB if all loaded · imageMemory 0\.1 MB \(written\): 9 stream, at most [\d.]+ KB at once[^\n]* · kept loaded: [^\n]*\n/);
+    expect(r.stdout).toMatch(/\n {2}images {4}12 photos, 192 KB if all loaded · imageMemory 0\.1 MB \(written\): 9 stream, at most [\d.]+ KB of photos at once[^\n]* · kept loaded: [^\n]*\n/);
     const kept = /kept loaded: ([^\n]*)/.exec(r.stdout)![1];
     expect(kept.split(/, (?=p\d)/).sort()).toEqual(['p1 (inside a composition with its own time)', 'p2 (a luma map)', 'p3 (read by scene2d)']);
   }, 200_000);

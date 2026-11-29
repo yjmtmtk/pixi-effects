@@ -83,12 +83,12 @@ describe('check.mjs — pure helpers', () => {
 
   it('formatImages: streaming — the photos, their total, the budget and where it came from, how many stream, the most at once and when', () => {
     expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 0.05, totalBytes: 192 * KB, streamed: 12, peakBytes: 48 * KB, peakAt: 2.5 })))
-      .toBe('12 photos, 192 KB if all loaded · imageMemory 0.05 MB (written): 12 stream, at most 48 KB at once (at 2.5 s)');
+      .toBe('12 photos, 192 KB if all loaded · imageMemory 0.05 MB (written): 12 stream, at most 48 KB of photos at once (at 2.5 s)');
     // the peak reached at init, before any frame was prepared: no time; sizes from a megabyte on as the warnings write them
     expect(tool.formatImages(stats({ streaming: true, totalBytes: 2.3 * 1024 * MB, streamed: 200, peakBytes: 600 * MB })))
-      .toBe('200 photos, 2.3 GB if all loaded · imageMemory 1024 MB (desktop default): 200 stream, at most 600 MB at once');
+      .toBe('200 photos, 2.3 GB if all loaded · imageMemory 1024 MB (desktop default): 200 stream, at most 600 MB of photos at once');
     expect(tool.formatImages(stats({ streaming: true, from: 'mobile', budgetMB: 384, totalBytes: 400 * MB, streamed: 1, peakBytes: 4.2 * MB, peakAt: 1 / 3 })))
-      .toBe('1 photo, 400 MB if all loaded · imageMemory 384 MB (phone default): 1 stream, at most 4.2 MB at once (at 0.33 s)');
+      .toBe('1 photo, 400 MB if all loaded · imageMemory 384 MB (phone default): 1 stream, at most 4.2 MB of photos at once (at 0.33 s)');
   });
 
   it('formatImages: the kept-loaded ones with their reason (a photo of them counts among the photos; a picture that is not a photo does not)', () => {
@@ -97,7 +97,7 @@ describe('check.mjs — pure helpers', () => {
       { name: 'p3', reason: 'read by scene2d' }, { name: 'p4', reason: 'a luma map' }, { name: 'logo', reason: 'not a photo format' },
     ];
     expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 0.1, totalBytes: 192 * KB, streamed: 8, pinned, peakBytes: 96 * KB, peakAt: 4 })))
-      .toBe('12 photos, 192 KB if all loaded · imageMemory 0.1 MB (written): 8 stream, at most 96 KB at once (at 4 s) · '
+      .toBe('12 photos, 192 KB if all loaded · imageMemory 0.1 MB (written): 8 stream, at most 96 KB of photos at once (at 4 s) · '
         + 'kept loaded: p1 (inside a composition with its own time), p2, p4 (a luma map), p3 (read by scene2d), logo (not a photo format)');
     const many = Array.from({ length: 9 }, (_, i) => ({ name: `m${i}`, reason: 'a luma map' }));
     expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 1, totalBytes: 2 * MB, streamed: 3, pinned: many, peakBytes: MB })))
