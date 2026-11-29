@@ -32,7 +32,7 @@
        movie whose image layer names an asset it does not have throws), urlOf(name) (the URL the resolver knows a name by), answers(url)
        (whether a fetch of it answers), cached(name) (what the cache holds under a name, or null), holdNextConstruct() / holdNextLoad() (the next
        build of a composition / decode of a photo waits; each gives release()), __assets / __composition (what init was given), loaderHas(url)
-       (whether Assets' loader holds a load of that file). ?pagejson=1: the page loads media/data.json through Assets itself before init. -->
+       (whether Assets' loader holds a load of that file), pageAssets (PixiJS's Assets, as page code calls it). ?pagejson=1: the page loads media/data.json through Assets itself before init. -->
   <canvas id="stage" width="320" height="180"></canvas>
   <canvas id="second" width="320" height="180"></canvas>
   <script>
@@ -252,6 +252,7 @@
         ops.load = (...a) => { ops.load = load; return new Promise((go) => entered(() => go(load(...a)))); };
       });
       window.__assets = assets;
+      window.pageAssets = Assets;                                 // what page code calls (Assets.unload, Assets.load)
       window.__composition = composition;
       window.loaderHas = (url) => Object.keys(Assets.loader.promiseCache).some(k => k.endsWith(url));
       window.answers = (url) => fetch(url).then(() => true, () => false);

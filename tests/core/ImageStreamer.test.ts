@@ -423,16 +423,13 @@ describe('ImageStreamer', () => {
     expect(s.stats).toMatchObject({ residentBytes: 80_000, residentCount: 2, peakBytes: 80_000, peakAt: 0.5, loads: 3 });
   });
 
-  it('lists the assets nothing asked for, and drops one', () => {
+  it('drops an asset: its photo is destroyed and it no longer counts', () => {
     const { s, destroyed } = setup(['a', 'b']);
     s.add('c', 'c.png', { width: 100, height: 100 }, { id: 'c-init', bytes: 40_000 });
-    s.texture('a');
-    s.pin('b', 'read by scene2d');
-    expect(s.untaken()).toEqual(['c']);
     s.drop('c');
     expect(destroyed).toEqual(['c-init']);
     expect(s.has('c')).toBe(false);
-    expect(s.untaken()).toEqual([]);
+    expect(s.names()).toEqual(['a', 'b']);
     expect(s.stats.totalBytes).toBe(80_000);
   });
 
@@ -604,7 +601,6 @@ describe('ImageStreamer', () => {
     }
     expect(strip(destroyed)).toEqual(['a']);
     expect(resident()).toEqual(['b', 'c']);
-    expect(s.untaken()).toEqual(['a', 'b', 'c']);
     expect(s.texture('a').source).toBe(placeholder);   // made after its release
     expect(s.texture('b').source.id).toMatch(/^b\.png#/);   // made while resident
   });

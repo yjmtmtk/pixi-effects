@@ -8,7 +8,7 @@ import type { ColorInput, ColorSpace } from '../expr/colorInterp';
 import type { ImageLayerSpec, Keyframe, Props } from '../types';
 import type { Timeline } from '../core/timelineEngine';
 import { describeLayer } from '../core/lint';
-import { assetBinding, assetNames, unknownAsset } from '../core/assetLookup';
+import { assetBinding, missingAsset } from '../core/assetLookup';
 
 
 
@@ -25,7 +25,7 @@ export class ImageSequence extends Sequence {
     // a streamed photo's texture is the movie's streamer's (it is not in Assets), the same one for every build; every other picture is Assets'
     const images = this.root.images;
     const found = assetBinding(this.root, this.spec.asset);
-    if (!found) throw new Error(`pixi-effects: ${describeLayer(this.spec)}: ${unknownAsset(this.spec.asset, assetNames(this.root))}`);
+    if (!found) throw new Error(`pixi-effects: ${describeLayer(this.spec)}: ${missingAsset(this.root, this.spec.asset)}`);
     const streamed = 'key' in found;
     const texture = 'key' in found ? images!.texture(found.key) : await found.value as Texture;
     const mode = this.spec.scaleMode as unknown;

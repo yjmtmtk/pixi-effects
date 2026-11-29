@@ -7,7 +7,7 @@ import { remapOf, clockTable, type TimeRemap } from '../core/remap';
 import type { AudioLayerSpec, AudioAssetSpec, AudioSfxSpec, AudioMusicSpec, AudioDescriptor } from '../types';
 import { AUDIO_FORMATS, type AudioAssetData } from '../core/AssetLoader';
 import { layerAt } from '../core/layerAt';
-import { assetBinding, assetNames, unknownAsset } from '../core/assetLookup';
+import { assetBinding, missingAsset } from '../core/assetLookup';
 
 export class AudioSequence extends Sequence {
   declare spec: AudioLayerSpec;
@@ -24,10 +24,10 @@ export class AudioSequence extends Sequence {
     const spec = this.spec as AudioAssetSpec;
     this._source = `asset "${spec.asset}"`;
     const found = assetBinding(this.root, spec.asset);
-    if (!found) throw new Error(`pixi-effects: ${describeLayer(spec)}: ${unknownAsset(spec.asset, assetNames(this.root))}`);
+    if (!found) throw new Error(`pixi-effects: ${describeLayer(spec)}: ${missingAsset(this.root, spec.asset)}`);
     const data = ('value' in found ? await found.value : undefined) as AudioAssetData | undefined;
     if (!data?.audioBuffer) {
-      const src = Assets.resolver.resolve(spec.asset)?.src;
+      const src = Assets.resolver.hasKey(spec.asset) ? Assets.resolver.resolve(spec.asset)?.src : undefined;
       const file = typeof src === 'string' && src !== spec.asset ? ` (${src})` : '';
       throw new Error(typeof data === 'object' && data !== null && 'videoTrack' in data
         ? `pixi-effects: ${describeLayer(spec)}: audio asset "${spec.asset}"${file} is a video with no sound track`

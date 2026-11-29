@@ -1,7 +1,7 @@
 import { usesAdvancedBlend, enableAdvancedBlend, usesBackdropFilter, useBackBuffer } from './blend';
 import { Application, Assets, Container, Culler, Rectangle, extensions, CullerPlugin } from 'pixi.js';
 import { createTimeline, lengthen, type Timeline } from './timelineEngine';
-import { forgetAssets, loadAssets, lookupOf, stageAssets, takeUnshown, type AssetChange, type AssetState } from './AssetLoader';
+import { forgetAssets, loadAssets, lookupOf, stageAssets, type AssetChange, type AssetState } from './AssetLoader';
 import type { AssetLookup } from './assetLookup';
 import { pixiTextureOps, type ImageStreamer, type ImageStreamerStats } from './ImageStreamer';
 import { resolveImageMemory, textureBytes, type DeviceClass } from './imageBudget';
@@ -259,7 +259,7 @@ export class Movie {
   private _images: ImageStreamer | null = null;
   /**
    * The movie's assets as loaded (init's, then each `rebuild({ assets })`'s): the photos' decoded bytes, the pictures that are not photos,
-   * the photos over the budget that no layer shows (whole in Assets), the object URLs made for Blob sources (revoked by destroy()).
+   * the object URLs made for Blob sources (revoked by destroy()).
    */
   private _assets: AssetState | null = null;
   /** How the trees find the movie's assets by name (its list as it is now). */
@@ -398,14 +398,9 @@ export class Movie {
       return { budgetMB: budget.mb, totalBytes: init.totalBytes, residentBytes: 0, reservedBytes: 0, residentCount: 0, peakBytes: 0, peakAt: null, streamed: 0, pinned: [], loads: 0, from: budget.from, streaming: false };
     }
     const stats = this._images.stats;
-    // the pictures that are not photos, and the photos no layer shows, are whole in Assets: kept loaded, said beside the streamer's own pins
-    const pinned = [
-      ...stats.pinned,
-      ...init.unshown.map(u => ({ name: u.name, reason: 'shown by no image layer' as const })),
-      ...init.otherImages.map(name => ({ name, reason: 'not a photo format' as const })),
-    ];
-    const totalBytes = stats.totalBytes + init.unshown.reduce((sum, u) => sum + u.bytes, 0);
-    return { ...stats, totalBytes, pinned, from: budget.from, streaming: true };
+    // the pictures that are not photos are whole in Assets: kept loaded, said beside the streamer's own pins
+    const pinned = [...stats.pinned, ...init.otherImages.map(name => ({ name, reason: 'not a photo format' as const }))];
+    return { ...stats, pinned, from: budget.from, streaming: true };
   }
 
   /** True while the movie has sound but the browser keeps it silent until the viewer taps (iOS Safari, a page nobody has touched): a player can show "tap for sound"; the sound starts at a tap or key press that arrives while play() is pending, or at the next play() made from a tap. */
@@ -577,9 +572,8 @@ export class Movie {
       composition.bindTimeline(this.timeline);
       this._timeFilters = collectTimeFilters(composition);
       if (this._images) {
+        // (a photo no layer shows stays in the streamer, unloaded until a layer, a luma map or ctx.texture asks for it)
         this._planImages(composition);
-        // a photo no layer took (page code or a free-box layer may read it by name) is loaded whole into Assets, as under the budget, and leaves the streamer
-        await takeUnshown(loaded);
         this._reserveWhole();
       }
 
@@ -795,16 +789,12 @@ export class Movie {
       const assetsAdded = staged?.added ?? [], assetsRemoved = staged?.removed ?? [];
       const images = staged ? staged.streamer : this._images;
       // build the new composition and its sound off the stage, while the old one goes on (playing, seekable): the size and the swap come last.
-      // A layer of the old tree that a removed or replaced asset may live in (a scene2d or scene3d setup reads assets by name) is not taken over.
-      reusePool = reusePoolOf(staged && staged.removed.length > 0 ? null : this._rootSequence as CompositionSequence | null);
+      // A layer of the old tree is not taken over when an asset its setup may read by name (a scene2d or scene3d setup) is removed or
+      // replaced, nor when the photos start to stream with this list (a scene2d's ctx.texture was made for a movie without a streamer)
+      const lendable = !staged || (staged.removed.length === 0 && staged.streamer === this._images);
+      reusePool = reusePoolOf(lendable ? this._rootSequence as CompositionSequence | null : null);
       sequence = await this._construct(composition, vars, width, height, undefined, this._resized || this._initSized || sizeChanged, reusePool, images, staged ? staged.lookup : this._assetLookup);
       alive();
-      if (staged) {
-        // the photos the new tree shows or keeps loaded: the others of the list leave the streamer for Assets, whole
-        const shown = new Set([...collectImageUses(sequence).map(u => u.asset), ...collectImagePins(sequence).keys()]);
-        await staged.settle(shown);
-        alive();
-      }
       const timeline = createTimeline({ paused: true, defaults: { ease: 'none' } });
       lengthen(timeline, this._duration);
       sequence.bindTimeline(timeline);
@@ -1110,7 +1100,7 @@ export class Movie {
   private _reserveWhole(): void {
     const images = this._images, a = this._assets;
     if (!images || !a) return;
-    images.reserve(a.unshown.reduce((sum, u) => sum + u.bytes, 0) + a.otherImages.reduce((sum, name) => sum + wholeImageBytes(name), 0));
+    images.reserve(a.otherImages.reduce((sum, name) => sum + wholeImageBytes(name), 0));
   }
 
   /**

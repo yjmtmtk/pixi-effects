@@ -140,7 +140,7 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
     }
   }, 120_000);
 
-  it('one file under two names: decoded once and one texture under the budget; over it, the name no layer shows leaves the streamer for Assets, kept loaded', async () => {
+  it('one file under two names: decoded once and one texture under the budget; over it, the name no layer shows stays in the streamer, unloaded', async () => {
     for (const src of ['', '&src=blob']) {
       const under = await read(`dup=1${src}`);
       expect(under.error, src).toBeNull();
@@ -150,10 +150,10 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
       const over = await read(`dup=1&mem=0.05${src}`);
       expect(over.error, src).toBeNull();
       expect(over.logs, src).toEqual([]);
-      // no layer shows 'again': after the first build it leaves the streamer for Assets (page code may Assets.get it), kept loaded
-      expect(over.stats.streamed, src).toBe(12);
-      expect(over.stats.pinned, src).toEqual([{ name: 'again', reason: 'shown by no image layer' }]);
-      expect(over.again, `${src}: 'again' is in Assets`).toBe(true);
+      // no layer shows 'again' (ruling R23): it stays in the streamer, measured, and is loaded only when something asks for it
+      expect(over.stats.streamed, src).toBe(13);
+      expect(over.stats.pinned, src).toEqual([]);
+      expect(over.again, `${src}: 'again' is not in Assets`).toBe(false);
       expect(over.stats.totalBytes, src).toBe(13 * 64 * 64 * 4);
     }
   }, 120_000);
@@ -610,13 +610,13 @@ runFilms('Media: streaming, the review round', () => {
     expect(r.logs).toEqual([]);
   }, 300_000);
 
-  it('images held whole (an SVG, a photo no layer shows) are counted against imageMemory: the streamer reserves their bytes', async () => {
+  it('images held whole (an SVG) are counted against imageMemory: the streamer reserves their bytes; a photo no layer shows is not held', async () => {
     const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
       const after = [];
       for (const fr of [0, 60, 120, 180, 30]) { await movie.gotoFrame(fr); const s = stats(); after.push(s.residentBytes + s.reservedBytes); }
       return { reserved: stats().reservedBytes, after, logs: window.__logs };
     })()`), { query: 'other=1&dup=1&mem=0.05' });
-    expect(r.reserved, "'again' (64 x 64) and the 8 x 8 SVG").toBe(64 * 64 * 4 + 8 * 8 * 4);
+    expect(r.reserved, "the 8 x 8 SVG ('again' streams)").toBe(8 * 8 * 4);
     for (const bytes of r.after) expect(bytes).toBeLessThanOrEqual(MEM);
     expect(r.logs).toEqual([]);
   }, 120_000);
@@ -1123,11 +1123,14 @@ runFilms('Media: rebuild({ assets }), the review round', () => {
       const b = await movie2.rebuild({ assets: __assets.filter(x => x.name !== 'p0'), composition: { layers: __composition.layers.filter(l => l.asset !== 'p0') } })
         .then(r => r.assets, e => e.message);
       const again = await movie.rebuild().then(() => null, e => e.message);
-      return { a: a.error, b, again, first: await frameAt(7), second: await colour2At(22), logs: window.__logs };
+      // the page's name p0 is still the first movie's new picture: the second's removal took out only what named its own asset
+      const named = cached('p0') === movie._rootSequence._children[0].target.texture;
+      return { a: a.error, b, again, named, first: await frameAt(7), second: await colour2At(22), logs: window.__logs };
     })()`), { query: 'two=1' });
     expect(r.a).toBeNull();
     expect(r.b).toEqual({ added: [], removed: ['p0'] });
     expect(r.again, 'the first movie rebuilds').toBeNull();
+    expect(r.named, 'Assets.get("p0") is the first movie\'s replacement').toBe(true);
     expect(r.first.h).toBe(want[7]!.h);
     expect(r.second).toEqual((await reference())[22]!.c);
     expect(r.logs).toEqual([]);
@@ -1146,19 +1149,86 @@ runFilms('Media: rebuild({ assets }), the review round', () => {
     expect(own).toEqual({ removed: ['data'], loaded: false, named: null });
   }, 120_000);
 
-  it('photos kept in the list that the new tree does not show leave the streamer for Assets, whole, kept loaded', async () => {
+  // ruling R23: while the photos stream, one no layer shows stays in the streamer, unloaded, until a layer, a luma map or ctx.texture asks
+  it('photos of the list that the new tree does not show stay in the streamer, not in Assets, and are released like any other', async () => {
     const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      for (const fr of [150, 165, 179]) await movie.gotoFrame(fr);      // p10, p11 resident
       const r = await rebuildWith(12, { layers: 9 });
-      return { r, stats: stats(), p9: hasAsset('p9'), p8: hasAsset('p8'), logs: window.__logs };
-    })()`), { query: 'mem=0.1' });                                 // (room beside the three held whole: 48 KB of 0.1 MB)
+      for (const fr of [0, 30, 60, 90, 120]) await movie.gotoFrame(fr);
+      return { r, stats: stats(), resident: residents().resident, p9: hasAsset('p9'), logs: window.__logs };
+    })()`), { query: 'mem=0.05' });
     expect(r.r.error).toBeNull();
     expect(r.r.report.assets).toEqual({ added: [], removed: [] });
-    expect(r.stats.streamed).toBe(9);
-    expect(r.stats.pinned).toEqual(['p9', 'p10', 'p11'].map(name => ({ name, reason: 'shown by no image layer' })));
+    expect(r.stats.streamed).toBe(12);
+    expect(r.stats.pinned).toEqual([]);
+    expect(r.stats.reservedBytes).toBe(0);
     expect(r.stats.totalBytes).toBe(12 * PHOTO);
-    expect(r.stats.reservedBytes, 'held whole, counted against imageMemory').toBe(3 * PHOTO);
-    expect([r.p9, r.p8]).toEqual([true, false]);
+    expect(r.p9, 'p9 is not in Assets').toBe(false);
+    for (const name of ['p10', 'p11']) expect(r.resident, `${name} was released`).not.toContain(name);
     expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('switching between two compositions of the same list (photos 0 to 5, then 6 to 11, and back) holds no photo in Assets and stays within imageMemory', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const a = { layers: __composition.layers.slice(0, 6) }, b = { layers: __composition.layers.slice(6, 12).map((l, i) => ({ ...l, at: i * 0.5 })) };
+      const out = [];
+      for (const c of [b, a, b, a]) {
+        await movie.rebuild({ assets: __assets, composition: c });
+        for (const fr of [0, 20, 40, 60, 80]) await movie.gotoFrame(fr);
+        const s = stats();
+        out.push({ inAssets: __assets.filter(x => hasAsset(x.name)).length, held: s.residentBytes + s.reservedBytes, pinned: s.pinned.length });
+      }
+      return { out, logs: window.__logs };
+    })()`), { query: 'mem=0.05' });
+    for (const o of r.out) {
+      expect(o.inAssets).toBe(0);
+      expect(o.pinned).toBe(0);
+      expect(o.held).toBeLessThanOrEqual(MEM);
+    }
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  for (const [query, k, layers] of [['mem=0.05', 13, 12], ['n=2&dur=6&mem=0.15', 12, 11]] as const)
+  it(`an added photo that streams and no layer shows (${query}, ${k} photos, ${layers} layers): in the streamer, not in Assets, nothing said`, async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const r = await rebuildWith(${k}, { layers: ${layers} });
+      return { r, stats: stats(), last: hasAsset('p${k - 1}'), logs: window.__logs };
+    })()`), { query });
+    expect(r.r.error).toBeNull();
+    expect(r.stats.streaming).toBe(true);
+    expect(r.stats.streamed, 'every photo of the list streams').toBe(k);
+    expect(r.stats.totalBytes).toBe(k * PHOTO);
+    expect(r.last).toBe(false);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('a reused scene2d layer when the photos start to stream with this list: built again, it draws its photo (no throw in update())', async () => {
+    const want = await reference('pins=1');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const before = stats().streaming;
+      const r = await rebuildWith(12);
+      return { before, r, streaming: stats().streaming, frames: await allFrames(), logs: window.__logs, errors: window.__errors };
+    })()`), { query: 'pins=1&n=4&dur=6&mem=0.15' });
+    expect(r.before).toBe(false);
+    expect(r.r.error).toBeNull();
+    expect(r.streaming).toBe(true);
+    expectFrames(r.frames, forward, want, 'after the rebuild');
+    expect(r.errors).toEqual([]);
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  it('a photo of the list that the page unloaded (Assets.unload) says so when a rebuild needs it; loaded again, it draws', async () => {
+    const want = await reference();
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      await pageAssets.unload('p3');
+      const failed = await movie.rebuild().then(() => null, e => e.message);
+      await pageAssets.load('p3');
+      const ok = await movie.rebuild().then(() => null, e => e.message);
+      return { failed, ok, frame: await frameAt(52) };
+    })()`), { query: '' });
+    expect(r.failed).toBe('pixi-effects: layer "photo 3": asset "p3" was unloaded by the page (Assets.unload): load it again (await Assets.load("p3")) before the movie draws it');
+    expect(r.ok).toBeNull();
+    expect(r.frame.h).toBe(want[52]!.h);
   }, 120_000);
 
   it('a rebuild that fails after the new list went over the budget leaves the movie as it was: no streaming, its photos in Assets, its frames', async () => {

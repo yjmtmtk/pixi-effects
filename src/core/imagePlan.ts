@@ -20,7 +20,7 @@ export interface ImageUse {
 }
 
 /** Why an asset is kept for the whole movie instead of loaded near its turn. */
-export type PinReason = 'inside a composition with its own time' | 'a luma map' | 'read by scene2d' | 'not a photo format' | 'not placed in time' | 'shown by no image layer';
+export type PinReason = 'inside a composition with its own time' | 'a luma map' | 'read by scene2d' | 'not a photo format' | 'not placed in time';
 
 export interface ImagePlan {
   /** Where each unpinned asset is on screen, as [start, end] seconds, sorted. */

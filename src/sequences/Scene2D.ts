@@ -9,7 +9,7 @@ import { SetupValues } from '../core/setupValues';
 import type { Scene2DContext, Scene2DLayerSpec } from '../types';
 import type { ImageStreamer } from '../core/ImageStreamer';
 import type { PinReason } from '../core/imagePlan';
-import { assetBinding, assetNames, unknownAsset } from '../core/assetLookup';
+import { assetBinding, missingAsset } from '../core/assetLookup';
 
 /**
  * The layer's display object: a container whose `anchor` (the point of its box the layer's x / y name, 0..1 like a sprite's) is its pivot in the box's pixels, so
@@ -140,7 +140,7 @@ export class Scene2DSequence extends Sequence {
     const texture = (name: string): Texture => {
       // by the tree's own list: while a rebuild loads a new one, the tree on stage still finds what it was built with
       const found = assetBinding(this.root, name);
-      if (!found) throw new Error(unknownAsset(name, assetNames(this.root)));
+      if (!found) throw new Error(missingAsset(this.root, name));
       if (!('key' in found)) return pictureOf(name, found.value);
       // a streamed photo: its texture at once, pinned, so it is loaded before the first frame (every frame waits for the pins) and never released
       if (!photos.pins.has(name)) {

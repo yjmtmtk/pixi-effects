@@ -77,8 +77,6 @@ interface Entry<T, S> {
   failed: Error | null;
   /** A load nobody waited for (ahead) failed: no further ahead load is tried until a prepare needs the photo (which tries again). */
   aheadFailed: boolean;
-  /** A `texture()` or a `pin()` asked for it. */
-  taken: boolean;
   /** When it was last needed (or started ahead): a counter, not movie time, so scrubbing back does not reorder it. */
   lastUsed: number;
 }
@@ -87,7 +85,7 @@ export interface ImageStreamerStats {
   budgetMB: number;
   totalBytes: number;
   residentBytes: number;
-  /** Images the movie holds whole outside the streamer (pictures that are not photos, photos no layer shows): counted against the budget. */
+  /** Images the movie holds whole outside the streamer (pictures that are not photos): counted against the budget. */
   reservedBytes: number;
   residentCount: number;
   peakBytes: number;
@@ -189,7 +187,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
    */
   add(name: string, url: string | Blob, size: { width: number; height: number }, loaded?: S): void {
     this.drop(name);
-    const e: Entry<T, S> = { name, url, width: size.width, height: size.height, bytes: photoBytes(size.width, size.height), texture: null, source: null, loading: null, failed: null, aheadFailed: false, taken: false, lastUsed: 0 };
+    const e: Entry<T, S> = { name, url, width: size.width, height: size.height, bytes: photoBytes(size.width, size.height), texture: null, source: null, loading: null, failed: null, aheadFailed: false, lastUsed: 0 };
     this.entries.set(name, e);
     if (loaded !== undefined) {
       this.ops.upload(loaded);
@@ -255,7 +253,6 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   /** The asset's stable texture: the placeholder's while the photo is not resident. */
   texture(name: string): T {
     const e = this.entry(name);
-    e.taken = true;
     if (!e.texture) {
       e.texture = this.ops.makeTexture(e.width, e.height, this.placeholderSource);
       if (e.source) this.ops.setSource(e.texture, e.source);
@@ -424,11 +421,6 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       e.aheadFailed = false;
       this.loadQuietly(e);
     }
-  }
-
-  /** Assets that no `texture()` and no `pin()` asked for. */
-  untaken(): string[] {
-    return [...this.entries.values()].filter(e => !e.taken).map(e => e.name);
   }
 
   /**
@@ -659,7 +651,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     const enough = `set imageMemory to ${Math.ceil(bytes / MB)} MB`;
     if (this.reservedBytes > this.budgetBytes) {
       // not what is on screen: the images held whole are over the budget by themselves
-      this.warn(`pixi-effects: the images kept loaded whole (pictures that are not photos, photos no image layer shows) are ${formatBytes(this.reservedBytes)}, ` +
+      this.warn(`pixi-effects: the images kept loaded whole (pictures that are not photos) are ${formatBytes(this.reservedBytes)}, ` +
         `over imageMemory ${this.budgetMB} MB by themselves: no photo loads ahead of its turn; ${enough}`);
       return;
     }

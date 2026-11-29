@@ -14,6 +14,8 @@ export interface AssetLookup {
   get(name: string): AssetBinding | null;
   /** The names of the list. */
   names(): string[];
+  /** Why `get(name)` gave null, as the end of a sentence: not in the list (which names there are), or unloaded by the page. */
+  missing(name: string): string;
 }
 
 /**
@@ -31,6 +33,16 @@ export function assetBinding(root: { assets?: AssetLookup; images?: { has(name: 
 export function assetNames(root: { assets?: AssetLookup }): string[] {
   if (root.assets) return root.assets.names();
   return [...((Assets.cache as unknown as { _cache?: Map<string, unknown> } | undefined)?._cache?.keys() ?? [])].filter(k => !/[/:.]/.test(k) && !k.startsWith('pixi-effects-'));
+}
+
+/** Why a layer of the tree under `root` finds nothing under `name`, as the end of a sentence. */
+export function missingAsset(root: { assets?: AssetLookup }, name: string): string {
+  return root.assets ? root.assets.missing(name) : unknownAsset(name, assetNames(root));
+}
+
+/** A photo of the list whose texture the page took out of Assets: where to put it back. */
+export function unloadedAsset(name: string): string {
+  return `asset "${name}" was unloaded by the page (Assets.unload): load it again (await Assets.load("${name}")) before the movie draws it`;
 }
 
 /** The sentence for a name that is not an asset of the movie: what there is, the name it looks like, where to list it. */
