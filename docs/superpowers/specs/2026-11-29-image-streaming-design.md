@@ -43,6 +43,16 @@ Date: 2026-11-29. Status: design approved in conversation (approach A); written 
 
 ## The design
 
+### 0. Sources: a Blob, a File, a blob URL (added 2026-11-29, the owner's go)
+
+A web app that makes a video from files the user picked (pixi-express) cannot pass them today: PixiJS picks the image loader by a data URL's MIME or the URL's extension, and our audio / video loaders by the extension, so a `blob:` URL (no extension) is refused. The app's workaround preloads every texture itself and relies on `Assets.get(name)` being what an image layer reads, which defeats streaming and breaks silently if the loading changes.
+
+- `AssetSpec.src` is `string | Blob` (a `File` is a Blob): `assets: [{ name: 'p1', src: file }]`. The library makes and revokes any object URL it needs; the app manages nothing.
+- The kind (image / sound / video) comes from the name when it says (data URL MIME, extension), otherwise from the content's MIME: a Blob's `type`, or for a `blob:` URL or a URL without a known extension, the MIME of what a fetch returns. No new key (`type: 'image'`) is added: the kind can always be read, and one key less is one thing less to know.
+- A photo (MIME png / jpeg / webp / avif / gif / bmp) given any of these ways streams like a photo with a file name. A streamed photo given as a Blob is loaded again from that Blob (a picked File refers to the file on disk; it is not a copy in memory).
+- A MIME the library cannot use stops init with one sentence naming the asset, the MIME and the formats it takes.
+- Images, sounds and videos all take these sources.
+
 ### 1. Init: sizes, not pictures (only over the budget)
 
 - At init, image assets are told apart from audio / video ones by their extension (as the loaders already do).
