@@ -1,0 +1,119 @@
+# Image streaming: photos load near their turn, over a memory budget
+
+Date: 2026-11-29. Status: design approved in conversation (approach A); written for the builder.
+
+## Why
+
+`movie.init({ assets })` loads every asset at once (`src/core/AssetLoader.ts` `loadAssetBundle` → `Assets.loadBundle`) and nothing is ever released until `destroy()`. A film of 200 photos needs more than 2 GB of textures, though only one or a few photos are on screen at any moment. A film whose photos are shown **one after another** must work without the author doing anything. A film that shows all of them **at once** cannot be helped and stays as it is (the owner's words: "一度に出るならしょうがない").
+
+## Goals
+
+- An image asset shown by image layers that are on screen at different times is decoded shortly before its first layer is on screen and released after its last layer is off screen, when the movie's images would not fit in a budget.
+- Under the budget, nothing changes: every image is loaded at init and kept, as today.
+- Every picture is the same as today: snapshot, seek forward / backward / by jumps, export, thumbnails, contact sheet, `inspect`, `pick`. Export and seek wait for an image they need, so a missing texture is never drawn.
+- Live playback does not stall on a photo it could have seen coming: images are fetched, decoded and uploaded to the GPU a few seconds ahead.
+- The author writes nothing new. One optional movie option tunes the budget.
+- The tools say what happened (see "check").
+
+## Non-goals
+
+- Many photos on screen at the same time: they all stay loaded (a warning says the budget is exceeded by what is on screen at once, see below).
+- Decoding at display size / downscaling large photos.
+- Video, audio and glTF textures (video already decodes frame by frame; out of scope).
+
+## Anti-goals (a failure even if it works)
+
+- A picture that differs from today's in any path (export, seek, playback, thumbnail).
+- A film under the budget that behaves, loads or times differently from today.
+- A new key the author must know for the 200-photo case to work.
+- A silent fallback: when streaming is off for a reason the author might not expect, `check` says why.
+
+## Constraints
+
+- Time is deterministic: a frame is a function of the script and the time (docs/philosophy.md). Streaming changes only when memory is used, never what is drawn.
+- Every per-frame preparation already goes through one path: `Movie._awaitVideoFrames(t)` (`src/core/Movie.ts:814`), called by seek (`_goto`), playback (`play` → `_goto`, a frame is skipped while one is in flight), export, thumbnails. Streaming hooks into that path; it adds no second one.
+- Shared vocabulary, one-line common case, did-you-mean warnings for a misspelt option (memory: AI-friendly as it grows).
+- Breaking changes are allowed (sole user), but none is needed here.
+
+## Approaches considered
+
+- **A. Automatic, with a memory budget (chosen).** Streaming turns on by itself only when the estimated memory of all images is over a budget; under it, today's behaviour. Chosen because the 200-photo film works with nothing written, and every smaller film is untouched.
+- B. Opt-in per asset or per movie (`load: 'lazy'`). Same machinery, but only works when the author knows to write it; without it the original failure remains.
+- C. Always stream, no budget. One code path, but every existing film would start loading during playback and could hitch; the change reaches every film.
+
+## The design
+
+### 1. Init: sizes, not pictures (only over the budget)
+
+- At init, image assets are told apart from audio / video ones by their extension (as the loaders already do).
+- Each image is decoded once to read its width and height, then the decoded picture is dropped (exact, including EXIF orientation, because it uses the same decode as the real load). Estimated bytes = width × height × 4.
+- Sum over the image assets. If the sum is at or under the budget, load everything as today (the decoded pictures of this pass may be kept as the real load, so a film under the budget is not decoded twice — builder's call how).
+- If over: streaming is on for the **streamable** assets (below); the rest are loaded and kept as today.
+- `loadprogress` stage `assets` still counts one tick per asset.
+- Budget: default 1024 MB, movie option `imageMemory` in MB (`movie.init({ imageMemory: 512 })`). My call on the name and default; the owner may rename. A misspelling gets the usual did-you-mean via `warnUnknownOptions`.
+
+### 2. Which assets stream
+
+An image asset streams only if **all** its uses can be placed in time:
+
+- every layer that names it is an `image` layer (also as a mask: an image mask layer has a lifespan like any layer);
+- no layer of it sits inside a composition with its own clock (time remap, `speed`, loop: anything for which `collectVideoSequences` records a clock), because the window is then not a plain interval of movie time — such an asset is kept loaded;
+- it is not named as a luma transition map (`LumaWipe` reads `Assets.get` lazily at `apply`; those names are known in the spec after `expandTransitions`).
+
+Everything else is kept loaded (pinned), loaded at init as today; this includes an image asset that no layer names (page code or a free-box layer may read it). Each pinned-because-of-a-reason is remembered for `check`.
+
+**Where streamed textures live (my call).** A streamed asset's textures are owned by the movie's streamer, outside PixiJS's page-wide `Assets` cache: its name is not added to the `pixi-effects` bundle, so `Assets.get(name)` gives nothing for it, and two movies on one page never destroy each other's textures (today they share by alias and URL; a streamed photo used by two movies on one page is then decoded twice, a rare case accepted for safety). The documented ways to reach a picture (an image layer, `ctx.texture`) keep working; raw `Assets.get` of a streamed name is not promised, and the docs sentence says so. The budget is per movie.
+
+`scene2d` `ctx.texture(name)` is synchronous and called in `setup` (`src/sequences/Scene2D.ts:126,382`). For a streamed asset it pins the asset: it returns a Texture at once, starts the load, and the scene2d layer's `awaitFrameAt` waits for the loads it started, so its first frame is drawn with the real picture. (Builder: confirm that swapping a Texture's source in PixiJS 8 updates sprites that hold it; otherwise return the loaded texture by awaiting in a step before `setup` that resolves the names a setup may ask for — the builder chooses the mechanism, the rule "a scene2d asset is pinned and its first frame waits" stands.)
+
+### 3. Windows and the manager
+
+- One `ImageStreamer` per movie, keyed by asset name; it survives `rebuild` / `setVars` (the textures are the assets', not the layers'). It is torn down by `destroy()`.
+- After `bindTimeline`, each streamed asset gets a list of intervals in movie seconds: each image layer's `[absoluteStart, absoluteStart + duration]` (and its mask's). Rebuilt on every rebuild.
+- **On screen means the lifespan, nothing else (the owner's decision, 2026-11-29).** An image layer without `duration` lives until its parent ends (`Image.ts`), so a slideshow written with `at` and fade-outs but no `duration` keeps every photo on screen to the end and does not stream. Alpha and keyframes are not analysed. Instead, the over-budget warning and `check` name the layers that last to their parent's end because they have no `duration`, and say that giving them one lets their photos load only around their turn.
+- In `_awaitVideoFrames(t)`, before the layers are awaited:
+  - **needed** = assets with an interval containing t: loaded and awaited (export and seek therefore wait);
+  - **ahead** = assets with an interval starting in (t, t + lead]: loads started, not awaited (default lead 3 s, builder may tune; in export, `ahead` may be awaited lazily as `needed` later — no difference to the picture);
+  - then release, least recently needed first, assets that are neither needed nor ahead, until the resident total is under the budget. **The resident total counts every image the movie holds, kept-loaded ones included (my call):** `imageMemory` is then the honest ceiling of the movie's image memory, except when what is on screen at once is more. When kept-loaded images alone fill most of the budget, streamed photos are simply not cached after their turn; `check` shows the kept-loaded total so this is visible. Recently used assets stay while they fit, so scrubbing back and forth does not reload.
+- If **needed** alone is over the budget, they are all loaded anyway and one warning says so, once per movie: `pixi-effects: 38 images are on screen at once at 12.4 s (2.1 GB), over imageMemory 1024 MB; they are all kept loaded` (wording is the builder's; it must name the time, the size and the option).
+- A load is: fetch (the browser's cache; no copy of the file is kept), decode, upload to the GPU **during the prefetch**, not at first draw (so the upload does not land on a playback frame).
+- A release: every sprite showing it gets `Texture.EMPTY` (it is off screen anyway), the texture and its GPU memory are destroyed, the asset can be loaded again by name.
+- An image layer that is given its texture again re-applies its `scaleMode` (`src/sequences/Image.ts` keeps the asset's original mode per source; the new source must get the same treatment).
+- `intrinsicWidth` / `intrinsicHeight` come from step 1's sizes, so layout at build time does not need the picture.
+
+### 4. Paths that draw frames other than the current one
+
+`contactSheet`, `onionSkin`, `review`, `snapshot(frame)` seek through `_awaitVideoFrames` and wait for their images like any seek. The images of the current frame are never released while another frame is being drawn (they join **needed** for the duration of the call), so putting the canvas back needs no reload.
+
+`thumbnail(frame)` is different (my call): it promises to draw and put back within one task, and `_goto` waits on it, so it must not fetch. When its frame needs a streamed photo that is not resident, it returns `null` (the API already allows "cannot be made right now"), starts that load as **ahead**, and releases nothing. The Controller shows no preview for that hover; the next hover of the same moment finds it loaded. No new `thumbnailsOff` reason.
+
+### 5. check
+
+`check` adds one line when streaming is on: how many images stream, their total if all were loaded, the most resident at once and when, and the pinned ones with their reason (`kept loaded: map "wipe" (a luma map), "bg" (inside a composition with speed)`). Under the budget it says nothing new.
+
+### 6. Docs
+
+One sentence where assets are documented (the docs are generated: `npm run build:ai`): images over `imageMemory` (default 1024 MB) load near their turn and are released after; photos on screen together all stay loaded. The option goes in the API list. SKILL.md only if it is a fact an AI cannot guess (probably the option name; builder's call).
+
+### 7. Test film
+
+`tests/films/media-image-streaming.html` + `.test.ts` (Media group, COVERAGE.md updated), with generated images (small canvases encoded as PNG blobs) and a tiny `imageMemory` so streaming is on:
+
+- every frame's pixels equal the same film with a large budget (seek forward, backward, jumps), and its export equals its snapshots;
+- the resident count never exceeds what the budget allows plus the needed set;
+- playback at 30 fps draws each frame as its snapshot (as `determinism-playback-vs-seek`) — no missing picture at a photo's first frame;
+- an asset under a time-remapped composition, a luma map and a scene2d `ctx.texture` are kept loaded, and `check` names them;
+- photos on screen together over the budget: drawn, one warning;
+- `setVars` keeps the resident textures (no reload);
+- under the budget: no streaming, no new line from `check`, no warning (`noFalseWarnings` covers this);
+- photos without `duration` over the budget: the warning names them and says to give them a `duration`;
+- `thumbnail` of a moment whose photo is not resident returns `null` and releases nothing; asked again after the load, it returns the picture;
+- two movies on one page with the same asset name and URL, both streaming: neither loses its picture when the other releases.
+
+## Left to the builder
+
+- The module layout (`src/core/ImageStreamer.ts` or inside `AssetLoader.ts`).
+- How step 1 reads sizes without decoding twice under the budget.
+- The exact lead time, and whether export awaits `ahead`.
+- The scene2d texture mechanism (section 2), within the stated rule.
+- The warning and `check` wording, within what they must name.
