@@ -1315,7 +1315,7 @@ runFilms('Media: rebuild({ assets }), the review round', () => {
 });
 
 // `check` prints one images line (docs/superpowers/specs/2026-11-29-image-streaming-design.md §1 and §5): when the photos stream, how many,
-// their total if all were loaded, the budget and where it came from, how many stream, the most loaded at once and when, and the kept-loaded
+// their total if all were loaded, the budget and where it came from, how many stream, the most of photos loaded at once and when, and the kept-loaded
 // ones with their reason; under the budget nothing (the 192 KB of this film would not stream on a phone either).
 const checkRoot = resolve(__dirname, '../..');
 async function check(query: string): Promise<{ code: number; stdout: string; report: any }> {

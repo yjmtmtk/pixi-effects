@@ -79,7 +79,7 @@ function photoSize(bytes) {
 
 /**
  * The images line from `movie.imageStats`, or null when there is nothing to say. When the photos stream: how many, their total if all were
- * loaded, the budget and where it came from, how many stream, the most loaded at once and when, and the kept-loaded ones with their reason.
+ * loaded, the budget and where it came from, how many stream, the most of photos loaded at once and when, and the kept-loaded ones with their reason.
  * When they do not stream under this desktop's default but would on a phone, that; otherwise null.
  */
 export function formatImages(stats) {
@@ -789,7 +789,7 @@ export async function runCheck(opts, log = console.log) {
       report.logs.push(...fresh);
       report.problems.push(`${fresh.length} more console warning(s) / error(s) while the page was built at the other size(s) — each says what to change`);
     }
-    // the photos over imageMemory: read after the reviews, the sheets and the export walked the timeline, so the most loaded at once is known
+    // the photos over imageMemory: read after the reviews, the sheets and the export walked the timeline, so the most of photos loaded at once is known
     report.images = await cdp.eval('(window.movie && window.movie.imageStats) || null').catch(() => null);
     // --do: real clicks, hovers, drags and keys on the page, last (they change what the page shows and remembers)
     if (opts.do.length) {

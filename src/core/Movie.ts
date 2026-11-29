@@ -90,7 +90,7 @@ export interface MovieOptions {
   loudness?: number | false;
   /**
    * Megabytes of decoded photos (png, jpg, webp, avif, gif, bmp) the movie keeps at once. While all its photos fit, they all load at init as
-   * always; over it, each loads near its turn and is released after (photos on screen together all stay loaded), so a film of hundreds of
+   * always; over it, each loads near its turn and is released when room is needed (photos on screen together all stay loaded), so a film of hundreds of
    * photos plays on a phone. What is drawn never changes, only when memory is used. Default 1024 on a desktop, 384 on a phone or a tablet;
    * a number written here is used on every device. `movie.imageMemory` is the number in use.
    */
