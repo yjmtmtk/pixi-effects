@@ -538,6 +538,54 @@ async function handOver(key: string | Blob, named: Photo[], d: Decoded, ops: Tex
 }
 
 /**
+ * Puts each file of `photos` in Assets (`handOver`), one texture per file as Assets would have it, in the order of the photos: under every
+ * name it has (`withNames`), or under its URL only. `onFound` is told of each as it goes in (a rebuild undoes those if a later one fails).
+ */
+async function handOverFiles(photos: Photo[], decoded: Map<string | Blob, Promise<Decoded>>, ops: TextureOps<Texture, TextureSource>, withNames: boolean,
+  handed: Set<TextureSource>, redecoded: TextureSource[], onFound: (f: Found) => void = () => {}): Promise<Map<string | Blob, Found>> {
+  const files = new Map<string | Blob, Photo[]>();
+  for (const p of photos) files.set(p.key, [...(files.get(p.key) ?? []), p]);
+  const found = new Map<string | Blob, Found>();
+  for (const [key, named] of files) {
+    const f = await handOver(key, named, await decoded.get(key)!, ops, withNames ? named.map(p => p.name) : [], handed, redecoded);
+    found.set(key, f);
+    onFound(f);
+  }
+  return found;
+}
+
+/** A photo as it goes into a new streamer: its decoded size, and the picture a load decoded (null: only measured, or kept in Assets). */
+interface StreamerItem { name: string; again: string | Blob; width: number; height: number; source: TextureSource | null }
+
+/**
+ * Fills a new streamer with `items`, in their order (the order of the assets). The decoded pictures are resident while they fit the budget;
+ * after the first that does not, none is (a file named twice: one name holds the picture). Every picture of `decoded` that was not given is
+ * destroyed. What is given or destroyed is added to `handed`.
+ */
+async function fillStreamer(streamer: ImageStreamer, items: StreamerItem[], decoded: Map<string | Blob, Promise<Decoded>>, budgetBytes: number, handed: Set<TextureSource>): Promise<void> {
+  const given = new Set<TextureSource>();
+  let resident = 0;
+  let full = false;
+  for (const it of items) {
+    let loaded: TextureSource | undefined;
+    if (it.source && !given.has(it.source) && !full) {
+      const bytes = photoBytes(it.width, it.height);
+      if (resident + bytes <= budgetBytes) {
+        loaded = it.source;
+        given.add(it.source);
+        handed.add(it.source);
+        resident += bytes;
+      } else full = true;
+    }
+    streamer.add(it.name, it.again, { width: it.width, height: it.height }, loaded);
+  }
+  for (const d of decoded.values()) {
+    const { source } = await d;
+    if (source && !given.has(source)) { handed.add(source); source.destroy(); }
+  }
+}
+
+/**
  * Loads `movie.init({ assets })`. Sounds, videos and pictures that are not photos go through the `'pixi-effects'` Assets bundle as before.
  * Photos are decoded by our own loader, 6 at a time, adding up their bytes (decision 2): while the total stays within `budget.mb` each one is
  * kept, and at the end every photo is put in Assets under its name (`Assets.get` gives it as before). Once the total passes the budget no
@@ -615,36 +663,19 @@ export async function loadAssets(
     photos.sort((a, b) => a.index - b.index);
     const others = otherImages.sort((a, b) => a.index - b.index).map(o => o.name);
 
-    const found = new Map<string | Blob, Found>();
+    let found = new Map<string | Blob, Found>();
     if (!over) {
       // as Assets would have it: one texture per file, under every name it has
-      const files = new Map<string | Blob, Photo[]>();
-      for (const p of photos) files.set(p.key, [...(files.get(p.key) ?? []), p]);
-      for (const [key, named] of files) found.set(key, await handOver(key, named, await decoded.get(key)!, ops, named.map(p => p.name), handed, redecoded));
+      found = await handOverFiles(photos, decoded, ops, true, handed, redecoded);
     } else {
       // the photos decoded so far stay resident, in the order of the assets, while they fit; the rest were only to be measured
       streamer = new ImageStreamer(ops, budgetBytes, { budgetMB: budget.mb });
-      const given = new Set<TextureSource>();
-      let resident = 0;
-      let full = false;
+      const items: StreamerItem[] = [];
       for (const p of photos) {
         const d = await decoded.get(p.key)!;
-        let loaded: TextureSource | undefined;
-        if (d.source && !given.has(d.source) && !full) {   // a file named twice: one name holds the decoded picture
-          const bytes = photoBytes(d.width, d.height);
-          if (resident + bytes <= budgetBytes) {
-            loaded = d.source;
-            given.add(d.source);
-            handed.add(d.source);
-            resident += bytes;
-          } else full = true;
-        }
-        streamer.add(p.name, p.again, { width: d.width, height: d.height }, loaded);
+        items.push({ name: p.name, again: p.again, width: d.width, height: d.height, source: d.source });
       }
-      for (const d of decoded.values()) {
-        const { source } = await d;
-        if (source && !given.has(source)) { handed.add(source); source.destroy(); }
-      }
+      await fillStreamer(streamer, items, decoded, budgetBytes, handed);
     }
 
     await bundled;
@@ -809,16 +840,10 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
     for (const p of photos) sizes.set(p.name, await decoded.get(p.key)!);
     const fresh = streamer0 === null && over;
     let streamer = streamer0;
-    const found = new Map<string | Blob, Found>();
+    let found = new Map<string | Blob, Found>();
     if (!over) {
       // under the budget: each added file in Assets by its URL (its names go on it at the commit)
-      const files = new Map<string | Blob, Photo[]>();
-      for (const p of photos) files.set(p.key, [...(files.get(p.key) ?? []), p]);
-      for (const [key, named] of files) {
-        const f = await handOver(key, named, await decoded.get(key)!, ops, [], handed, redecoded);
-        found.set(key, f);
-        undo.push(() => { if (!holders.has(f.texture)) letGo(f.texture); });
-      }
+      found = await handOverFiles(photos, decoded, ops, false, handed, redecoded, f => undo.push(() => { if (!holders.has(f.texture)) letGo(f.texture); }));
     } else if (fresh) {
       // over the budget with this list: every photo of it goes to a new streamer, in its order. The kept ones are in Assets until the
       // swap (the tree on stage shows them), so they are not resident yet: the photo on screen at the swap is loaded once more for the new
@@ -827,31 +852,16 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
       const s = streamer = new ImageStreamer(ops, budgetBytes, { budgetMB: state.budget.mb });
       undo.push(() => s.destroy());
       const addedPhoto = new Map(photos.map(p => [p.name, p]));
-      const given = new Set<TextureSource>();
-      let resident = 0;
-      let full = false;
+      const items: StreamerItem[] = [];
       for (const a of list) {
         const kept = same(a.name) ? state.held.get(a.name)!.photo : null;
-        if (kept) { s.add(a.name, kept.again, { width: kept.width, height: kept.height }); continue; }
+        if (kept) { items.push({ name: a.name, again: kept.again, width: kept.width, height: kept.height, source: null }); continue; }
         const p = addedPhoto.get(a.name);
         if (!p) continue;
         const d = sizes.get(p.name)!;
-        let loaded: TextureSource | undefined;
-        if (d.source && !given.has(d.source) && !full) {
-          const bytes = photoBytes(d.width, d.height);
-          if (resident + bytes <= budgetBytes) {
-            loaded = d.source;
-            given.add(d.source);
-            handed.add(d.source);
-            resident += bytes;
-          } else full = true;
-        }
-        s.add(p.name, p.again, { width: d.width, height: d.height }, loaded);
+        items.push({ name: p.name, again: p.again, width: d.width, height: d.height, source: d.source });
       }
-      for (const d of decoded.values()) {
-        const { source } = await d;
-        if (source && !given.has(source)) { handed.add(source); source.destroy(); }
-      }
+      await fillStreamer(s, items, decoded, budgetBytes, handed);
     }
     for (const f of found.values()) {
       if (f.texture.destroyed) throw new Error(`pixi-effects: movie.rebuild({ assets }): a photo's texture (${f.url.startsWith('data:') ? 'a data URL' : f.url}) was unloaded from Assets while the rebuild loaded it; call rebuild again`);

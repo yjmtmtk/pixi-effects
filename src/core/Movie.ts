@@ -1217,7 +1217,7 @@ export class Movie {
       // a thumbnail does not wait for a load (it is drawn and put back within one task): a photo not resident starts loading, and the
       // next thumbnail of that moment has it. Nothing on the canvas is released for it.
       for (const t of [this._timeOf(target), this.timeline!.time()]) {
-        if (!images.residentAt(t)) { images.startAhead(t, this._shownTime()); return null; }
+        if (!images.residentAt(t)) { images.startAhead(t, this._shownTime(), { playing: this._isPlaying }); return null; }
       }
     }
     const w = Math.max(1, Math.round(opts.width ?? (opts.scale !== undefined ? this._width * opts.scale : 160)));

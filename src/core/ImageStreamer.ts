@@ -409,12 +409,14 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
 
   /**
    * Starts the loads of the photos on screen at `t` without waiting for them, as ahead loads: each may release the
-   * least recently needed photos, never those on screen at `protectAt` (the playhead) or within its lead, nor the last
-   * frame made ready, and is skipped when it still does not fit.
+   * least recently needed photos, never those on screen at `protectAt` (the playhead) nor the last frame made ready,
+   * and is skipped when it still does not fit. `opts.playing`: the playhead moves on, so the photos within its lead are
+   * not released either (a seek bar hovered while playing would evict the next photo, which playback loads again, and so
+   * on); a paused movie loads them again when it plays.
    *
    * It may release photos, like a prepare: call it only once the frame of the last resolved prepare is drawn (or will not be).
    */
-  startAhead(t: number, protectAt?: number): void {
+  startAhead(t: number, protectAt?: number, opts: { playing?: boolean } = {}): void {
     if (this.destroyed) return;
     // a pin not resident (its quiet load failed): loaded again too, as `residentAt` counts the pins (a thumbnail would stay null)
     for (const e of this.live(this.pinNames())) {
@@ -424,8 +426,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       this.loadQuietly(e);
     }
     const keep = new Set([...this.neededAt(t), ...(protectAt === undefined ? [] : this.neededAt(protectAt)), ...this.recentAt(t)]);
-    // what comes next at the playhead is not released for it either (a seek bar hovered while playing would evict the next photo)
-    const ahead = protectAt === undefined ? [] : this.aheadOf(protectAt);
+    const ahead = protectAt === undefined || !opts.playing ? [] : this.aheadOf(protectAt);
     for (const e of this.live(this.neededAt(t))) {
       if (e.source || e.loading) continue;
       if (!this.makeRoom(e.bytes, keep, ahead, false)) continue;

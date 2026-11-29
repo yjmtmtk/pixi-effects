@@ -291,16 +291,19 @@ describe('ImageStreamer', () => {
     expect(waits, 'the seconds at which the photo on screen was not resident yet').toEqual([0]);
   });
 
-  it('startAhead (a thumbnail hovered while playing) does not release the photo coming next at the playhead to make room', async () => {
+  it('startAhead (a thumbnail hovered while playing) does not release the photo coming next at the playhead to make room; paused, it may', async () => {
     const { s, resident, loads } = setup(['a', 'b', 'c', 'd'], { auto: true });
     s.setPlan(planImages([use('a', 0, 1), use('b', 1, 2), use('c', 2, 3), use('d', 5, 6)]));
     await s.prepare(0.5, undefined, { playback: true });
     await settle();
     expect(resident(), 'a on screen, b loaded ahead').toEqual(['a', 'b']);
-    s.startAhead(5.5, 0.5);                                   // the seek bar hovered at d, the playhead at 0.5 s
+    s.startAhead(5.5, 0.5, { playing: true });               // the seek bar hovered at d, the playhead playing at 0.5 s
     await settle();
     expect(resident(), 'b is next at the playhead: d does not fit, it is skipped').toEqual(['a', 'b']);
     expect(loads).not.toContain('d.png');
+    s.startAhead(5.5, 0.5);                                   // paused: b is loaded again when the movie plays, d gets its room
+    await settle();
+    expect(resident()).toEqual(['a', 'd']);
   });
 
   it('startAhead loads a pin that is not resident (its quiet load failed), so a thumbnail does not stay without a picture', async () => {
