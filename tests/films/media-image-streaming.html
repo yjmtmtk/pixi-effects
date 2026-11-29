@@ -15,7 +15,8 @@
        The page gives the test colourAt(frame) (the centre pixel of the snapshot, [r, g, b]), colours() (colourAt of every frame), stats()
        (movie.imageStats), hasAsset(name) (Assets.get would give a texture), toneSeconds (the length of the sound asset), clipSeconds (the video's), jsonValue (what Assets holds for 'data'), loadAndUnload(name), sameTexture ('again' and 'p0' are one texture in Assets), afterDestroy() (with ?other=1), __assetTicks (`loaded` of each loadprogress event of the
        assets stage), residents() (with streaming: the streamer's photos in order, and which are resident), __error (what init threw) and __afterFailure (after a failed init: the SVG's object URL, whether
-       it still answers, movie.imageMemory, and each asset in Assets: 'alive', 'destroyed' or 'none'). -->
+       it still answers, movie.imageMemory, each asset in Assets: 'alive', 'destroyed' or 'none', and with
+       ?addthrows, whether the object URL made for each Blob still answers). -->
   <canvas id="stage" width="320" height="180"></canvas>
   <canvas id="second" width="320" height="180"></canvas>
   <script>
@@ -66,6 +67,10 @@
     if (q.has('addthrows')) {
       // a failure in the middle of putting the photos in Assets: adding the name given here to the resolver throws
       const add = Assets.add.bind(Assets);
+      // the object URLs made for the page's Blobs, to see afterwards whether each still answers
+      const made = URL.createObjectURL.bind(URL);
+      window.__urlOf = new Map();
+      URL.createObjectURL = (b) => { const u = made(b); window.__urlOf.set(b, u); return u; };
       Assets.add = (a) => { if ([].concat(a.alias ?? []).includes(q.get('addthrows'))) throw new Error('add refused'); return add(a); };
     }
     const movie = new Movie();
@@ -114,7 +119,8 @@
       await new Promise(r => setTimeout(r, 300));
       const url = q.has('other') ? Assets.resolver.resolve('logo')?.src : null;
       const cache = assets.map(a => !Cache.has(a.name) ? 'none' : Cache.get(a.name).source?.destroyed ? 'destroyed' : 'alive');
-      window.__afterFailure = { url, answers: url ? await fetch(url).then(() => true, () => false) : null, memory: movie.imageMemory, cache };
+      const urls = window.__urlOf ? await Promise.all(assets.map(async a => { const u = window.__urlOf.get(a.src); return u ? fetch(u).then(() => 'answers', () => 'revoked') : 'none'; })) : null;
+      window.__afterFailure = { url, answers: url ? await fetch(url).then(() => true, () => false) : null, memory: movie.imageMemory, cache, urls };
     }
     window.__ready = true;
   </script>

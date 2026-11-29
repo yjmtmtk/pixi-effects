@@ -219,17 +219,19 @@ const blobTextures = new WeakMap<Blob, { url: string; texture: Texture }>();
 
 /** The loads `cacheAsLoaded` put in the loader's promise cache, with their texture: read without waiting. */
 const ourLoads = new WeakMap<object, Texture>();
-/** What a load of the page's own (page code, a bundle) turned out to be, once this file waited for it: null when not a live texture. */
-const otherLoads = new WeakMap<object, Texture | null>();
+/** What a load of the page's own (page code, a bundle) turned out to be, once this file waited for it: a texture, `'other'` when it is
+ *  something else (a text, a JSON), null when it failed. */
+const otherLoads = new WeakMap<object, Texture | 'other' | null>();
 
 type Found = { url: string; texture: Texture };
 
 /**
  * A photo this page already loaded, as Assets would find it: a URL in the loader's promise cache (another movie, or page code, loaded it),
  * a Blob in `blobTextures`. Said at once (no waiting) when there is none or it is one of ours; a load of the page's own not yet looked at
- * is a promise to await before asking again.
+ * is a promise to await before asking again. `'other'`: the page loaded this URL as something that is not a picture, which a photo must
+ * not overwrite.
  */
-function cachedNow(key: string | Blob): Found | null | Promise<void> {
+function cachedNow(key: string | Blob): Found | null | 'other' | Promise<void> {
   if (typeof key !== 'string') {
     const known = blobTextures.get(key);
     if (!known) return null;
@@ -239,17 +241,23 @@ function cachedNow(key: string | Blob): Found | null | Promise<void> {
   const entry = Assets.loader.promiseCache[path.toAbsolute(key)];
   if (!entry) return null;
   const texture = ourLoads.get(entry) ?? (otherLoads.has(entry) ? otherLoads.get(entry)! : undefined);
-  if (texture === undefined) return entry.promise.then(v => { otherLoads.set(entry, v instanceof Texture ? v : null); }, () => { otherLoads.set(entry, null); });
+  if (texture === undefined) return entry.promise.then(v => { otherLoads.set(entry, v instanceof Texture ? v : 'other'); }, () => { otherLoads.set(entry, null); });
+  if (texture === 'other') return 'other';
   return texture && !texture.destroyed ? { url: key, texture } : null;
 }
 
 /** `cachedNow`, waiting for a load of the page's own when there is one. */
-async function loadedBefore(key: string | Blob): Promise<Found | null> {
+async function loadedBefore(key: string | Blob): Promise<Found | null | 'other'> {
   for (;;) {
     const found = cachedNow(key);
     if (!(found instanceof Promise)) return found;
     await found;
   }
+}
+
+/** The page loaded a photo's URL through Assets as something that is not a picture: the photo would overwrite it, so init stops. */
+function conflictError(p: { name: string; again: string | Blob }): Error {
+  return photoLoadError(p.name, p.again, 'the page already loaded this URL through Assets as something that is not a picture; unload it first (Assets.unload) or give the asset another src');
 }
 
 /** Runs `fn` over `items`, `limit` at a time; after a failure no new item starts, and the first failure is thrown once all have stopped. */
@@ -348,6 +356,7 @@ export async function loadAssets(
         d = (async () => {
           const now = cachedNow(p.key);
           const before = now instanceof Promise ? await loadedBefore(p.key) : now;
+          if (before === 'other') throw conflictError(p);
           if (before) return { source: null, width: before.texture.width, height: before.texture.height, before };
           try {
             if (over) return { source: null, ...await ops.measure(p.from), before: null };
@@ -396,6 +405,7 @@ export async function loadAssets(
         for (;;) {
           const now = cachedNow(key);
           if (now instanceof Promise) { await now; continue; }
+          if (now === 'other') throw conflictError(named[0]);   // the page loaded it meanwhile
           if (now || source) { before = now; break; }
           // the page's texture this init reused at its start was unloaded since: this init decodes its own after all, and looks again
           source = await ops.load(named[0].from).catch(err => { throw photoLoadError(named[0].name, named[0].again, err); });
@@ -409,8 +419,14 @@ export async function loadAssets(
         }
         // Assets knows a file by a URL: a Blob's object URL stays for the page's life like any src (Assets.unload then Assets.load of the
         // name loads it again, also after this movie is destroyed while another shows the photo), so it is not one this movie revokes
-        const url = typeof key === 'string' ? key : blobTextures.get(key)?.url ?? URL.createObjectURL(key);
-        const texture = cacheAsLoaded(names, url, source!, named[0].label);
+        const known = typeof key === 'string' ? key : blobTextures.get(key)?.url;
+        const url = known ?? URL.createObjectURL(key as Blob);
+        let texture: Texture;
+        try { texture = cacheAsLoaded(names, url, source!, named[0].label); }
+        catch (err) {
+          if (known === undefined) URL.revokeObjectURL(url);   // made just now and never cached: nothing will load from it
+          throw err;
+        }
         handed.add(source!);   // in the cache now: a later failure leaves it there
         if (typeof key !== 'string') blobTextures.set(key, { url, texture });
       }

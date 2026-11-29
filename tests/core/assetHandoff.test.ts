@@ -1,5 +1,5 @@
 import { beforeAll, describe, it, expect, vi } from 'vitest';
-import { Assets, Cache, Texture, TextureSource } from 'pixi.js';
+import { Assets, Cache, Texture, TextureSource, path } from 'pixi.js';
 import { loadAssets } from '../../src/core/AssetLoader';
 import type { TextureOps } from '../../src/core/ImageStreamer';
 
@@ -46,5 +46,19 @@ describe('loadAssets: two inits of the same photos handing over at the same mome
     expect(await Assets.load('hand-a')).toBe(tex);
     expect(warn.mock.calls.map(c => c.join(' ')).filter(s => /already has key/.test(s))).toEqual([]);
     warn.mockRestore();
+  });
+
+  it('a URL the page loaded as something that is not a picture is not overwritten: init stops with a sentence naming the asset', async () => {
+    const src = 'data:image/png;base64,iVBORw0KGgo=conflict';
+    const key = path.toAbsolute(src);
+    const pages = { promise: Promise.resolve('some text'), parser: undefined } as never;
+    Assets.loader.promiseCache[key] = pages;                       // page code loaded this URL as a text
+    const f = fakeOps();
+    await expect(loadAssets([{ name: 'clash', src }], audio, { mb: 1024 }, f.ops)).rejects.toThrow(
+      'pixi-effects: image asset "clash" (data:image/png;base64,…) could not be loaded: the page already loaded this URL through Assets as something that is not a picture; unload it first (Assets.unload) or give the asset another src');
+    expect(f.waiting, 'nothing decoded').toHaveLength(0);
+    expect(Assets.loader.promiseCache[key], 'the page\'s load is left as it was').toBe(pages);
+    expect(Cache.has('clash')).toBe(false);
+    delete Assets.loader.promiseCache[key];
   });
 });

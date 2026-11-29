@@ -201,10 +201,14 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
   }, 120_000);
 
   it('a failure half way through putting the photos in Assets leaves the ones already there alive and destroys nothing it handed over', async () => {
-    const r = await withFilm('media-image-streaming', f => f.eval<any>('({ error: window.__error ?? null, logs: window.__logs, after: window.__afterFailure })'), { query: 'addthrows=p5' });
-    expect(r.error).toBe('add refused');
-    expect(r.logs.filter((l: string) => /^(unhandled|uncaught)/.test(l))).toEqual([]);
-    expect(r.after.cache).toEqual(['alive', 'alive', 'alive', 'alive', 'alive', 'none', 'none', 'none', 'none', 'none', 'none', 'none']);
+    for (const src of ['', '&src=blob']) {
+      const r = await withFilm('media-image-streaming', f => f.eval<any>('({ error: window.__error ?? null, logs: window.__logs, after: window.__afterFailure })'), { query: `addthrows=p5${src}` });
+      expect(r.error, src).toBe('add refused');
+      expect(r.logs.filter((l: string) => /^(unhandled|uncaught)/.test(l)), src).toEqual([]);
+      expect(r.after.cache, src).toEqual(['alive', 'alive', 'alive', 'alive', 'alive', 'none', 'none', 'none', 'none', 'none', 'none', 'none']);
+      // Blobs: the cached photos' object URLs stay (like any src); the one made for p5, never cached, is revoked; none was made after it
+      if (src) expect(r.after.urls, src).toEqual(['answers', 'answers', 'answers', 'answers', 'answers', 'revoked', 'none', 'none', 'none', 'none', 'none', 'none']);
+    }
   }, 120_000);
 
   it('a Blob whose MIME is no picture, sound or video stops init with one sentence naming the asset and the MIME', async () => {
