@@ -125,6 +125,10 @@ One sentence where assets are documented (the docs are generated: `npm run build
 - two movies on one page with the same asset name and URL, both streaming: neither loses its picture when the other releases;
 - the device default: a desktop user agent gives 1024, an iPhone, an Android phone and an iPad posing as a Mac give 384, a written number wins on both (unit test of the device-class function).
 
+### 8. `rebuild({ assets })` (added 2026-11-29, the owner's go)
+
+An app that lets the user add or remove photos makes a new `Movie` each time today, keeping the loaded textures itself to be fast (10 photos in 18 ms in pixi-express): that keeps every photo in memory and defeats streaming. `movie.rebuild({ assets, composition })` takes the whole new asset list: unchanged assets (same name, same `src`; a Blob by identity) are kept, added ones load off stage while the movie plays, removed ones are released after the swap; the budget is counted again and streaming turns on when the new total is over it. The report says what was added and removed. (Changing the movie's `duration` in a rebuild is a separate change, designed after this one.)
+
 ## Left to the builder
 
 - The module layout (`src/core/ImageStreamer.ts` or inside `AssetLoader.ts`).

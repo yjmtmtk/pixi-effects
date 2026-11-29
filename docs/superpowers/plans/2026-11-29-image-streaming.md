@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Assets may be a Blob, a File or a blob URL; and a movie whose photos are on screen at different times holds only the photos near the playhead in memory once all of them would exceed `imageMemory`; under that budget nothing changes.
+**Goal:** Assets may be a Blob, a File or a blob URL, and `rebuild({ assets })` changes them in place; and a movie whose photos are on screen at different times holds only the photos near the playhead in memory once all of them would exceed `imageMemory`; under that budget nothing changes.
 
 **Architecture:** A per-movie `ImageStreamer` owns the photo textures, outside PixiJS's page-wide `Assets` cache. Each photo asset has ONE stable `Texture` per movie whose `source` is swapped between the real picture and a 1×1 transparent placeholder (the texture keeps its `orig`, so sizes, bounds and `width` keyframes never change). A pure `ImagePlan` built from the bound sequence tree says when each asset is on screen; `Movie._awaitVideoFrames(t)` — the one per-frame path shared by seek, playback, export and thumbnails — calls `streamer.prepare(t)` before the layers are awaited.
 
@@ -188,11 +188,47 @@ Behaviour:
 - [ ] **Step 4: Run** the film test — PASS; `PE_BACKEND=webgl npx vitest run tests/films/media-image-streaming.test.ts` — PASS; `npm run test:changed` — PASS.
 - [ ] **Step 5: Commit** `feat(images): image layers, luma maps and scene2d take photos from the streamer; every frame path prepares them`
 
-### Task 6: check, docs, coverage
+### Task 6: `rebuild({ assets })` — add, remove and replace assets without making a new Movie
+
+Spec §8. Today an app that adds or removes a photo makes a new `Movie` and keeps the textures itself, which defeats streaming.
+
+**Files:**
+- Modify: `src/core/Movie.ts` — `RebuildOptions` (line 140), `RebuildReport` (line 148), `_doRebuild` (line 657), `warnUnknownOptions` of `rebuild()` if it has one
+- Modify: `src/core/AssetLoader.ts` (a function that loads only the added assets into the movie's existing state)
+- Modify: `src/core/ImageStreamer.ts` (`add` after init; `drop` of a removed asset)
+- Test: `tests/films/media-image-streaming.test.ts` (+ the html)
+
+**Interfaces:**
+- Consumes: Tasks 3–5 (`loadAssets` state, `ImageStreamer.add` / `drop`, `resolveSource`).
+- Produces:
+  - `RebuildOptions.assets?: AssetSpec[]` — the WHOLE new list (declarative, like `composition`). An asset is *the same* when its name and `src` are the same (`===`; a Blob by identity); otherwise it is removed and/or added.
+  - `RebuildReport.assets?: { added: string[]; removed: string[] }` — present only when `assets` was given.
+  - `async loadAddedAssets(added: AssetSpec[], state): Promise<void>` / `releaseAssets(removed: string[], state): void` in `AssetLoader.ts`, where `state` is what `loadAssets` returned plus what it needs to go on (name it `AssetState`; `loadAssets` returns it).
+
+Behaviour:
+- Added assets load before `_construct`, off stage, while the old composition plays (the rebuild path already builds off stage). Removed ones are released only after the swap (the old tree may show them until then): a streamed photo is `drop`ped; a photo in `Assets.cache` (under the budget) is removed from the cache and its texture destroyed; a sound / video asset this movie loaded is unloaded. An object URL the library made for it is revoked.
+- The budget is re-counted with the new list. Streaming off and the new total over the budget → streaming turns on: the photos in `Assets.cache` move into a new streamer as resident (removed from the cache, `add(name, url, size, source)`), and `rootShape.images` is set for the new tree. Streaming on and the total falls under the budget → it stays on (nothing visible changes; fewer cases).
+- A composition that names a removed asset fails the rebuild with the same error an unknown asset gives at init today; the old composition keeps playing (the rebuild path's existing failure handling).
+- A sound asset added or removed makes the sound mix again (`_mixSound` already decides `'mixed'`).
+
+- [ ] **Step 1: Write the failing cases** (the film gets `window.rebuildWith(nPhotos, opts)` that calls `movie.rebuild({ assets, composition })` for the first `nPhotos` photos):
+  - `add`: a 12-photo film, `rebuildWith(15)` → every frame equals a film initialised with 15 photos (`?n=15`); `report.assets.added` = `['p12', 'p13', 'p14']`, `removed` = `[]`.
+  - `remove`: `rebuildWith(9)` → `removed` = `['p9', 'p10', 'p11']`; under the budget `hasAsset('p9') === false`; with `mem=0.05` `stats()` no longer counts them.
+  - `replace`: same name `p0`, a different colour's data URI → frame 0 shows the new colour; `added` and `removed` both contain `p0`.
+  - `cross the budget`: `?n=2&mem=0.15` (under), `rebuildWith(12)` → `stats().streaming === true`, every frame equals the reference, `hasAsset('p0') === false`.
+  - `while playing`: `play()`, `rebuildWith(15)` → `isPlaying` stays true, no `error` event, logs empty.
+  - `removed but named`: `rebuild({ assets: first 11, composition: still naming p11 })` rejects; the old composition still draws frame 0 as before.
+  - `blob identity`: `?src=blob`, `rebuildWith(12)` with the same Blob objects → `added` and `removed` are empty and `stats().loads` does not grow.
+- [ ] **Step 2: Run** `npm run build && npx vitest run tests/films/media-image-streaming.test.ts` — the new cases FAIL.
+- [ ] **Step 3: Implement** the behaviour above.
+- [ ] **Step 4: Run** the film test — PASS; `npx vitest run tests/films/variables.test.ts tests/core` and the existing rebuild tests (`grep -l "rebuild(" tests -r`) — PASS.
+- [ ] **Step 5: Commit** `feat(rebuild): rebuild({ assets }) adds, removes and replaces assets in place`
+
+### Task 7: check, docs, coverage
 
 **Files:**
 - Modify: `ai/tools/check.mjs` (read `movie.imageStats` next to `loadStages`, line 524; print next to the `loading` line, line 972)
-- Modify: `docs/dsl.md` (the Assets section, line 1116), `docs/api.md` (the movie state list, line 546, and `thumbnail`, line 119: a streamed photo not loaded yet gives `null`), `docs/api-surface.txt` (regenerated), `tests/films/COVERAGE.md` (Media group: the new film), `CHANGELOG.md` (Unreleased)
+- Modify: `docs/dsl.md` (the Assets section, line 1116), `docs/api.md` (the movie state list, line 546; `thumbnail`, line 119: a streamed photo not loaded yet gives `null`; `rebuild()`: `assets` is the whole new list, `report.assets`), `docs/api-surface.txt` (regenerated), `tests/films/COVERAGE.md` (Media group: the new film), `CHANGELOG.md` (Unreleased)
 - Test: a case in `tests/films/media-image-streaming.test.ts` that runs `node ai/tools/pixi-effects.mjs check tests/films/media-image-streaming.html?mem=0.05` (see how `tests/films/check-motion.test.ts` runs check) and one without `mem`.
 
 `check` lines (only these):
@@ -206,6 +242,6 @@ Behaviour:
 - [ ] **Step 4: Run** the check cases, `npx vitest run tests/docs tests/tools/noFalseWarnings.test.ts` — PASS; `npm run test:webgl` — PASS.
 - [ ] **Step 5: Commit** `feat(check): the images line; docs for imageMemory`
 
-### Task 7: The phone default on a real phone (the owner)
+### Task 8: The phone default on a real phone (the owner)
 
 Not code. Before a release: open a 200-photo film (12 MP JPEGs) on a real iPhone with `imageMemory` 384 and 512, play it through, and see whether Safari reloads the tab. Keep 384 or change `DEFAULT_IMAGE_MEMORY.mobile` (Task 1) to what held, in the same commit as the CHANGELOG line. The release itself waits for the owner's go, as always.
