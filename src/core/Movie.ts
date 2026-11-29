@@ -3,8 +3,8 @@ import { Application, Assets, Container, Culler, Rectangle, extensions, CullerPl
 import { createTimeline, lengthen, type Timeline } from './timelineEngine';
 import { forgetAssets, loadAssets, lookupOf, stageAssets, type AssetChange, type AssetState } from './AssetLoader';
 import type { AssetLookup } from './assetLookup';
-import { pixiTextureOps, type ImageStreamer, type ImageStreamerStats } from './ImageStreamer';
-import { resolveImageMemory, textureBytes, type DeviceClass } from './imageBudget';
+import { gpuAlphaReader, pixiTextureOps, type ImageStreamer, type ImageStreamerStats } from './ImageStreamer';
+import { WHOLE_COPIES, resolveImageMemory, textureBytes, type DeviceClass } from './imageBudget';
 import { collectImagePins, collectImageUses, planImages, type ImageUse, type PinReason } from './imagePlan';
 import { installQuietUnbind, quietUnbind } from './quietUnbind';
 import { CompositionSequence } from '../sequences/Composition';
@@ -558,6 +558,8 @@ export class Movie {
         this.app = new Application();
         await this.app.init({ ...baseAppOptions, preference: 'webgl' });
       }
+      // a WebGL context given back (the first one was made in init, before this): the streamed photos load again (see _gpuLost)
+      this.app.renderer.runners.contextChange.add({ contextChange: () => this._gpuLost() });
 
       const root = new Container();
       root.cullable = true;
@@ -1049,6 +1051,20 @@ export class Movie {
     return true;
   }
 
+  /**
+   * The GPU lost its textures (a WebGL context given back). PixiJS uploads each texture again from its decoded picture when it is drawn,
+   * but a streamed photo's was closed once it was on the GPU: the streamer lets every photo go, the next frame of playback loads its
+   * photos, and a movie at rest draws its frame (or its poster) again.
+   */
+  private _gpuLost(): void {
+    const images = this._images;
+    if (!images || this._initState !== 'ready') return;
+    images.gpuLost();
+    if (this._isPlaying) return;
+    const again = this._atPoster ? this._showPosterStreaming() : this._goto(this._currentFrame);
+    again.catch(err => this._playbackFailed('the frame could not be drawn again after the WebGL context came back:', err));
+  }
+
   /** Counts the `_goto`s asked for: a droppable one that waited for its turn and is not the last asked returns without drawing. */
   private _gotoAsked = 0;
 
@@ -1157,11 +1173,11 @@ export class Movie {
     return retired && retired.size > 0 ? new Map([...pins].map(([name, reason]) => [retired.get(name) ?? name, reason])) : pins;
   }
 
-  /** imageMemory is the ceiling of every image the movie holds: what is whole in Assets leaves the photos that much less room. */
+  /** imageMemory is the ceiling of every image the movie holds: what is whole in Assets (twice: its decoded picture stays beside the GPU copy) leaves the photos that much less room. */
   private _reserveWhole(): void {
     const images = this._images, a = this._assets;
     if (!images || !a) return;
-    images.reserve(a.otherImages.reduce((sum, name) => sum + wholeImageBytes(name), 0));
+    images.reserve(WHOLE_COPIES * a.otherImages.reduce((sum, name) => sum + wholeImageBytes(name), 0));
   }
 
   /**
@@ -1442,7 +1458,9 @@ export class Movie {
     if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`pixi-effects: movie.pick(x, y) needs two numbers (canvas pixels), got ${x}, ${y}. For a pointer event: movie.pick(...movie.canvasPoint(event))`);
     // a text layer is a PixiJS Text drawn into a canvas: with { alpha } its letters are looked at, not its box
     const textureOf = textPictureOf;
-    return pickScene(this._rootSequence as CompositionSequence, x, y, opts, { textureOf });
+    // a streamed photo's decoded picture is closed once it is on the GPU: its pixel is read from there
+    const gpuAlpha = this.app ? gpuAlphaReader(this.app.renderer) : undefined;
+    return pickScene(this._rootSequence as CompositionSequence, x, y, opts, { textureOf, gpuAlpha });
   }
 
   /**

@@ -3,7 +3,7 @@
 // so a layer keeps its texture (and its size) across a release and a reload. What is drawn never changes:
 // prepare(t) resolves only when every photo on screen at t is resident.
 
-import { BufferImageSource, ImageSource, Rectangle, Texture, getResolutionOfUrl, loadImageBitmap, type Renderer, type TextureSource } from 'pixi.js';
+import { BufferImageSource, ImageSource, Rectangle, Sprite, Texture, getResolutionOfUrl, loadImageBitmap, type Renderer, type TextureSource } from 'pixi.js';
 import { photoBytes, MB } from './imageBudget';
 import type { ImagePlan, PinReason } from './imagePlan';
 import { quietUnbind } from './quietUnbind';
@@ -18,7 +18,7 @@ export interface TextureOps<T, S> {
   load(src: string | Blob): Promise<S>;
   /** The size `load` would give, without keeping the picture. */
   measure(src: string | Blob): Promise<{ width: number; height: number }>;
-  /** Puts a source on the GPU now, so the upload does not land on a playback frame. */
+  /** Puts a source on the GPU now, so the upload does not land on a playback frame, and lets go of its decoded picture (drawn from the GPU copy from then on). */
   upload(src: S): void;
   destroySource(src: S): void;
   /** Destroys a texture `makeTexture` made, not its source. */
@@ -55,12 +55,40 @@ export function pixiTextureOps(renderer: Renderer): TextureOps<Texture, TextureS
       bitmap.close();
       return size;
     },
-    // WebGPU makes the GPU texture and copies the picture; WebGL binds it once, which uploads it
-    upload: src => { renderer.texture.initSource(src); },
+    // WebGPU makes the GPU texture and copies the picture; WebGL binds it once, which uploads it. Both copy at the call, so the bitmap is
+    // closed right after: PixiJS would keep it beside the GPU copy, twice the photo in memory (an iPhone reloaded the tab for it). Only
+    // this movie's renderer draws a streamed photo, and it uploads it once: a WebGL context given back makes the streamer load it again
+    // (`gpuLost`), and pick { alpha } reads it from the GPU.
+    upload: src => {
+      renderer.texture.initSource(src);
+      if (typeof ImageBitmap !== 'undefined' && src.resource instanceof ImageBitmap) src.resource.close();
+    },
     // a released photo is off screen, but the bind group of its last draw still holds it: the next draw makes a new one, so PixiJS need not warn
     destroySource: src => { const loud = quietUnbind(); try { src.destroy(); } finally { loud(); } },
     destroyTexture: tex => { tex.destroy(false); },
     placeholder: () => new BufferImageSource({ resource: new Uint8Array(4), width: 1, height: 1, label: 'pixi-effects image placeholder' }),
+  };
+}
+
+/**
+ * How opaque a pixel of a source is, 0..1, read from its GPU copy: `pick({ alpha })` of a streamed photo, whose decoded picture is closed.
+ * `x`, `y` are pixels of the picture. The one pixel is drawn into a 1 x 1 texture and read back (both backends read at once).
+ */
+export function gpuAlphaReader(renderer: Renderer): (source: { resolution?: number }, x: number, y: number) => number | null {
+  return (src, x, y) => {
+    const source = src as TextureSource;
+    if (source.destroyed) return null;
+    const r = source.resolution || 1;
+    const px = Math.min(Math.max(Math.floor(x), 0), source.pixelWidth - 1), py = Math.min(Math.max(Math.floor(y), 0), source.pixelHeight - 1);
+    const texture = new Texture({ source, frame: new Rectangle(px / r, py / r, 1 / r, 1 / r) });
+    const sprite = new Sprite(texture);
+    try {
+      const { pixels } = renderer.extract.pixels({ target: sprite, resolution: r });
+      return pixels[3]! / 255;
+    } catch { return null; } finally {
+      sprite.destroy();
+      texture.destroy(false);
+    }
   };
 }
 
@@ -650,6 +678,14 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
 
   private loadError(e: Entry<T, S>, err: unknown): Error {
     return photoLoadError(e.name, e.url, err);
+  }
+
+  /**
+   * The GPU lost every texture (a WebGL context given back): PixiJS would upload each again from its decoded picture, but a resident
+   * photo's was closed once it was on the GPU. Each is released, so the next prepare loads it again.
+   */
+  gpuLost(): void {
+    for (const e of this.entries.values()) this.release(e);
   }
 
   private makeResident(e: Entry<T, S>, src: S): void {

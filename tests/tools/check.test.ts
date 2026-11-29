@@ -114,10 +114,11 @@ describe('check.mjs — pure helpers', () => {
       .toMatch(/kept loaded: m0, m1, m2, m3, m4, m5 and 3 more \(a luma map\)$/);
   });
 
-  it('formatImages: no streaming — one line only when this desktop default holds them and the phone default would not', () => {
-    expect(tool.formatImages(stats({ totalBytes: 600 * MB })))
-      .toBe("600 MB of photos: under this desktop's 1024 MB; on a phone (384 MB) they load near their turn");
-    expect(tool.formatImages(stats({ totalBytes: 384 * MB })), 'at the phone default: under it').toBeNull();
+  it('formatImages: no streaming — one line only when this desktop default holds them and the phone default would not (photos held whole count twice)', () => {
+    expect(tool.formatImages(stats({ totalBytes: 400 * MB })))
+      .toBe("400 MB of photos: under this desktop's 1024 MB; on a phone (384 MB) they load near their turn");
+    expect(tool.formatImages(stats({ totalBytes: 193 * MB })), 'twice them is over the phone default').not.toBeNull();
+    expect(tool.formatImages(stats({ totalBytes: 192 * MB })), 'twice them is the phone default: whole there too').toBeNull();
     expect(tool.formatImages(stats({ totalBytes: 192 * KB }))).toBeNull();
     expect(tool.formatImages(stats({ from: 'written', budgetMB: 2048, totalBytes: 600 * MB })), 'a written budget is used on every device').toBeNull();
     expect(tool.formatImages(stats({ from: 'mobile', budgetMB: 384, totalBytes: 300 * MB }))).toBeNull();
@@ -127,6 +128,11 @@ describe('check.mjs — pure helpers', () => {
   it('formatImages: the phone default it names is the library\'s', async () => {
     const { DEFAULT_IMAGE_MEMORY } = await import('../../src/core/imageBudget');
     expect(tool.PHONE_IMAGE_MEMORY).toBe(DEFAULT_IMAGE_MEMORY.mobile);
+  });
+
+  it('formatImages: a photo held whole counts as many times as the library counts it', async () => {
+    const { WHOLE_COPIES } = await import('../../src/core/imageBudget');
+    expect(tool.WHOLE_COPIES).toBe(WHOLE_COPIES);
   });
 });
 

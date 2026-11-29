@@ -71,7 +71,7 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
     expect(r.order.names).toEqual(Array.from({ length: 12 }, (_, i) => `p${i}`));
     expect(r.order.resident).toEqual(['p0', 'p1', 'p2']);
     expect(r.pinned).toEqual([{ name: 'sa', reason: 'not a photo format' }, { name: 'sb', reason: 'not a photo format' }]);
-    expect(r.reserved, 'the two 4 x 4 SVGs are held whole').toBe(2 * 4 * 4 * 4);
+    expect(r.reserved, 'the two 4 x 4 SVGs are held whole: twice each (the decoded picture beside the GPU copy)').toBe(2 * 2 * 4 * 4 * 4);
   }, 120_000);
 
   for (const query of ['two=1', 'two=1&src=blob', 'two=1&together=1', 'two=1&together=1&src=blob'])
@@ -337,8 +337,9 @@ runFilms('Media: over imageMemory every frame path prepares the photos it draws,
   }, 120_000);
 
   // the final review (item 3): PixiJS's TextureSource.destroy() drops an ImageBitmap without close(), so its pixels wait for the garbage
-  // collector on top of the GPU copy (on iOS, the same memory). A closed ImageBitmap is 0 x 0.
-  it('a released photo\'s decoded picture is closed at once, not left to the garbage collector; the one loaded again draws', async () => {
+  // collector on top of the GPU copy (on iOS, the same memory). Since the iPhone check it is closed sooner: as soon as it is on the GPU,
+  // while the photo is still resident. A closed ImageBitmap is 0 x 0.
+  it('a streamed photo\'s decoded picture is closed while it is resident, not left to the garbage collector; the one loaded again draws', async () => {
     const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
       await movie.gotoFrame(7);
       const bitmap = movie._images.entries.get('p0').source.resource;
@@ -350,7 +351,7 @@ runFilms('Media: over imageMemory every frame path prepares the photos it draws,
     })()`), { query: 'mem=0.05' });
     const want = await reference();
     expect(r.released, 'p0 was released').toBe(true);
-    expect(r.before).toBe(64);
+    expect(r.before, 'closed once it is on the GPU, while resident').toBe(0);
     expect(r.after, 'closed').toBe(0);
     expect(r.frame.h, 'loaded again, it draws').toBe(want[7]!.h);
     expect(r.logs).toEqual([]);
@@ -665,7 +666,7 @@ runFilms('Media: streaming, the review round', () => {
       for (const fr of [0, 60, 120, 180, 30]) { await movie.gotoFrame(fr); const s = stats(); after.push(s.residentBytes + s.reservedBytes); }
       return { reserved: stats().reservedBytes, after, logs: window.__logs };
     })()`), { query: 'other=1&dup=1&mem=0.05' });
-    expect(r.reserved, "the 8 x 8 SVG ('again' streams)").toBe(8 * 8 * 4);
+    expect(r.reserved, "the 8 x 8 SVG ('again' streams), twice: its decoded picture stays beside the GPU copy").toBe(2 * 8 * 8 * 4);
     for (const bytes of r.after) expect(bytes).toBeLessThanOrEqual(MEM);
     expect(r.logs).toEqual([]);
   }, 120_000);
@@ -1261,18 +1262,19 @@ runFilms('Media: rebuild({ assets }), the review round', () => {
   }, 300_000);
 
   it('a rebuild whose photos start to stream keeps the decoded pictures of the photos the new tree shows first: they are not loaded again at their turn', async () => {
-    // init: photos 0 to 3 under 0.09 MB (5 photos); the rebuild adds 4 and 5 (over it, both decoded and resident) and shows 4, 5 at 0 s and
-    // 2, 3 at 4 s; 0 and 1 come before them in the list and no layer shows them. Room is left for three of the four kept pictures.
+    // init: photos 0 to 3 held whole under 0.13 MB (twice their 64 KB fits; streamed, 8 photos fit); the rebuild adds 4 to 8 (over it, all
+    // five decoded and resident) and shows 4, 5 at 0 s and 2, 3 at 4 s; 0 and 1 come before them in the list and no layer shows them. Room
+    // is left for three of the four kept pictures.
     const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
       const cover = { scale: 'cover' };
       const layers = [['p4', 0], ['p5', 0.5], ['p2', 4], ['p3', 4.5]].map(([asset, at]) => ({ type: 'image', asset, at, duration: 0.5, initial: cover }));
-      const r = await rebuildWith(6, { composition: { layers } });
+      const r = await rebuildWith(9, { composition: { layers } });
       const resident = residents().resident, before = ['p2', 'p3'].map(fetches);
       await movie.gotoFrame(125);
       await movie.gotoFrame(140);
       const after = ['p2', 'p3'].map(fetches);
       return { r, streaming: stats().streaming, resident, fetched: after.map((n, i) => n - before[i]), logs: window.__logs };
-    })()`), { query: 'n=4&dur=6&mem=0.09' });
+    })()`), { query: 'n=4&dur=6&mem=0.13' });
     expect(r.r.error).toBeNull();
     expect(r.streaming).toBe(true);
     expect(r.resident).toEqual(expect.arrayContaining(['p2', 'p3', 'p4', 'p5']));
@@ -1440,4 +1442,50 @@ runFilms('check: the images line', () => {
     expect(r.stdout).toContain('  loading   ');
     expect(r.stdout).not.toMatch(/\n {2}images /);
   }, 200_000);
+});
+
+// A decoded photo is an ImageBitmap; PixiJS copies it to the GPU and keeps the bitmap beside the copy (it uploads from it again), so a
+// photo took twice its pixels (WebKit measured 880 MB for 372 MB of streamed photos; an iPhone reloaded the tab at the 384 MB default).
+// What the library promises since (docs/dsl.md, Assets): a streamed photo's bitmap is closed as soon as it is on the GPU, so it counts once;
+// a photo held whole in Assets keeps its bitmap (page code and another movie's renderer upload it from there), so it counts twice: the
+// photos load whole only while twice their decoded size fits imageMemory.
+runFilms('Media: a streamed photo is on the GPU only; a photo held whole counts twice against imageMemory', () => {
+  it('a streamed photo\'s decoded picture is closed once it is on the GPU; a photo held whole in Assets keeps it', async () => {
+    const streamed = await withFilm('media-image-streaming', (film) => film.eval<any>('(async () => { await movie.gotoFrame(0); await colourAt(20); return { open: openBitmaps(), logs: window.__logs }; })()'), { query: 'mem=0.05' });
+    expect(streamed).toEqual({ open: { streamed: [], whole: [] }, logs: [] });
+    const whole = await withFilm('media-image-streaming', (film) => film.eval<any>('(async () => { await colourAt(20); return openBitmaps(); })()'), { query: '' });
+    expect(whole).toEqual({ streamed: [], whole: Array.from({ length: 12 }, (_, i) => `p${i}`) });
+  }, 120_000);
+
+  it('the 192 KB of photos stream under 0.3 MB (twice them is 384 KB) and load whole under 0.4 MB', async () => {
+    expect((await read('mem=0.3')).stats).toMatchObject({ streaming: true, budgetMB: 0.3 });
+    expect((await read('mem=0.4')).stats).toMatchObject({ streaming: false, budgetMB: 0.4 });
+  }, 120_000);
+
+  it('pick { alpha } reads a streamed photo from the GPU: its clear half is not a hit, its opaque half is, and nothing is said', async () => {
+    for (const query of ['mem=0.05&holes=1', 'holes=1', 'mem=0.05&holes=1&backend=webgl']) {
+      const r = await withFilm('media-image-streaming', (film) => film.eval<any>(`(async () => {
+        await movie.gotoFrame(0);
+        const names = (x) => movie.pickAll(x, 90, { alpha: 0.1 }).map(h => h.name);
+        return { clear: names(40), opaque: names(280), logs: window.__logs };
+      })()`), { query });
+      expect(r, query).toEqual({ clear: [], opaque: ['photo 0'], logs: [] });
+    }
+  }, 180_000);
+
+  it('WebGL: after the context is lost and given back, the paused movie shows its frame again and every frame draws its photo', async () => {
+    const r = await withFilm('media-image-streaming', (film) => film.eval<any>(`(async () => {
+      if (movie.app.renderer.name !== 'webgl') return { renderer: movie.app.renderer.name };
+      const before = await colours();
+      await movie.gotoFrame(40);
+      const shown = (await stageNow()).c;
+      await loseContext();
+      const after = (await stageNow()).c;
+      const again = await colours();
+      return { renderer: 'webgl', same: JSON.stringify(before) === JSON.stringify(again), shown, after, logs: window.__logs, errors: window.__errors };
+    })()`), { query: 'mem=0.05&backend=webgl' });
+    expect(r.renderer).toBe('webgl');
+    expect(r.after).toEqual(r.shown);
+    expect(r).toMatchObject({ same: true, logs: [], errors: [] });
+  }, 180_000);
 });

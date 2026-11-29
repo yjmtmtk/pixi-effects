@@ -64,6 +64,9 @@ const saidBlind = new Set<string>();
 /** A drawn picture and where a layer's own pixels are in it: what `{ alpha }` reads. */
 export interface PictureOf { frame: { x: number; y: number; width: number; height: number }; source?: { resolution?: number; resource?: unknown } }
 
+/** A decoded picture that was closed (a closed ImageBitmap is 0 x 0): only its GPU copy can be read. */
+const isClosedBitmap = (resource: unknown): boolean => typeof ImageBitmap !== 'undefined' && resource instanceof ImageBitmap && resource.width === 0;
+
 /** The browser's reader: draw the one pixel into a 1 x 1 canvas and look at its alpha. */
 const readResourceAlpha: AlphaReader = (resource, x, y) => {
   try {
@@ -120,7 +123,13 @@ const above = (a: Array<[number, number]>, b: Array<[number, number]>): number =
 };
 
 /** Every layer under the canvas point (x, y), the one on top first. */
-export function pickScene(root: CompositionSequence, x: number, y: number, opts: PickOptions = {}, deps: { readAlpha?: AlphaReader; /** The picture a text layer is drawn from (PixiJS keeps it in a canvas): its glyphs are looked at for `{ alpha }`. */ textureOf?: (display: unknown) => PictureOf | null | undefined } = {}): PickHit[] {
+export function pickScene(root: CompositionSequence, x: number, y: number, opts: PickOptions = {}, deps: {
+  readAlpha?: AlphaReader;
+  /** The picture a text layer is drawn from (PixiJS keeps it in a canvas): its glyphs are looked at for `{ alpha }`. */
+  textureOf?: (display: unknown) => PictureOf | null | undefined;
+  /** Reads a pixel of a picture from its GPU copy: a streamed photo's decoded picture is closed once it is on the GPU. */
+  gpuAlpha?: (source: NonNullable<PictureOf['source']>, x: number, y: number) => number | null;
+} = {}): PickHit[] {
   if (opts.alpha !== undefined && !(opts.alpha >= 0 && opts.alpha <= 1)) throw new Error(`pixi-effects: pick: alpha must be a number from 0 to 1 (a pixel at or below it is not a hit), got ${opts.alpha}`);
   const readAlpha = deps.readAlpha ?? readResourceAlpha;
   const found: Array<{ hit: PickHit; order: Array<[number, number]> }> = [];
@@ -224,7 +233,8 @@ export function pickScene(root: CompositionSequence, x: number, y: number, opts:
             const tex: PictureOf | null | undefined = opts.alpha !== undefined && seq.spec.type !== 'shader' ? ((d as unknown as { texture?: PictureOf }).texture ?? deps.textureOf?.(d)) : undefined;
             if (tex?.source?.resource) {
               const res = tex.source.resolution ?? 1;
-              const a = readAlpha(tex.source.resource, (tex.frame.x + ((local.x - lb.x) / lb.width) * tex.frame.width) * res, (tex.frame.y + ((local.y - lb.y) / lb.height) * tex.frame.height) * res);
+              const px = (tex.frame.x + ((local.x - lb.x) / lb.width) * tex.frame.width) * res, py = (tex.frame.y + ((local.y - lb.y) / lb.height) * tex.frame.height) * res;
+              const a = isClosedBitmap(tex.source.resource) && deps.gpuAlpha ? deps.gpuAlpha(tex.source, px, py) : readAlpha(tex.source.resource, px, py);
               if (a === null) {
                 if (!saidBlind.has(path)) { saidBlind.add(path); console.warn(`pixi-effects: pick: the picture of layer "${path}" cannot be read for { alpha } (a picture from another origin: load it with crossorigin="anonymous" or from the same site), so the box counts as the picture`); }
               } else opaque = a > opts.alpha!;

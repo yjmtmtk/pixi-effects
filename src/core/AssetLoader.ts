@@ -2,7 +2,7 @@ import { Assets, Cache, ExtensionType, Texture, extensions, getResolutionOfUrl, 
 import type { VideoSampleSink, InputVideoTrack } from 'mediabunny';
 import { loadMediabunny } from './mediabunny';   // fetched for the first video asset, never by a movie without one
 import type { AssetSpec } from '../types';
-import { AUDIO_FORMATS, MB, SOUND_EXTENSIONS, kindFromMime, kindFromName, photoBytes, unknownKindMessage, type AssetKind } from './imageBudget';
+import { AUDIO_FORMATS, MB, SOUND_EXTENSIONS, fitsWhole, kindFromMime, kindFromName, photoBytes, unknownKindMessage, type AssetKind } from './imageBudget';
 import { ImageStreamer, photoLoadError, type TextureOps } from './ImageStreamer';
 import { quietUnbind } from './quietUnbind';
 import { unknownAsset, unloadedAsset, type AssetBinding, type AssetLookup } from './assetLookup';
@@ -591,8 +591,8 @@ async function fillStreamer(streamer: ImageStreamer, items: StreamerItem[], deco
 
 /**
  * Loads `movie.init({ assets })`. Sounds, videos and pictures that are not photos go through the `'pixi-effects'` Assets bundle as before.
- * Photos are decoded by our own loader, 6 at a time, adding up their bytes (decision 2): while the total stays within `budget.mb` each one is
- * kept, and at the end every photo is put in Assets under its name (`Assets.get` gives it as before). Once the total passes the budget no
+ * Photos are decoded by our own loader, 6 at a time, adding up their bytes (decision 2): while twice the total stays within `budget.mb` (`fitsWhole`:
+ * a photo held whole keeps its decoded picture beside the GPU copy) each one is kept, and at the end every photo is put in Assets under its name (`Assets.get` gives it as before). Once it passes the budget no
  * more are loaded: the rest are only measured, and every photo goes to a streamer; the decoded ones are resident in it, in the order of
  * the assets, while they fit the budget (the rest are dropped). A photo the page already loaded (another movie, page code) is not decoded
  * again. Ticks `onProgress` (0 to 1) once per asset.
@@ -649,7 +649,7 @@ export async function loadAssets(
     const countPhoto = async (p: Photo) => {
       const d = await decode(p);
       totalBytes += photoBytes(d.width, d.height);
-      if (totalBytes > budgetBytes) over = true;
+      if (!fitsWhole(totalBytes, budgetBytes)) over = true;
     };
     const work: Array<Photo | { spec: AssetSpec; index: number }> = [...unknown, ...photos];
     await eachLimited(work, PHOTO_LOADS, async item => {
@@ -838,7 +838,7 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
     await eachLimited(photos, PHOTO_LOADS, async p => {
       const d = await decode(p);
       totalBytes += photoBytes(d.width, d.height);
-      if (totalBytes > budgetBytes) over = true;
+      if (!fitsWhole(totalBytes, budgetBytes)) over = true;
     });
     const sizes = new Map<string, Decoded>();
     for (const p of photos) sizes.set(p.name, await decoded.get(p.key)!);

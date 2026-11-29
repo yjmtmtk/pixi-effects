@@ -67,6 +67,8 @@ export function formatLoadStages(stages) {
 
 /** Megabytes of photos a phone or a tablet keeps loaded when `imageMemory` is not written (the library's DEFAULT_IMAGE_MEMORY.mobile). */
 export const PHONE_IMAGE_MEMORY = 384;
+/** How many times a photo held whole counts against imageMemory (the library's WHOLE_COPIES: its decoded picture stays beside the GPU copy). */
+export const WHOLE_COPIES = 2;
 
 /** A size of decoded photos: KB below a megabyte, then as the library's warnings write it (two figures below 10 MB, GB with one decimal). */
 function photoSize(bytes) {
@@ -87,7 +89,7 @@ function photoSize(bytes) {
 export function formatImages(stats) {
   if (!stats) return null;
   if (!stats.streaming) {
-    if (stats.from !== 'desktop' || stats.totalBytes <= PHONE_IMAGE_MEMORY * 1024 * 1024) return null;
+    if (stats.from !== 'desktop' || stats.totalBytes * WHOLE_COPIES <= PHONE_IMAGE_MEMORY * 1024 * 1024) return null;
     return `${photoSize(stats.totalBytes)} of photos: under this desktop's ${stats.budgetMB} MB; on a phone (${PHONE_IMAGE_MEMORY} MB) they load near their turn`;
   }
   const pinned = stats.pinned ?? [];

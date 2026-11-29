@@ -20,6 +20,7 @@
        transition with the map p2 between two rects, and a scene2d layer that draws ctx.texture('p3'); ?atonce=1 puts photos 0 to 5 on screen
        for the whole movie; ?noduration=1 gives no layer a duration; ?nearest=1 makes p5 a checkerboard drawn with scaleMode 'nearest'
        (?nearest=linear: the same picture without it; ?nearest=var: its scaleMode is the film var {mode}, 'linear');
+       ?backend=webgl draws with WebGL (navigator.gpu hidden). ?holes=1 makes photo 0's left half clear (alpha 0).
        ?late=1 adds a scene2d layer whose update() first asks ctx.texture('p0') at 3 s; ?twin=1 is ?two=1 with the first's imageMemory for the second movie too.
        The page gives the test colourAt(frame) (the centre pixel of the snapshot, [r, g, b]), colours() (colourAt of every frame), stats()
        (movie.imageStats), hasAsset(name) (Assets.get would give a texture), toneSeconds (the length of the sound asset), clipSeconds (the video's), jsonValue (what Assets holds for 'data'), loadAndUnload(name), sameTexture ('again' and 'p0' are one texture in Assets), afterDestroy() (with ?other=1), __assetTicks (`loaded` of each loadprogress event of the
@@ -31,7 +32,8 @@
        event), fetches(name) (how often the page fetched that photo's URL), sleep(ms), rebuildWith(k, opts) (movie.rebuild({ assets, composition })
        with the first k photos, the same sources again: see its comment; it gives { report, error }), initErrorFor(asset) (what init of a
        movie whose image layer names an asset it does not have throws), urlOf(name) (the URL the resolver knows a name by), answers(url)
-       (whether a fetch of it answers), cached(name) (what the cache holds under a name, or null), holdNextConstruct() / holdNextLoad() (the next
+       (whether a fetch of it answers), openBitmaps() ({ streamed, whole }: the names whose decoded picture (an ImageBitmap) is still open, in the streamer and in Assets), loseContext()
+       (WebGL: the context lost and given back, then two frames drawn), cached(name) (what the cache holds under a name, or null), holdNextConstruct() / holdNextLoad() (the next
        build of a composition / decode of a photo waits; each gives release()), __assets / __composition (what init was given), loaderHas(url)
        (whether Assets' loader holds a load of that file), pageAssets (PixiJS's Assets, as page code calls it). ?pagejson=1: the page loads media/data.json through Assets itself before init. -->
   <canvas id="stage" width="320" height="180"></canvas>
@@ -52,6 +54,7 @@
       return realFetch(url, opts);
     };
   </script>
+  <script>if (new URLSearchParams(location.search).get('backend') === 'webgl') Object.defineProperty(navigator, 'gpu', { value: undefined });</script>
   <script type="importmap">{ "imports": {
     "pixi.js": "https://esm.sh/pixi.js@8.23.0?bundle-deps", "mediabunny": "https://esm.sh/mediabunny@1.61.3" } }</script>
   <script type="module">
@@ -63,6 +66,7 @@
     const photo = (i, hue = i * 30) => {
       const c = document.createElement('canvas'); c.width = 64; c.height = 64; const g = c.getContext('2d'); g.fillStyle = `hsl(${hue}, 80%, 50%)`; g.fillRect(0, 0, 64, 64);
       // ?nearest=: p5 is a checkerboard of 1-pixel squares, so drawing it scaled up nearest and linear give different pictures
+      if (q.has('holes') && i === 0) g.clearRect(0, 0, 32, 64);
       if (q.has('nearest') && i === 5) { g.fillStyle = '#ffffff'; for (let y = 0; y < 64; y++) for (let x = y % 2; x < 64; x += 2) g.fillRect(x, y, 1, 1); }
       return c;
     };
@@ -263,6 +267,16 @@
       window.stats = () => movie.imageStats;
       // a peek into the streamer for the order test (private in TypeScript, plain fields here)
       window.residents = () => { const e = [...movie._images.entries.values()]; return { names: e.map(x => x.name), resident: e.filter(x => x.source).map(x => x.name) }; };
+      const isOpen = (r) => typeof ImageBitmap !== 'undefined' && r instanceof ImageBitmap && r.width > 0;   // a closed bitmap is 0 x 0
+      window.openBitmaps = () => ({
+        streamed: movie._images ? [...movie._images.entries.values()].filter(x => x.source && isOpen(x.source.resource)).map(x => x.name) : [],
+        whole: photoNames.filter(name => Cache.has(name) && Cache.get(name) instanceof Texture && isOpen(Cache.get(name).source.resource)),
+      });
+      window.loseContext = async () => {
+        const r = movie.app.renderer, ext = r.gl.getExtension('WEBGL_lose_context');
+        await new Promise((resolve) => { r.canvas.addEventListener('webglcontextlost', () => setTimeout(() => ext.restoreContext(), 50), { once: true }); r.canvas.addEventListener('webglcontextrestored', () => setTimeout(resolve, 0), { once: true }); ext.loseContext(); });
+        for (let i = 0; i < 2; i++) await new Promise(res => { const t = movie.app.ticker; const once = () => { t.remove(once); res(); }; t.add(once); });
+      };
       window.hasAsset = (name) => Cache.has(name) && Cache.get(name) instanceof Texture;   // Assets.get of a missing name warns: asked through the cache
       window.toneSeconds = Cache.has('tone') ? Cache.get('tone').duration : null;
       window.jsonValue = Cache.has('data') ? Cache.get('data') : null;

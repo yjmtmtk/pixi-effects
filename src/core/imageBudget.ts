@@ -77,6 +77,16 @@ export function unknownKindMessage(name: string, mime: string, src?: string): st
 export const photoBytes = (w: number, h: number): number => w * h * 4;
 
 /**
+ * How many times a picture held whole (in Assets) counts against the budget: PixiJS keeps its decoded picture beside the GPU copy, since
+ * page code, another movie's renderer and a WebGL context given back upload it from there (WebKit measured 2 to 3 times the pixels). A
+ * streamed photo's decoded picture is closed as soon as it is on the GPU: it counts once.
+ */
+export const WHOLE_COPIES = 2;
+
+/** Whether photos of `totalBytes` decoded load whole under a budget of `budgetBytes`: while their copies fit. */
+export const fitsWhole = (totalBytes: number, budgetBytes: number): boolean => totalBytes * WHOLE_COPIES <= budgetBytes;
+
+/**
  * The bytes on the GPU of a texture source held whole: a compressed one (KTX2, Basis: PixiJS keeps its data as its resource, one array per
  * mip level) is the size of that data; any other is its pixels × 4.
  */

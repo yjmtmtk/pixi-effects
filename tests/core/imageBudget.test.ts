@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  deviceClass, resolveImageMemory, DEFAULT_IMAGE_MEMORY, kindFromName, kindFromMime,
+  deviceClass, resolveImageMemory, DEFAULT_IMAGE_MEMORY, kindFromName, kindFromMime, fitsWhole, WHOLE_COPIES,
   unknownKindMessage, photoBytes, textureBytes, MB, AUDIO_FORMATS,
 } from '../../src/core/imageBudget';
 import { AUDIO_FORMATS as AUDIO_FORMATS_VIA_LOADER } from '../../src/core/AssetLoader';
@@ -121,5 +121,14 @@ describe('assetsEntry: the Assets entry of a picture that is not a photo', () =>
     }
     // svg and ktx2 keep the parser PixiJS picks by their extension
     for (const url of ['g.svg', 'h@2x.svg', 'i.ktx2']) expect(assetsEntry('x', { kind: 'image', url, blob: null }), url).toEqual({ alias: 'x', src: url });
+  });
+});
+
+describe('fitsWhole: photos held whole keep their decoded picture beside the GPU copy, so they load whole while twice them fits', () => {
+  it('counts twice', () => {
+    expect(WHOLE_COPIES).toBe(2);
+    expect(fitsWhole(192 * 1024 * 1024, 384 * 1024 * 1024)).toBe(true);
+    expect(fitsWhole(192 * 1024 * 1024 + 1, 384 * 1024 * 1024)).toBe(false);
+    expect(fitsWhole(0, 0)).toBe(true);
   });
 });
