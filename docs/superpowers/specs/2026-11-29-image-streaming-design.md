@@ -50,7 +50,11 @@ Date: 2026-11-29. Status: design approved in conversation (approach A); written 
 - Sum over the image assets. If the sum is at or under the budget, load everything as today (the decoded pictures of this pass may be kept as the real load, so a film under the budget is not decoded twice — builder's call how).
 - If over: streaming is on for the **streamable** assets (below); the rest are loaded and kept as today.
 - `loadprogress` stage `assets` still counts one tick per asset.
-- Budget: default 1024 MB, movie option `imageMemory` in MB (`movie.init({ imageMemory: 512 })`). My call on the name and default; the owner may rename. A misspelling gets the usual did-you-mean via `warnUnknownOptions`.
+- Budget: movie option `imageMemory` in MB (`movie.init({ imageMemory: 512 })`). A misspelling gets the usual did-you-mean via `warnUnknownOptions`.
+- **The default depends on the device (the owner's decision, 2026-11-29); a number the author writes is used on every device.** Desktop 1024 MB; phone / tablet 384 MB (the mobile number is to be confirmed on a real iPhone before release; the builder may change it with that measurement). A phone limits a tab's memory far below a desktop (iOS Safari reloads the page), while lowering the desktop default would make films that work today start streaming. The budget changes only when memory is used, never the picture, so a device-dependent default keeps determinism.
+- Device class: mobile when `navigator.userAgentData?.mobile` is true, or the user agent names iPhone / iPad / Android, or (iPadOS posing as a Mac) the platform is Mac with `navigator.maxTouchPoints > 1`. A wrong guess costs memory or an early release, never a picture.
+- The budget in use is readable as `movie.imageMemory` (MB, read-only; `null` before init) and `check` prints it.
+- `check` runs on a desktop, so it also says what a phone would do with the default: `images: 200 (2.3 GB if all loaded); at 1024 MB (desktop default) 200 stream; at 384 MB (phone default) 200 stream`; when the author wrote a number, only that number. When only the phone default would stream, it says so in one line (the film is under the desktop budget, so nothing else changes on desktop).
 
 ### 2. Which assets stream
 
@@ -93,7 +97,7 @@ Everything else is kept loaded (pinned), loaded at init as today; this includes 
 
 ### 6. Docs
 
-One sentence where assets are documented (the docs are generated: `npm run build:ai`): images over `imageMemory` (default 1024 MB) load near their turn and are released after; photos on screen together all stay loaded. The option goes in the API list. SKILL.md only if it is a fact an AI cannot guess (probably the option name; builder's call).
+One sentence where assets are documented (the docs are generated: `npm run build:ai`): images over `imageMemory` (default 1024 MB on a desktop, 384 MB on a phone or tablet) load near their turn and are released after; photos on screen together all stay loaded. The option goes in the API list. SKILL.md only if it is a fact an AI cannot guess (probably the option name; builder's call).
 
 ### 7. Test film
 
@@ -108,7 +112,8 @@ One sentence where assets are documented (the docs are generated: `npm run build
 - under the budget: no streaming, no new line from `check`, no warning (`noFalseWarnings` covers this);
 - photos without `duration` over the budget: the warning names them and says to give them a `duration`;
 - `thumbnail` of a moment whose photo is not resident returns `null` and releases nothing; asked again after the load, it returns the picture;
-- two movies on one page with the same asset name and URL, both streaming: neither loses its picture when the other releases.
+- two movies on one page with the same asset name and URL, both streaming: neither loses its picture when the other releases;
+- the device default: a desktop user agent gives 1024, an iPhone, an Android phone and an iPad posing as a Mac give 384, a written number wins on both (unit test of the device-class function).
 
 ## Left to the builder
 
