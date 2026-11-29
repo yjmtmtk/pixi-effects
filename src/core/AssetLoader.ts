@@ -1,4 +1,4 @@
-import { Assets, Cache, ExtensionType, Texture, extensions, getResolutionOfUrl, type TextureSource } from 'pixi.js';
+import { Assets, Cache, ExtensionType, Texture, extensions, getResolutionOfUrl, loadTextures, path, type TextureSource } from 'pixi.js';
 import type { VideoSampleSink, InputVideoTrack } from 'mediabunny';
 import { loadMediabunny } from './mediabunny';   // fetched for the first video asset, never by a movie without one
 import type { AssetSpec } from '../types';
@@ -95,17 +95,25 @@ export function ensureLoadersRegistered(audioContext: AudioContext): void {
 
 /**
  * What an asset is and where it loads from. `blob` is the file when it is already in hand (a Blob, or what a fetch for the MIME returned).
- * `url` is '' for a photo given as a Blob: it loads from the Blob, no URL is made for it.
+ * `url` is '' for a photo given as a Blob: it loads from the Blob, no URL is made for it. `kind` is null for a name whose extension (or a
+ * data URL whose MIME) is none of ours (`.json`, `.txt`, a font): it loads through Assets as it always did, whatever PixiJS makes of it.
  */
 export interface ResolvedSource {
-  kind: AssetKind;
+  kind: AssetKind | null;
   url: string;
   blob: Blob | null;
 }
 
+/** A URL whose path ends in an extension (`a/b.json?v=2`), whatever the extension is; a host name's dots do not count. */
+function hasExtension(url: string): boolean {
+  let pathname: string;
+  try { pathname = new URL(url, 'http://x/').pathname; } catch { pathname = url.split(/[?#]/)[0]; }
+  return /\.[a-z0-9]+$/i.test(pathname.slice(pathname.lastIndexOf('/') + 1));
+}
+
 /**
  * The kind of an asset without fetching it: a Blob's type, else what its name says (a data URL's MIME, the extension). Null when only
- * its content can say (a `blob:` URL, a name with no known extension). An object URL made for a Blob is pushed to `made`.
+ * its content can say: a `blob:` URL, a path with no extension at all. An object URL made for a Blob is pushed to `made`.
  * A photo whose name asks for a resolution (`@2x`) is an `image`: it loads through Assets as before, at that resolution.
  */
 function resolveByName(spec: AssetSpec, made: string[]): ResolvedSource | null {
@@ -120,7 +128,10 @@ function resolveByName(spec: AssetSpec, made: string[]): ResolvedSource | null {
     return { kind, url, blob: src };
   }
   const kind = kindFromName(src);
-  return kind ? { kind: photoOrImage(kind, src), url: src, blob: null } : null;
+  if (kind) return { kind: photoOrImage(kind, src), url: src, blob: null };
+  // an extension (or a data URL type) that is not ours: PixiJS has loaders for some (spritesheet and bitmap-font JSON, web fonts)
+  if (src.startsWith('data:') || (!src.startsWith('blob:') && hasExtension(src))) return { kind: null, url: src, blob: null };
+  return null;
 }
 
 function photoOrImage(kind: AssetKind, url: string): AssetKind {
@@ -167,6 +178,28 @@ export interface LoadedAssets {
   otherImages: string[];
   /** The object URLs made for Blob sources: the movie revokes them when it is destroyed. */
   objectUrls: string[];
+}
+
+/**
+ * Puts a decoded photo where `Assets.load` would have put it: the names in the resolver, the load in the loader's promise cache (with
+ * PixiJS's texture parser, so `Assets.load(name)` gives this texture and `Assets.unload(name)` destroys it), the texture in the cache
+ * under its URL and its names. As PixiJS's own texture loader does, a texture destroyed by hand leaves the caches.
+ */
+function cacheAsLoaded(names: string[], url: string, source: TextureSource, label: string): void {
+  source.label = label;
+  const texture = new Texture({ source, label });
+  Assets.add({ alias: names, src: url });
+  const key = path.toAbsolute(url);
+  const loaded = { promise: Promise.resolve(texture), parser: loadTextures };
+  Assets.loader.promiseCache[key] = loaded;
+  Cache.set([url, ...names], texture);
+  const forget = () => {
+    if (Assets.loader.promiseCache[key] !== loaded) return;   // unloaded already, or loaded again since
+    delete Assets.loader.promiseCache[key];
+    if (Cache.has(url)) Cache.remove(url);
+  };
+  texture.source.once('destroy', forget);
+  texture.once('destroy', forget);
 }
 
 /** Runs `fn` over `items`, `limit` at a time; after a failure no new item starts, and the first failure is thrown once all have stopped. */
@@ -289,16 +322,13 @@ export async function loadAssets(
 
     if (!over) {
       // as Assets would have it: one texture per file, under every name it has
-      const textures = new Map<string | Blob, Texture>();
-      for (const p of photos) {
-        let tex = textures.get(p.key);
-        if (!tex) {
-          const { source } = await decoded.get(p.key)!;
-          source!.label = p.label;
-          tex = new Texture({ source: source!, label: p.label });
-          textures.set(p.key, tex);
-        }
-        Cache.set(p.name, tex);
+      const files = new Map<string | Blob, Photo[]>();
+      for (const p of photos) files.set(p.key, [...(files.get(p.key) ?? []), p]);
+      for (const [key, named] of files) {
+        const { source } = await decoded.get(key)!;
+        const url = typeof key === 'string' ? key : URL.createObjectURL(key);   // Assets knows a file by a URL
+        if (typeof key !== 'string') made.push(url);
+        cacheAsLoaded(named.map(p => p.name), url, source!, named[0].label);
       }
       return { streamer: null, totalBytes, otherImages, objectUrls: made };
     }

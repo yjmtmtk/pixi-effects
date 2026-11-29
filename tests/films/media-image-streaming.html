@@ -7,10 +7,10 @@
        ?mem= is movie.init({ imageMemory }) (0.05 MB holds 3 photos of 16 KB). ?src= says how each photo is given: data (a data URI, the default),
        blob (a Blob of type image/png), bloburl (URL.createObjectURL of that Blob), file (a File named 'photo', no extension, type image/png),
        junk (as data, but p0 is a Blob of type application/octet-stream: init fails). ?sound=bloburl adds tests/films/media/tone.wav (1 s) as a
-       blob URL and an audio layer that plays it. ?typo=1 writes imageMemroy (misspelt). ?dup=1 adds p0's file again as 'again'. ?other=1 adds an SVG ('logo') and
+       blob URL and an audio layer that plays it. ?typo=1 writes imageMemroy (misspelt). ?json=1 adds tests/films/media/data.json as 'data'. ?dup=1 adds p0's file again as 'again'. ?other=1 adds an SVG ('logo') and
        tests/films/assets/green.mp4 ('clip'), both as Blobs, that no layer shows.
        The page gives the test colourAt(frame) (the centre pixel of the snapshot, [r, g, b]), colours() (colourAt of every frame), stats()
-       (movie.imageStats), hasAsset(name) (Assets.get would give a texture), toneSeconds (the length of the sound asset), clipSeconds (the video's), sameTexture ('again' and 'p0' are one texture in Assets), afterDestroy() (with ?other=1), __assetTicks (`loaded` of each loadprogress event of the
+       (movie.imageStats), hasAsset(name) (Assets.get would give a texture), toneSeconds (the length of the sound asset), clipSeconds (the video's), jsonValue (what Assets holds for 'data'), loadAndUnload(name), sameTexture ('again' and 'p0' are one texture in Assets), afterDestroy() (with ?other=1), __assetTicks (`loaded` of each loadprogress event of the
        assets stage) and __error (what init threw). -->
   <canvas id="stage" width="320" height="180"></canvas>
   <script>
@@ -44,6 +44,7 @@
       assets.push({ name: 'tone', src: URL.createObjectURL(tone) });
       layers.push({ type: 'audio', name: 'tone', asset: 'tone' });
     }
+    if (q.has('json')) assets.push({ name: 'data', src: 'media/data.json' });   // not a picture, a sound or a video: PixiJS's JSON loader takes it
     if (q.has('dup')) assets.push({ name: 'again', src: assets[0].src });   // p0's file under a second name, no layer showing it
     if (q.has('other')) {
       // a picture that is not a photo (an SVG) and a video, both as Blobs, no layer showing them: loaded whole through Assets
@@ -66,6 +67,10 @@
       window.stats = () => movie.imageStats;
       window.hasAsset = (name) => Cache.has(name) && Cache.get(name) instanceof Texture;   // Assets.get of a missing name warns: asked through the cache
       window.toneSeconds = Cache.has('tone') ? Cache.get('tone').duration : null;
+      window.jsonValue = Cache.has('data') ? Cache.get('data') : null;
+      // what page code does with an asset it loads by name: the same texture back from Assets.load, then Assets.unload releases it
+      window.loadAndUnload = async (name) => { const before = Cache.get(name); const same = (await Assets.load(name)) === before;
+        await Assets.unload(name); return { same, cached: Cache.has(name), destroyed: before.destroyed, logs: window.__logs }; };
       window.sameTexture = Cache.has('again') && Cache.get('again') === Cache.get('p0');
       window.clipSeconds = Cache.has('clip') ? Cache.get('clip').videoDuration : null;
       // the object URL made for the SVG's Blob, then destroy(): whether that URL still answers, and what the movie says of its photos then

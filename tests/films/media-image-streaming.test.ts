@@ -121,6 +121,21 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
     }
   }, 120_000);
 
+  it('under the budget a photo is in Assets as if Assets had loaded it: Assets.load(name) gives the same texture, Assets.unload(name) releases it', async () => {
+    for (const src of ['', 'src=blob']) {
+      const r = await withFilm('media-image-streaming', f => f.eval<any>(`loadAndUnload('p3')`), { query: src });
+      expect(r, src).toEqual({ same: true, cached: false, destroyed: true, logs: [] });
+    }
+  }, 120_000);
+
+  it('a file whose extension is none of ours (.json) loads through Assets as always, no fetch for its MIME', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`({ error: window.__error ?? null, logs: window.__logs, json: window.jsonValue, ticks: window.__assetTicks })`), { query: 'json=1' });
+    expect(r.error).toBeNull();
+    expect(r.logs).toEqual([]);
+    expect(r.json).toEqual({ title: 'streaming', photos: 12 });
+    expect(r.ticks.at(-1)).toBe(13);
+  }, 120_000);
+
   it('a Blob whose MIME is no picture, sound or video stops init with one sentence naming the asset and the MIME', async () => {
     const r = await read('src=junk');
     expect(r.error).toBe('pixi-effects: asset "p0": could not tell what kind of file it is (MIME "application/octet-stream"); use a picture (png, jpg, webp, avif, gif, bmp, svg), a sound (mp3, wav, ogg, m4a, flac or opus) or a video (mp4, webm, mov, mkv)');
