@@ -672,4 +672,72 @@ describe('ImageStreamer', () => {
     expect(s.isPlaceholder(s.texture('a').source)).toBe(false);
     expect(s.names()).toEqual(['a', 'b']);
   });
+
+  // a rebuild with a new list of assets (spec §8): a photo removed or replaced is still shown by the tree on stage until the swap
+  it('retire: the photo leaves its name, keeps its picture and texture under the key given, and a new asset may take the name', async () => {
+    const { s, placeholder, destroyed, destroyedTextures } = setup([]);
+    s.add('a', 'a.png', { width: 100, height: 100 }, { id: 'a-init', bytes: 40_000 });
+    const old = s.pin('a', 'read by scene2d');
+    const key = s.retire('a');
+    expect(s.has('a')).toBe(false);
+    expect(s.names()).toEqual([]);
+    expect(old.source.id, 'the tree on stage still shows the old picture').toBe('a-init');
+    expect(s.texture(key)).toBe(old);
+    expect([...s.pins], 'its pin goes with it').toEqual([[key, 'read by scene2d']]);
+    s.add('a', 'a2.png', { width: 50, height: 50 });
+    expect(old.source.id, 'a new asset under the name leaves it alone').toBe('a-init');
+    expect(s.size('a')).toEqual({ width: 50, height: 50 });
+    const fresh = s.texture('a');
+    s.dropRetired();
+    expect(destroyed).toEqual(['a-init']);
+    expect(destroyedTextures, 'its texture is destroyed now (the tree that showed it is gone)').toEqual([old]);
+    expect(old.source).toBe(placeholder);
+    expect(s.texture('a')).toBe(fresh);
+    expect(s.stats).toMatchObject({ totalBytes: 10_000, residentBytes: 0 });
+  });
+
+  it('retire: the plan of the tree on stage names the retired photo by its key, and a prepare loads it from its old URL', async () => {
+    const { s, release, loads } = setup(['a', 'b'], { lead: 0 });
+    const key = s.retire('a');
+    s.add('a', 'a-new.png', { width: 100, height: 100 });
+    s.setPlan(planImages([use(key, 0, 1), use('b', 1, 2)]));
+    const p = s.prepare(0.5);
+    await settle();
+    release('a.png');
+    await p;
+    expect(loads).toEqual(['a.png']);
+    expect(s.texture(key).source.id).toMatch(/^a\.png#/);
+    expect(s.residentAt(0.5)).toBe(true);
+  });
+
+  it('restoreRetired: a failed rebuild puts each retired photo back under its name, dropping what was added there meanwhile', () => {
+    const { s, destroyed, destroyedTextures } = setup([]);
+    s.add('a', 'a.png', { width: 100, height: 100 }, { id: 'a-init', bytes: 40_000 });
+    const old = s.texture('a');
+    s.retire('a');
+    s.add('a', 'a2.png', { width: 50, height: 50 }, { id: 'a2-init', bytes: 10_000 });
+    const added = s.texture('a');
+    s.restoreRetired();
+    expect(s.names()).toEqual(['a']);
+    expect(s.texture('a')).toBe(old);
+    expect(old.source.id).toBe('a-init');
+    expect(s.size('a')).toEqual({ width: 100, height: 100 });
+    expect(destroyed).toEqual(['a2-init']);
+    expect(destroyedTextures).toEqual([added]);
+    s.dropRetired();
+    expect(s.has('a'), 'nothing retired is left to drop').toBe(true);
+  });
+
+  it('adopt: a picture decoded elsewhere becomes resident while it fits, and is destroyed when it does not or is not needed', () => {
+    const { s, destroyed, uploads } = setup(['a', 'b', 'c']);
+    expect(s.adopt('a', { id: 'a-whole', bytes: 40_000 })).toBe(true);
+    expect(s.texture('a').source.id).toBe('a-whole');
+    expect(uploads).toContain('a-whole');
+    expect(s.adopt('a', { id: 'a-twice', bytes: 40_000 }), 'resident already').toBe(false);
+    expect(s.adopt('b', { id: 'b-whole', bytes: 40_000 })).toBe(true);
+    expect(s.adopt('c', { id: 'c-whole', bytes: 40_000 }), 'over the budget').toBe(false);
+    expect(s.adopt('zz', { id: 'zz-whole', bytes: 40_000 }), 'not one of its assets').toBe(false);
+    expect(destroyed).toEqual(['a-twice', 'c-whole', 'zz-whole']);
+    expect(s.stats).toMatchObject({ residentBytes: 80_000, residentCount: 2 });
+  });
 });

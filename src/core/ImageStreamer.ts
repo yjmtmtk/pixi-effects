@@ -161,6 +161,9 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   private jumped = false;
   /** Textures of dropped or replaced assets: a layer may still hold one, so they are destroyed with the streamer. */
   private readonly orphans: T[] = [];
+  /** The assets a rebuild took off their names (`retire`): the name each had, by the key it is kept under. */
+  private readonly retired = new Map<string, string>();
+  private retiredCount = 0;
   private seq = 0;
   private residentBytes = 0;
   private reservedBytes = 0;
@@ -195,10 +198,54 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     if (this.planPins.has(name)) this.loadQuietly(e);
   }
 
-  has(name: string): boolean { return this.entries.has(name); }
+  has(name: string): boolean { return this.entries.has(name) && !this.retired.has(name); }
 
-  /** The names of every asset it holds. */
-  names(): string[] { return [...this.entries.keys()]; }
+  /** The names of every asset it holds (a retired one is not under a name). */
+  names(): string[] { return [...this.entries.keys()].filter(key => !this.retired.has(key)); }
+
+  /**
+   * Takes the asset off its name for a rebuild that removes or replaces it, keeping its photo and its texture for the tree still on stage:
+   * a tree built from now on does not find it, and the name is free for a new asset. It is kept under the key returned (the plan of the
+   * tree on stage names it by that key) until `dropRetired()`, or `restoreRetired()` puts it back.
+   */
+  retire(name: string): string {
+    const key = `${name}\u0000${++this.retiredCount}`;
+    this.rename(name, key);
+    this.retired.set(key, name);
+    return key;
+  }
+
+  /** The rebuild failed: each retired asset is under its name again, and what was added under that name meanwhile is dropped. */
+  restoreRetired(): void {
+    for (const [key, name] of this.retired) {
+      this.drop(name, true);
+      this.retired.delete(key);
+      this.rename(key, name);
+    }
+  }
+
+  /** The tree that showed the retired assets is gone: their photos and their textures are destroyed. */
+  dropRetired(): void {
+    for (const key of [...this.retired.keys()]) {
+      this.retired.delete(key);
+      this.drop(key, true);
+    }
+  }
+
+  /**
+   * A photo decoded elsewhere (Assets held it whole) becomes the asset's resident photo when it is not resident yet and fits the budget;
+   * otherwise it is destroyed. Whether it was taken.
+   */
+  adopt(name: string, src: S): boolean {
+    const e = this.entries.get(name);
+    if (this.destroyed || !e || e.source || e.loading || this.residentBytes + this.reservedBytes + this.inflightBytes + e.bytes > this.budgetBytes) {
+      this.ops.destroySource(src);
+      return false;
+    }
+    this.ops.upload(src);
+    this.makeResident(e, src);
+    return true;
+  }
 
   size(name: string): { width: number; height: number } {
     const e = this.entry(name);
@@ -384,15 +431,41 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     return [...this.entries.values()].filter(e => !e.taken).map(e => e.name);
   }
 
-  /** Destroys an asset's photo and forgets the asset; a layer that still holds its texture shows the placeholder. */
-  drop(name: string): void {
+  /**
+   * Destroys an asset's photo and forgets the asset; a layer that still holds its texture shows the placeholder. `destroyTexture`: no
+   * layer holds it any more (the tree that showed it is gone), so the texture is destroyed now rather than with the streamer.
+   */
+  drop(name: string, destroyTexture = false): void {
     const e = this.entries.get(name);
     if (!e) return;
     this.release(e);
-    if (e.texture) this.orphans.push(e.texture);
+    if (e.texture) {
+      if (destroyTexture) this.ops.destroyTexture(e.texture);
+      else this.orphans.push(e.texture);
+    }
     this.entries.delete(name);
     // a pin() was for the old asset: whoever reads the new one pins it again (the next build does)
     this.ownPins.delete(name);
+  }
+
+  /** The asset under `from` goes under `to`, with its pins and its place among the photos kept for other callers. */
+  private rename(from: string, to: string): void {
+    const e = this.entries.get(from);
+    if (!e) return;
+    this.entries.delete(from);
+    e.name = to;
+    this.entries.set(to, e);
+    for (const pins of [this.ownPins, this.planPins]) {
+      const reason = pins.get(from);
+      if (reason === undefined) continue;
+      pins.delete(from);
+      pins.set(to, reason);
+    }
+    const swap = (names: Set<string>) => { if (names.delete(from)) names.add(to); };
+    for (const keep of this.active.values()) swap(keep);
+    for (const r of this.ready) swap(r.names);
+    swap(this.lastReady);
+    for (const set of this.shown) swap(set);
   }
 
   get stats(): ImageStreamerStats {

@@ -1,10 +1,10 @@
 import { usesAdvancedBlend, enableAdvancedBlend, usesBackdropFilter, useBackBuffer } from './blend';
 import { Application, Assets, Container, Culler, Rectangle, extensions, CullerPlugin } from 'pixi.js';
 import { createTimeline, lengthen, type Timeline } from './timelineEngine';
-import { loadAssets, loadIntoAssets } from './AssetLoader';
+import { forgetAssets, loadAssets, stageAssets, takeUnshown, type AssetChange, type AssetState } from './AssetLoader';
 import { pixiTextureOps, type ImageStreamer, type ImageStreamerStats } from './ImageStreamer';
-import { resolveImageMemory, photoBytes, textureBytes, type DeviceClass } from './imageBudget';
-import { collectImagePins, collectImageUses, planImages } from './imagePlan';
+import { resolveImageMemory, textureBytes, type DeviceClass } from './imageBudget';
+import { collectImagePins, collectImageUses, planImages, type ImageUse, type PinReason } from './imagePlan';
 import { installQuietUnbind, quietUnbind } from './quietUnbind';
 import { CompositionSequence } from '../sequences/Composition';
 import { mixdown, limitMix, normalizeMix, cleanMix, type MixStats } from './AudioMixer';
@@ -147,12 +147,17 @@ export interface SnapshotOptions {
   as?: 'blob' | 'dataURL' | 'imageData';
 }
 
-/** What `movie.rebuild()` may change: the composition itself, variables (a partial set), the size of the movie. */
+/** What `movie.rebuild()` may change: the composition itself, variables (a partial set), the size of the movie, the assets. */
 export interface RebuildOptions {
   composition?: CompositionSpec;
   vars?: Vars;
   width?: number;
   height?: number;
+  /**
+   * The whole new list of assets, as in `movie.init({ assets })`. An asset whose name and `src` are the same (`===`; a Blob by identity) is
+   * kept as it is loaded; the others are added (loaded while the old composition plays) or removed (let go after the swap).
+   */
+  assets?: AssetSpec[];
 }
 export type RebuildReason = 'vars' | 'resize' | 'rebuild';
 /** What a rebuild did: how long it took, whether the sound was mixed again (`'mixed'`), reused from the last mix (`'reused'`) or there is none, and where the playhead was put back. */
@@ -164,6 +169,8 @@ export interface RebuildReport {
   playing: boolean;
   /** True when nothing changed (`setVars` with the values it already has): nothing was rebuilt. */
   unchanged?: boolean;
+  /** With `rebuild({ assets })`: the names of the assets added and removed (a replaced one is in both). */
+  assets?: { added: string[]; removed: string[] };
 }
 
 export interface ContactSheetOptions {
@@ -250,12 +257,10 @@ export class Movie {
   /** The photos' streamer when they are over `imageMemory`, else null (they are all in Assets). */
   private _images: ImageStreamer | null = null;
   /**
-   * What init read of the photos: their decoded bytes, the pictures that are not photos, and the photos over the budget that no layer
-   * showed (they left the streamer for Assets, whole).
+   * The movie's assets as loaded (init's, then each `rebuild({ assets })`'s): the photos' decoded bytes, the pictures that are not photos,
+   * the photos over the budget that no layer shows (whole in Assets), the object URLs made for Blob sources (revoked by destroy()).
    */
-  private _imageInit: { totalBytes: number; otherImages: string[]; unshown: Array<{ name: string; bytes: number }> } | null = null;
-  /** The object URLs init made for Blob sources: revoked by destroy(). */
-  private _objectUrls: string[] = [];
+  private _assets: AssetState | null = null;
 
   // The state is read: writing it does not seek, play or resize, so a write says which call does (a module is strict: a bare getter would
   // throw a TypeError that names nothing). `movie.currentFrame = 90` reads like `video.currentTime = t`.
@@ -384,7 +389,7 @@ export class Movie {
    * `streaming` is false and the streamer's counts are zeros. Null before init and after destroy().
    */
   get imageStats(): (ImageStreamerStats & { from: 'written' | DeviceClass; streaming: boolean }) | null {
-    const budget = this._imageBudget, init = this._imageInit;
+    const budget = this._imageBudget, init = this._assets;
     if (!budget || !init) return null;
     if (!this._images) {
       return { budgetMB: budget.mb, totalBytes: init.totalBytes, residentBytes: 0, reservedBytes: 0, residentCount: 0, peakBytes: 0, peakAt: null, streamed: 0, pinned: [], loads: 0, from: budget.from, streaming: false };
@@ -559,8 +564,7 @@ export class Movie {
       const loaded = await loadAssets(options.assets ?? [], audioContext, imageBudget, pixiTextureOps(this.app.renderer), p => { const n = Math.round(p * assetCount); if (n > assetsSeen) { lp.tick(n - assetsSeen); assetsSeen = n; } });
       this._imageBudget = imageBudget;                          // only once the photos loaded: a failed init has no imageMemory
       this._images = loaded.streamer;
-      this._objectUrls = loaded.objectUrls;
-      this._imageInit = { totalBytes: loaded.totalBytes, otherImages: loaded.otherImages, unshown: [] };
+      this._assets = loaded;
 
       const composition = await this._construct(this._composition, this._vars, this._width, this._height, lp, this._resized || this._initSized);
       this._rootSequence = composition;
@@ -571,16 +575,8 @@ export class Movie {
       if (this._images) {
         this._planImages(composition);
         // a photo no layer took (page code or a free-box layer may read it by name) is loaded whole into Assets, as under the budget, and leaves the streamer
-        // (every name the streamer holds is one of movie.init({ assets }): loadAssets added it from there)
-        const images = this._images, unshown = images.untaken(), srcOf = new Map((options.assets ?? []).map(a => [a.name, a.src]));
-        await Promise.all(unshown.map(name => loadIntoAssets(name, srcOf.get(name)!)));
-        for (const name of unshown) {
-          const size = images.size(name);
-          this._imageInit!.unshown.push({ name, bytes: photoBytes(size.width, size.height) });
-          images.drop(name);
-        }
-        // imageMemory is the ceiling of every image the movie holds: what is whole in Assets leaves the photos that much less room
-        images.reserve(this._imageInit!.unshown.reduce((sum, u) => sum + u.bytes, 0) + this._imageInit!.otherImages.reduce((sum, name) => sum + wholeImageBytes(name), 0));
+        await takeUnshown(loaded);
+        this._reserveWhole();
       }
 
       lp.begin('sound', 1);                                    // one whole: `mixdown` says how far it is
@@ -617,7 +613,7 @@ export class Movie {
    * Build the composition tree for these variables and this size, off stage: `{name}` replaced, the root shape (with the numeric variables for the
    * expressions), transitions expanded, every layer built. Used by `init` and by `rebuild`.
    */
-  private async _construct(composition: CompositionSpec | undefined, vars: Vars, width: number, height: number, lp?: LoadProgress, sizeWins = this._resized, reuse?: ReusePool): Promise<CompositionSequence> {
+  private async _construct(composition: CompositionSpec | undefined, vars: Vars, width: number, height: number, lp?: LoadProgress, sizeWins = this._resized, reuse?: ReusePool, images: ImageStreamer | null = this._images): Promise<CompositionSequence> {
     // components placed first (their {params} before the movie's {vars}), then the moments by name (`at: 'host@in'`) become seconds
     const timed = resolveMoments(applyVars(expandComponents(composition).spec, vars), { duration: this._duration, frameRate: this._frameRate });
     const spec = timed.spec;
@@ -626,7 +622,7 @@ export class Movie {
     const rootShape: CompositionShape = {
       width, height, duration: this._duration, frameRate: this._frameRate, vars: numericVars(vars),
       ...(this.app?.renderer ? { renderer: this.app.renderer } : {}),
-      ...(this._images ? { images: this._images } : {}),
+      ...(images ? { images } : {}),
       ...(reuse ? { reuse } : {}),
       ...(lp ? { onLayerBuilt: async () => { lp.tick(); await lp.yieldIfDue(); } } : {}),
     };
@@ -708,10 +704,11 @@ export class Movie {
   }
 
   /**
-   * Build the composition again, with what `change` replaces (variables, the composition, the size), and put the movie back where it was: the
-   * same frame, playing or not, the poster if that was shown. The new composition is built first: when that fails the old one stays, `error` is
-   * emitted and the promise rejects. The sound is mixed again only when it changed (`audio: 'reused'` otherwise). Calls that arrive while a
-   * rebuild runs are joined into one more rebuild (the latest values win), so a slider can call it on every move.
+   * Build the composition again, with what `change` replaces (variables, the composition, the size, the list of assets), and put the movie
+   * back where it was: the same frame, playing or not, the poster if that was shown. The new composition is built first: when that fails the
+   * old one stays (with its assets), `error` is emitted and the promise rejects. The sound is mixed again only when it changed (`audio: 'reused'`
+   * otherwise). Calls that arrive while a rebuild runs are joined into one more rebuild (the latest values win), so a slider can call it on
+   * every move.
    */
   async rebuild(change: RebuildOptions = {}): Promise<RebuildReport> {
     return this._rebuild(change, 'rebuild');
@@ -719,7 +716,7 @@ export class Movie {
 
   private async _rebuild(change: RebuildOptions, reason: RebuildReason): Promise<RebuildReport> {
     this._requireReady('rebuild');
-    warnUnknownOptions('movie.rebuild()', change, ['composition', 'vars', 'width', 'height']);
+    warnUnknownOptions('movie.rebuild()', change, ['composition', 'vars', 'width', 'height', 'assets']);
     if (this._rebuildRun) {
       if (!this._rebuildNext) {
         let resolve!: (r: RebuildReport) => void, reject!: (e: unknown) => void;
@@ -755,6 +752,8 @@ export class Movie {
     let sequence: CompositionSequence | null = null;
     let reusePool: ReusePool | null = null;
     let swapped = false;
+    /** `rebuild({ assets })`: the new list made ready; committed after the swap, taken back when the rebuild fails before it. */
+    let staged: AssetChange | null = null;
     const alive = () => { if (this._initState !== 'ready') throw new Error('pixi-effects: the movie was destroyed while it was being rebuilt'); };
     try {
       // what changes
@@ -781,10 +780,21 @@ export class Movie {
       changed = changed || sizeChanged || change.composition !== undefined || reason === 'rebuild';
       if (!changed) return { reason, ms: 0, audio: 'none', frame: this._currentFrame, playing: this._isPlaying, unchanged: true };
 
-      // build the new composition and its sound off the stage, while the old one goes on (playing, seekable): the size and the swap come last
-      reusePool = reusePoolOf(this._rootSequence as CompositionSequence | null);
-      sequence = await this._construct(composition, vars, width, height, undefined, this._resized || this._initSized || sizeChanged, reusePool);
+      // the new list of assets: the added ones load off the stage while the old composition goes on; a streamed photo removed or replaced
+      // is kept for the tree on stage under another key until the swap (its plan follows it at once)
+      if (change.assets !== undefined) {
+        staged = await stageAssets(change.assets, this._assets!, retired => { const onStage = this._rootSequence; if (onStage) this._planImages(onStage, retired); });
+        alive();
+      }
+      const retired = staged?.retired;
+      const assetsAdded = staged?.added ?? [], assetsRemoved = staged?.removed ?? [];
+      const images = staged ? staged.streamer : this._images;
+      // build the new composition and its sound off the stage, while the old one goes on (playing, seekable): the size and the swap come last.
+      // A layer of the old tree that a removed or replaced asset may live in (a scene2d or scene3d setup reads assets by name) is not taken over.
+      reusePool = reusePoolOf(staged && staged.removed.length > 0 ? null : this._rootSequence as CompositionSequence | null);
+      sequence = await this._construct(composition, vars, width, height, undefined, this._resized || this._initSized || sizeChanged, reusePool, images);
       alive();
+      if (staged) { await staged.settle(); alive(); }
       const timeline = createTimeline({ paused: true, defaults: { ease: 'none' } });
       lengthen(timeline, this._duration);
       sequence.bindTimeline(timeline);
@@ -808,15 +818,19 @@ export class Movie {
       }
       try {
         alive();
-        const images = this._images, onStage = this._rootSequence;
+        const onStage = this._rootSequence;
         if (images && onStage) {
           // the new tree's photos at this moment load while the old tree is still on stage, its own kept (a plan of both trees): the swap
-          // shows no photo missing
-          const pins = collectImagePins(onStage);
+          // shows no photo missing. A streamer new with this list of assets is the new tree's alone (the old tree shows Assets' photos)
+          const own = images === this._images;
+          const pins = own ? this._imagePins(onStage, retired) : new Map<string, PinReason>();
           for (const [name, reason] of collectImagePins(sequence)) if (!pins.has(name)) pins.set(name, reason);
-          images.setPlan(planImages([...collectImageUses(onStage), ...collectImageUses(sequence)], pins));
+          images.setPlan(planImages([...(own ? this._imageUses(onStage, retired) : []), ...collectImageUses(sequence)], pins));
           await images.prepare(this._shownTime());
           alive();
+          // no turn holds a playing movie without a streamer still: the moment shown may have moved on meanwhile, its photos are ready
+          // when the tree is swapped (nothing waits from this check to the swap)
+          while (!own && !images.residentAt(this._shownTime())) { await images.prepare(this._shownTime()); alive(); }
         }
       } catch (e) { release(); throw e; }
 
@@ -844,7 +858,7 @@ export class Movie {
         const old = this._rootSequence, oldTimeline = this.timeline;
         // the new tree goes on stage at the moment shown, not at its timeline's 0: PixiJS's ticker may draw it before the put-back below
         // has its turn (a playback frame queued meanwhile may be loading a photo)
-        if (this._images) timeline.time(this._shownTime());
+        if (images) timeline.time(this._shownTime());
         if (old?.target) root.removeChild(old.target);
         if (sequence.target) root.addChild(sequence.target);
         this._rootSequence = sequence;
@@ -852,10 +866,18 @@ export class Movie {
         commitReuse(sequence, reusePool);                                     // a layer that took over an old layer's state owns it now
         this.timeline = timeline;
         this._timeFilters = collectTimeFilters(sequence);
+        if (staged) this._images = staged.streamer;                          // (the photos may stream from this list on)
         this._planImages(sequence);                                           // the new tree's photos: when each is on screen, what it keeps loaded
         const loud = quietUnbind();
         try { safeRun(() => old?.destroy()); } finally { loud(); }
         safeRun(() => oldTimeline?.kill());
+        if (staged) {
+          // the old tree is gone: what the new list does not have is let go
+          const done = staged;
+          staged = null;
+          safeRun(() => done.commit());
+          this._reserveWhole();
+        }
         this._vars = vars;
         this._composition = composition;
         this.stops = normalizeStops(this._stopsOf(composition, vars), this._duration, this._frameRate);
@@ -871,11 +893,14 @@ export class Movie {
         else await this._quietly(() => this.gotoFrame(frame, true));
       } catch (e) { console.warn('pixi-effects: could not draw the frame after a rebuild:', e); this._emitError('playback', e); }
       if (wasPlaying && !goOn && this._initState === 'ready' && !this._isPlaying) { this._silent++; try { this.play(); } finally { this._silent--; } }
-      const report: RebuildReport = { reason, ms: Math.round((performance.now() - started) * 10) / 10, audio, frame, playing: wasPlaying };
+      const report: RebuildReport = { reason, ms: Math.round((performance.now() - started) * 10) / 10, audio, frame, playing: wasPlaying,
+        ...(change.assets !== undefined ? { assets: { added: assetsAdded, removed: assetsRemoved } } : {}) };
       this.emit('rebuilt', report);
       return report;
     } catch (err) {
       if (sequence) safeRun(() => sequence!.destroy());
+      // the assets as they were (after the tree that failed is gone: it may show an added photo)
+      if (staged) { const back = staged; staged = null; safeRun(() => back.rollback()); }
       // the tree that failed may have pinned photos (a luma map, a scene2d texture), or been planned beside the one on stage: that one's plan again
       const onStage = this._rootSequence;
       if (!swapped && onStage) safeRun(() => this._planImages(onStage));
@@ -1046,13 +1071,35 @@ export class Movie {
     try { return await fn(); } finally { this._home = null; }
   }
 
-  /** The photos' plan for a tree on stage (init, a rebuild's swap): when each photo is on screen, and what the tree keeps loaded for its own reasons. */
-  private _planImages(tree: Sequence): void {
+  /**
+   * The photos' plan for a tree on stage (init, a rebuild's swap): when each photo is on screen, and what the tree keeps loaded for its own reasons.
+   * `retired`: the streamed photos a `rebuild({ assets })` took off their names, by the key the tree on stage still shows each under.
+   */
+  private _planImages(tree: Sequence, retired?: Map<string, string>): void {
     const images = this._images;
     if (!images) return;
-    const pins = collectImagePins(tree);
+    const pins = this._imagePins(tree, retired);
     images.retainPins(pins.keys());                                // a pin the tree before made and this one does not: that photo streams again
-    images.setPlan(planImages(collectImageUses(tree), pins));
+    images.setPlan(planImages(this._imageUses(tree, retired), pins));
+  }
+
+  /** A tree's uses of the photos (`collectImageUses`), a retired photo named by the key it is kept under. */
+  private _imageUses(tree: Sequence, retired?: Map<string, string>): ImageUse[] {
+    const uses = collectImageUses(tree);
+    return retired && retired.size > 0 ? uses.map(u => (retired.has(u.asset) ? { ...u, asset: retired.get(u.asset)! } : u)) : uses;
+  }
+
+  /** What a tree keeps loaded (`collectImagePins`), a retired photo named by the key it is kept under. */
+  private _imagePins(tree: Sequence, retired?: Map<string, string>): Map<string, PinReason> {
+    const pins = collectImagePins(tree);
+    return retired && retired.size > 0 ? new Map([...pins].map(([name, reason]) => [retired.get(name) ?? name, reason])) : pins;
+  }
+
+  /** imageMemory is the ceiling of every image the movie holds: what is whole in Assets leaves the photos that much less room. */
+  private _reserveWhole(): void {
+    const images = this._images, a = this._assets;
+    if (!images || !a) return;
+    images.reserve(a.unshown.reduce((sum, u) => sum + u.bytes, 0) + a.otherImages.reduce((sum, name) => sum + wholeImageBytes(name), 0));
   }
 
   /**
@@ -1728,10 +1775,12 @@ export class Movie {
       safeRun(() => this.app?.destroy(true, { children: true, texture: true }));
       this.app = null;
     } finally { loud(); }
-    for (const url of this._objectUrls) URL.revokeObjectURL(url);
-    this._objectUrls = [];
+    if (this._assets) {
+      for (const url of this._assets.objectUrls) URL.revokeObjectURL(url);
+      forgetAssets(this._assets);                                             // what it held in Assets stays there, as before
+    }
+    this._assets = null;
     this._imageBudget = null;
-    this._imageInit = null;
     this.audioBuffer = null;
     this._audioSources = [];
     this._mixStats = null;

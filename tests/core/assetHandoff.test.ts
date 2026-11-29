@@ -1,6 +1,6 @@
 import { beforeAll, describe, it, expect, vi } from 'vitest';
 import { Assets, Cache, Texture, TextureSource, path } from 'pixi.js';
-import { loadAssets } from '../../src/core/AssetLoader';
+import { loadAssets, stageAssets } from '../../src/core/AssetLoader';
 import type { TextureOps } from '../../src/core/ImageStreamer';
 
 // The handoff of photos under the budget, with fake decoding: two inits of the same photos whose decodes land at the same moment hand
@@ -60,5 +60,51 @@ describe('loadAssets: two inits of the same photos handing over at the same mome
     expect(Assets.loader.promiseCache[key], 'the page\'s load is left as it was').toBe(pages);
     expect(Cache.has('clash')).toBe(false);
     delete Assets.loader.promiseCache[key];
+  });
+});
+
+// A rebuild with a new list of assets under the budget (spec §8): two movies of the same photo share its texture ("the cache wins"), so a
+// movie that removes it lets it go only when no other movie shows it, and leaves the names another movie knows it by. A rebuild that fails
+// puts every name back as it was.
+describe('stageAssets under the budget', () => {
+  /** Decodes at once: an 8 x 8 source per load. */
+  const quickOps = () => ({ load: async () => new TextureSource({ width: 8, height: 8 }), measure: async () => ({ width: 8, height: 8 }) }) as unknown as TextureOps<Texture, TextureSource>;
+
+  it('a photo two movies show: removed by one, the other keeps it under its name; removed by both, it is let go', async () => {
+    const src = 'data:image/png;base64,iVBORw0KGgo=stage-shared';
+    const a = await loadAssets([{ name: 'shared', src }], audio, { mb: 1024 }, quickOps());
+    const b = await loadAssets([{ name: 'shared', src }], audio, { mb: 1024 }, quickOps());
+    const tex = Cache.get<Texture>('shared');
+    const one = await stageAssets([], a, () => {});
+    expect(one.removed).toEqual(['shared']);
+    expect(Cache.get('shared'), 'the other movie knows it by that name').toBe(tex);
+    one.commit();
+    expect(tex.destroyed).toBe(false);
+    const two = await stageAssets([], b, () => {});
+    expect(Cache.has('shared'), 'no movie names it now').toBe(false);
+    two.commit();
+    expect(tex.destroyed).toBe(true);
+    expect(Assets.loader.promiseCache[path.toAbsolute(src)]).toBeUndefined();
+    expect(Cache.has(src)).toBe(false);
+  });
+
+  it('a rebuild that fails puts a removed name and a replaced one back as they were, and lets go of what it added', async () => {
+    const [s1, s2, s3] = ['r1', 'r2', 'r3'].map(x => `data:image/png;base64,iVBORw0KGgo=stage-${x}`);
+    const a = await loadAssets([{ name: 'one', src: s1 }, { name: 'two', src: s2 }], audio, { mb: 1024 }, quickOps());
+    const t1 = Cache.get<Texture>('one'), t2 = Cache.get<Texture>('two');
+    const change = await stageAssets([{ name: 'two', src: s3 }], a, () => {});
+    expect(change.added).toEqual(['two']);
+    expect(change.removed).toEqual(['one', 'two']);
+    expect(Cache.has('one')).toBe(false);
+    const t3 = Cache.get<Texture>('two');
+    expect(t3).not.toBe(t2);
+    expect(t2.destroyed, 'the old picture lives until the swap').toBe(false);
+    change.rollback();
+    expect(Cache.get('one')).toBe(t1);
+    expect(Cache.get('two')).toBe(t2);
+    expect(t3.destroyed).toBe(true);
+    expect(await Assets.load('one'), 'the resolver knows the name again').toBe(t1);
+    expect(await Assets.load('two')).toBe(t2);
+    expect([...a.held.keys()]).toEqual(['one', 'two']);
   });
 });

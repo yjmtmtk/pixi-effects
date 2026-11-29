@@ -4,6 +4,7 @@ import { loadMediabunny } from './mediabunny';   // fetched for the first video 
 import type { AssetSpec } from '../types';
 import { AUDIO_FORMATS, MB, SOUND_EXTENSIONS, kindFromMime, kindFromName, photoBytes, unknownKindMessage, type AssetKind } from './imageBudget';
 import { ImageStreamer, photoLoadError, type TextureOps } from './ImageStreamer';
+import { quietUnbind } from './quietUnbind';
 
 export interface AudioAssetData {
   audioBuffer: AudioBuffer;
@@ -168,8 +169,20 @@ function assetsEntry(name: string, r: ResolvedSource): { alias: string; src: str
   return { alias: name, src: r.url, parser: mime === 'image/svg+xml' ? 'svg' : mime === 'image/ktx2' ? 'ktx2' : 'texture' };
 }
 
-/** What init made of `movie.init({ assets })`. */
-export interface LoadedAssets {
+/**
+ * A photo of the list: its decoded size, where the streamer loads it again, and (under the budget, or over it when no layer shows it) the
+ * texture Assets holds under its name.
+ */
+interface HeldPhoto { width: number; height: number; bytes: number; again: string | Blob; texture: Texture | null }
+/**
+ * An asset of the list that is not a photo: the URL Assets loaded it from (and its loader cache key), the object URLs made for it, and
+ * whether its URL was added to the resolver as a name of its own (a rebuild loads an added asset by its URL).
+ */
+interface HeldOther { key: string; url: string; image: boolean; made: string[]; byUrl: boolean }
+interface Held { src: AssetSpec['src']; photo: HeldPhoto | null; other: HeldOther | null }
+
+/** The movie's assets: what init made of `movie.init({ assets })`, and what a rebuild with a new list goes on from. */
+export interface AssetState {
   /** The photos' streamer when, all decoded, they would be over the budget; null when they all loaded (each is in Assets under its name). */
   streamer: ImageStreamer | null;
   /** The decoded size of the photos in bytes, name by name. */
@@ -178,6 +191,98 @@ export interface LoadedAssets {
   otherImages: string[];
   /** The object URLs made for Blob sources: the movie revokes them when it is destroyed. */
   objectUrls: string[];
+  /** The photos over the budget that no layer shows (after the first build): whole in Assets, kept loaded. */
+  unshown: Array<{ name: string; bytes: number }>;
+  /** Every asset of the list, by name, in its order. */
+  held: Map<string, Held>;
+  budget: { mb: number };
+  ops: TextureOps<Texture, TextureSource>;
+  audioContext: AudioContext;
+}
+
+/**
+ * Who shows what Assets holds for the movies of this page under the budget (a photo's texture, or the loader cache key of an asset that is
+ * not a photo), each movie with the names it knows it by: two movies of the same assets share them ("the cache wins"), so one movie's
+ * rebuild that removes an asset lets it go only when no other movie shows it.
+ */
+const holders = new Map<unknown, Map<AssetState, Set<string>>>();
+
+function hold(thing: unknown, owner: AssetState, name: string): void {
+  let by = holders.get(thing);
+  if (!by) holders.set(thing, by = new Map());
+  let names = by.get(owner);
+  if (!names) by.set(owner, names = new Set());
+  names.add(name);
+}
+
+/** `owner` no longer shows `thing` under `name`. Whether any movie still shows it. */
+function unhold(thing: unknown, owner: AssetState, name: string): boolean {
+  const by = holders.get(thing);
+  const names = by?.get(owner);
+  names?.delete(name);
+  if (names && names.size === 0) by!.delete(owner);
+  if (by && by.size === 0) holders.delete(thing);
+  return holders.has(thing);
+}
+
+/** Whether a movie other than `owner` knows `thing` by `name`. */
+function namedByOthers(thing: unknown, owner: AssetState, name: string): boolean {
+  for (const [by, names] of holders.get(thing) ?? []) if (by !== owner && names.has(name)) return true;
+  return false;
+}
+
+/** A destroyed movie shows nothing: what it held is left as it is (Assets keeps it), and another movie's rebuild may let it go. */
+export function forgetAssets(state: AssetState): void {
+  for (const [thing, by] of [...holders]) {
+    by.delete(state);
+    if (by.size === 0) holders.delete(thing);
+  }
+}
+
+/** The textures this library put in Assets (a photo cached under the budget, one loaded whole over it), with the loader cache entry it made. */
+const libraryTextures = new WeakMap<Texture, { key: string; url: string; entry: unknown }>();
+
+/** Destroys a texture this library put in Assets, and takes it out of the loader cache and the cache by its URL (as `Assets.unload` does). */
+function letGo(texture: Texture): void {
+  const own = libraryTextures.get(texture);
+  if (!own || texture.destroyed) return;   // the page's own, or unloaded by page code meanwhile
+  if (Assets.loader.promiseCache[own.key] === own.entry) delete Assets.loader.promiseCache[own.key];
+  if (Cache.has(own.url) && Cache.get(own.url) === texture) Cache.remove(own.url);
+  const loud = quietUnbind();   // the tree that drew it is gone; a bind group of its last draw may still hold it
+  try { texture.destroy(true); } finally { loud(); }
+}
+
+// PixiJS has no call that takes one name out of the cache (Cache.remove takes every key set with it) or puts a name back in the resolver
+// as it was: the fields its own Cache.remove and Resolver.removeAlias read and write are used for that.
+type CacheFields = { _cacheMap: Map<string, { keys: string[] }> };
+type ResolverFields = { _assetMap: Record<string, unknown>; _resolverHash: Record<string, unknown> };
+
+/**
+ * Takes `name` out of the cache and the resolver, leaving the other keys it was set with (the URL, other names of the same file). Gives the
+ * function that puts it back as it was.
+ */
+function unbindName(name: string): () => void {
+  const set = (Cache as unknown as CacheFields)._cacheMap.get(name);
+  const value = set ? Cache.get(name) : undefined;
+  if (set) {
+    Cache.remove(name);
+    const rest = set.keys.filter(k => k !== name);
+    if (rest.length > 0) Cache.set(rest, value);
+  }
+  const resolver = Assets.resolver as unknown as ResolverFields;
+  const asset = resolver._assetMap[name], hash = resolver._resolverHash[name];
+  Assets.resolver.removeAlias(name);
+  return () => {
+    if (asset !== undefined) resolver._assetMap[name] = asset;
+    if (hash !== undefined) resolver._resolverHash[name] = hash;
+    if (set) Cache.set(set.keys, value);
+  };
+}
+
+/** Puts photo names on a texture Assets holds by `url`, as init does. */
+function bindPhoto(names: string[], url: string, texture: Texture): void {
+  addNames(names, url);
+  Cache.set([url, ...names], texture);
 }
 
 /**
@@ -191,6 +296,7 @@ function cacheAsLoaded(names: string[], url: string, source: TextureSource, labe
   const key = path.toAbsolute(url);
   const loaded = { promise: Promise.resolve(texture), parser: loadTextures };
   ourLoads.set(loaded, texture);
+  libraryTextures.set(texture, { key, url, entry: loaded });
   // first, so that a source destroyed after a failure below takes its entries with it
   const forget = () => {
     if (Assets.loader.promiseCache[key] !== loaded) return;   // unloaded already, or loaded again since
@@ -220,10 +326,11 @@ function addNames(names: string[], url: string): string[] {
  * that no layer showed after the first build (decision 4 of the image-streaming plan; page code may read it). A Blob gets an object URL
  * that stays for the page's life, like the URL of a photo cached under the budget.
  */
-export async function loadIntoAssets(name: string, src: string | Blob): Promise<void> {
+export async function loadIntoAssets(name: string, src: string | Blob): Promise<Texture | null> {
   const known = typeof src === 'string' ? src : blobTextures.get(src)?.url;
   const url = known ?? URL.createObjectURL(src as Blob);
   const added = addNames([name], url);
+  const key = path.toAbsolute(url), before = Assets.loader.promiseCache[key];
   let texture: unknown;
   try { texture = await Assets.load(name); }
   catch (err) {
@@ -232,8 +339,12 @@ export async function loadIntoAssets(name: string, src: string | Blob): Promise<
     if (known === undefined) URL.revokeObjectURL(url);
     throw photoLoadError(name, src, err);
   }
+  if (!(texture instanceof Texture)) return null;
   // a Blob is known by this URL from now on, as a photo cached under the budget is: a second movie of the same Blob takes the texture
-  if (typeof src !== 'string' && texture instanceof Texture) blobTextures.set(src, { url, texture });
+  if (typeof src !== 'string') blobTextures.set(src, { url, texture });
+  // loaded by this call (not found in the loader cache): a rebuild that removes the asset may let it go
+  if (!before && Assets.loader.promiseCache[key]) libraryTextures.set(texture, { key, url, entry: Assets.loader.promiseCache[key] });
+  return texture;
 }
 
 /** The textures this page made of photos given as Blobs, with the URL Assets knows each by: a second movie of the same Blob takes it. */
@@ -301,7 +412,7 @@ const PHOTO_LOADS = 6;
 
 interface Photo {
   name: string;
-  /** Its place in `movie.init({ assets })`: the handoff follows it, not the order the loads land in. */
+  /** Its place in the list of assets: the handoff follows it, not the order the loads land in. */
   index: number;
   /** Where it loads from now: the file in hand, else its URL. */
   from: string | Blob;
@@ -315,6 +426,101 @@ interface Photo {
 
 /** `source` is a picture this load decoded (null when only measured); `before` is the texture the page already had of it. */
 interface Decoded { source: TextureSource | null; width: number; height: number; before: { url: string; texture: Texture } | null }
+
+function photoOf(name: string, index: number, r: ResolvedSource, src: AssetSpec['src']): Photo {
+  return {
+    name, index, label: r.url || (typeof File !== 'undefined' && src instanceof File ? src.name : 'Blob'), from: r.blob ?? r.url,
+    again: typeof src !== 'string' || src.startsWith('blob:') ? r.blob! : r.url,
+    key: src,
+  };
+}
+
+/**
+ * Decodes each file once (two names of one file share the decode), or only measures it once `measureOnly()` says so. A photo the page
+ * already loaded (another movie, page code) is not decoded again.
+ */
+function decoder(ops: TextureOps<Texture, TextureSource>, decoded: Map<string | Blob, Promise<Decoded>>, measureOnly: () => boolean): (p: Photo) => Promise<Decoded> {
+  return (p) => {
+    let d = decoded.get(p.key);
+    if (!d) {
+      d = (async () => {
+        const now = cachedNow(p.key);
+        const before = now instanceof Promise ? await loadedBefore(p.key) : now;
+        if (before === 'other') throw conflictError(p);
+        if (before) return { source: null, width: before.texture.width, height: before.texture.height, before };
+        try {
+          if (measureOnly()) return { source: null, ...await ops.measure(p.from), before: null };
+          const source = await ops.load(p.from);
+          return { source, width: source.width, height: source.height, before: null };
+        } catch (err) { throw photoLoadError(p.name, p.again, err); }
+      })();
+      decoded.set(p.key, d);
+    }
+    return d;
+  };
+}
+
+/**
+ * Puts one file's decoded photo where Assets would have it, under `names` (none: under its URL only), and gives the texture with the URL
+ * Assets knows it by. The cache wins: a texture of this file that the page got meanwhile (another movie's init running at the same time,
+ * page code) is the one these names show too, as a second Assets.load would give it; the copy decoded here goes. The last look is made with
+ * no wait before the texture goes in, so two handoffs at the same moment cannot both put one in. A source put in the cache, or destroyed, is
+ * added to `handed`; one decoded again here to `redecoded`.
+ */
+async function handOver(key: string | Blob, named: Photo[], d: Decoded, ops: TextureOps<Texture, TextureSource>, names: string[], handed: Set<TextureSource>, redecoded: TextureSource[]): Promise<Found> {
+  let source = d.source;
+  let before: Found | null;
+  for (;;) {
+    const now = cachedNow(key);
+    if (now instanceof Promise) { await now; continue; }
+    if (now === 'other') throw conflictError(named[0]);   // the page loaded it meanwhile
+    if (now || source) { before = now; break; }
+    // the page's texture this load reused at its start was unloaded since: it decodes its own after all, and looks again
+    source = await ops.load(named[0].from).catch(err => { throw photoLoadError(named[0].name, named[0].again, err); });
+    redecoded.push(source);
+  }
+  if (before) {
+    if (source) { handed.add(source); source.destroy(); }
+    if (names.length > 0) bindPhoto(names, before.url, before.texture);
+    return before;
+  }
+  // Assets knows a file by a URL: a Blob's object URL stays for the page's life like any src (Assets.unload then Assets.load of the
+  // name loads it again, also after this movie is destroyed while another shows the photo), so it is not one this movie revokes
+  const known = typeof key === 'string' ? key : blobTextures.get(key)?.url;
+  const url = known ?? URL.createObjectURL(key as Blob);
+  let texture: Texture;
+  try { texture = cacheAsLoaded(names, url, source!, named[0].label); }
+  catch (err) {
+    if (known === undefined) URL.revokeObjectURL(url);   // made just now and never cached: nothing will load from it
+    throw err;
+  }
+  handed.add(source!);   // in the cache now: a later failure leaves it there
+  if (typeof key !== 'string') blobTextures.set(key, { url, texture });
+  return { url, texture };
+}
+
+/**
+ * The photos a streamer holds that no layer took (page code or a free-box layer may read them by name) leave it (spec §2): one still in
+ * Assets stays there, the others are loaded whole into Assets, as under the budget. Each is listed in `unshown`; each texture loaded is
+ * pushed to `loaded` as it lands.
+ */
+async function moveUntaken(s: ImageStreamer, held: Map<string, Held>, owner: AssetState, unshown: AssetState['unshown'], loaded: Array<{ name: string; texture: Texture }> = []): Promise<void> {
+  // (every name the streamer holds is one of the list: it was added from there)
+  const names = s.untaken().filter(name => held.get(name)?.photo);
+  await Promise.all(names.map(async name => {
+    const photo = held.get(name)!.photo!;
+    if (photo.texture) return;
+    const texture = await loadIntoAssets(name, held.get(name)!.src as string | Blob);
+    if (!texture) return;
+    photo.texture = texture;
+    hold(texture, owner, name);
+    loaded.push({ name, texture });
+  }));
+  for (const name of names) {
+    unshown.push({ name, bytes: held.get(name)!.photo!.bytes });
+    s.drop(name);
+  }
+}
 
 /**
  * Loads `movie.init({ assets })`. Sounds, videos and pictures that are not photos go through the `'pixi-effects'` Assets bundle as before.
@@ -330,9 +536,10 @@ export async function loadAssets(
   budget: { mb: number },
   ops: TextureOps<Texture, TextureSource>,
   onProgress?: (fraction: number) => void,
-): Promise<LoadedAssets> {
+): Promise<AssetState> {
   ensureLoadersRegistered(audioContext);
   const made: string[] = [];
+  const madeBy = new Map<string, string[]>();
   const decoded = new Map<string | Blob, Promise<Decoded>>();
   const budgetBytes = budget.mb * MB;
   let totalBytes = 0;
@@ -352,19 +559,17 @@ export async function loadAssets(
     const bundle: Array<ReturnType<typeof assetsEntry>> = [];
     const unknown: Array<{ spec: AssetSpec; index: number }> = [];
     const late: Array<ReturnType<typeof assetsEntry>> = [];
-    const photo = (name: string, index: number, r: ResolvedSource, src: AssetSpec['src']): Photo => ({
-      name, index, label: r.url || (typeof File !== 'undefined' && src instanceof File ? src.name : 'Blob'), from: r.blob ?? r.url,
-      again: typeof src !== 'string' || src.startsWith('blob:') ? r.blob! : r.url,
-      key: src,
-    });
     const other = (name: string, index: number, r: ResolvedSource, into: Array<ReturnType<typeof assetsEntry>>) => {
       if (r.kind === 'image') otherImages.push({ name, index });
       into.push(assetsEntry(name, r));
     };
     assets.forEach((a, index) => {
-      const r = resolveByName(a, made);
+      const mine: string[] = [];
+      const r = resolveByName(a, mine);
+      made.push(...mine);
+      madeBy.set(a.name, mine);
       if (!r) unknown.push({ spec: a, index });
-      else if (r.kind === 'photo') photos.push(photo(a.name, index, r, a.src));
+      else if (r.kind === 'photo') photos.push(photoOf(a.name, index, r, a.src));
       else other(a.name, index, r, bundle);
     });
     // what the names say loads at once, beside the photos; what only a fetch can say is found among the photos' loads
@@ -372,24 +577,7 @@ export async function loadAssets(
     bundled = Assets.loadBundle('pixi-effects', p => { bundleDone = p * bundle.length; tell(); });
     bundled.catch(() => {});   // awaited below; a photo that fails first must not leave it unhandled
 
-    const decode = (p: Photo): Promise<Decoded> => {
-      let d = decoded.get(p.key);
-      if (!d) {
-        d = (async () => {
-          const now = cachedNow(p.key);
-          const before = now instanceof Promise ? await loadedBefore(p.key) : now;
-          if (before === 'other') throw conflictError(p);
-          if (before) return { source: null, width: before.texture.width, height: before.texture.height, before };
-          try {
-            if (over) return { source: null, ...await ops.measure(p.from), before: null };
-            const source = await ops.load(p.from);
-            return { source, width: source.width, height: source.height, before: null };
-          } catch (err) { throw photoLoadError(p.name, p.again, err); }
-        })();
-        decoded.set(p.key, d);
-      }
-      return d;
-    };
+    const decode = decoder(ops, decoded, () => over);
     // every name counts (a file named twice is two photos in the streamer); the total decides as each one lands
     const countPhoto = async (p: Photo) => {
       const d = await decode(p);
@@ -400,9 +588,9 @@ export async function loadAssets(
     await eachLimited(work, PHOTO_LOADS, async item => {
       if ('spec' in item) {
         const { spec, index } = item;
-        const r = await resolveSource(spec, made);
+        const r = await resolveSource(spec, made);   // (a string: no object URL is made for it)
         if (r.kind !== 'photo') { other(spec.name, index, r, late); return; }
-        const p = photo(spec.name, index, r, spec.src);
+        const p = photoOf(spec.name, index, r, spec.src);
         photos.push(p);
         await countPhoto(p);
       } else await countPhoto(item);
@@ -412,46 +600,12 @@ export async function loadAssets(
     photos.sort((a, b) => a.index - b.index);
     const others = otherImages.sort((a, b) => a.index - b.index).map(o => o.name);
 
+    const found = new Map<string | Blob, Found>();
     if (!over) {
       // as Assets would have it: one texture per file, under every name it has
       const files = new Map<string | Blob, Photo[]>();
       for (const p of photos) files.set(p.key, [...(files.get(p.key) ?? []), p]);
-      for (const [key, named] of files) {
-        const d = await decoded.get(key)!;
-        const names = named.map(p => p.name);
-        // the cache wins: a texture of this file that the page got meanwhile (another movie's init running at the same time, page code)
-        // is the one these names show too, as a second Assets.load would give it; the copy decoded here goes. The last look is made with
-        // no wait before the texture goes in, so two inits handing over at the same moment cannot both put one in.
-        let source = d.source;
-        let before: Found | null;
-        for (;;) {
-          const now = cachedNow(key);
-          if (now instanceof Promise) { await now; continue; }
-          if (now === 'other') throw conflictError(named[0]);   // the page loaded it meanwhile
-          if (now || source) { before = now; break; }
-          // the page's texture this init reused at its start was unloaded since: this init decodes its own after all, and looks again
-          source = await ops.load(named[0].from).catch(err => { throw photoLoadError(named[0].name, named[0].again, err); });
-          redecoded.push(source);
-        }
-        if (before) {
-          if (source) { handed.add(source); source.destroy(); }
-          addNames(names, before.url);
-          Cache.set([before.url, ...names], before.texture);
-          continue;
-        }
-        // Assets knows a file by a URL: a Blob's object URL stays for the page's life like any src (Assets.unload then Assets.load of the
-        // name loads it again, also after this movie is destroyed while another shows the photo), so it is not one this movie revokes
-        const known = typeof key === 'string' ? key : blobTextures.get(key)?.url;
-        const url = known ?? URL.createObjectURL(key as Blob);
-        let texture: Texture;
-        try { texture = cacheAsLoaded(names, url, source!, named[0].label); }
-        catch (err) {
-          if (known === undefined) URL.revokeObjectURL(url);   // made just now and never cached: nothing will load from it
-          throw err;
-        }
-        handed.add(source!);   // in the cache now: a later failure leaves it there
-        if (typeof key !== 'string') blobTextures.set(key, { url, texture });
-      }
+      for (const [key, named] of files) found.set(key, await handOver(key, named, await decoded.get(key)!, ops, named.map(p => p.name), handed, redecoded));
     } else {
       // the photos decoded so far stay resident, in the order of the assets, while they fit; the rest were only to be measured
       streamer = new ImageStreamer(ops, budgetBytes, { budgetMB: budget.mb });
@@ -483,7 +637,24 @@ export async function loadAssets(
       Assets.add(late);
       await Assets.load(late.map(e => e.alias), p => { lateDone = p * late.length; tell(); });
     }
-    return { streamer, totalBytes, otherImages: others, objectUrls: made };
+    const state: AssetState = { streamer, totalBytes, otherImages: others, objectUrls: made, unshown: [], held: new Map(), budget, ops, audioContext };
+    const photoBy = new Map(photos.map(p => [p.name, p]));
+    const entryOf = new Map([...bundle, ...late].map(e => [e.alias, e]));
+    for (const a of assets) {
+      const p = photoBy.get(a.name);
+      if (p) {
+        const d = await decoded.get(p.key)!;
+        const texture = found.get(p.key)?.texture ?? null;
+        state.held.set(a.name, { src: a.src, photo: { width: d.width, height: d.height, bytes: photoBytes(d.width, d.height), again: p.again, texture }, other: null });
+        if (texture) hold(texture, state, a.name);
+        continue;
+      }
+      const e = entryOf.get(a.name)!;
+      const key = path.toAbsolute(e.src);
+      state.held.set(a.name, { src: a.src, photo: null, other: { key, url: e.src, image: others.includes(a.name), made: madeBy.get(a.name) ?? [], byUrl: false } });
+      hold(key, state, a.name);
+    }
+    return state;
   } catch (err) {
     // a decoded photo not handed over is destroyed; the streamer destroys its own; a cached one stays, as Assets keeps what a bundle
     // loaded before one of its files failed
@@ -492,6 +663,289 @@ export async function loadAssets(
     for (const source of redecoded) if (!handed.has(source)) source.destroy();
     await Promise.allSettled([bundled]);   // an object URL is revoked only once nothing loads from it
     for (const url of made) URL.revokeObjectURL(url);
+    throw err;
+  }
+}
+
+/**
+ * After the first build over the budget: the photos no layer took leave the streamer for Assets, whole, and are counted as kept loaded.
+ */
+export function takeUnshown(state: AssetState): Promise<void> {
+  return state.streamer ? moveUntaken(state.streamer, state.held, state, state.unshown) : Promise.resolve();
+}
+
+/** Takes an asset that is not a photo out of Assets: its loader cache entry, its URL in the cache (with what was set with it); a texture is destroyed. */
+function unloadOther(key: string, url: string): void {
+  const value = Cache.has(url) ? Cache.get(url) : undefined;
+  delete Assets.loader.promiseCache[key];
+  if (Cache.has(url)) Cache.remove(url);
+  if (value instanceof Texture && !value.destroyed) {
+    const loud = quietUnbind();
+    try { value.destroy(true); } finally { loud(); }
+  }
+}
+
+/** What a rebuild with a new list of assets made ready (`stageAssets`), and how it is finished or taken back. */
+export interface AssetChange {
+  /** The assets added (a replaced one too), in the order of the new list. */
+  added: string[];
+  /** The assets removed (a replaced one too), in the order of the old list. */
+  removed: string[];
+  /** The streamer the new tree is built with: the movie's, a new one when the photos are over the budget only with this list, or null. */
+  streamer: ImageStreamer | null;
+  /** The streamed photos removed or replaced: the key the movie's streamer keeps each under for the tree on stage, by its name. */
+  retired: Map<string, string>;
+  /** Once the new tree is built: a photo no layer of it shows leaves the streamer for Assets, whole (as after init's first build). */
+  settle(): Promise<void>;
+  /** Once the new tree is on stage and the old one is destroyed: what the new list does not have is let go, and the state is the new list's. */
+  commit(): void;
+  /** The rebuild failed: every asset is as it was. */
+  rollback(): void;
+}
+
+function safely(fn: () => void): void {
+  try { fn(); } catch (e) { console.warn('pixi-effects: cleanup step threw, continuing:', e); }
+}
+
+/**
+ * Makes a rebuild's new list of assets ready while the old tree plays on (spec §8). An asset is the same when its name and `src` are
+ * (`===`; a Blob by identity); the others are added or removed (a replaced one is both). The added ones load now: a sound, a video, a
+ * picture that is not a photo through Assets (under its URL); a photo decoded under the budget, measured when it streams. The budget is
+ * counted again with the new list: over it the photos stream from now on (a new streamer; the photos in Assets move into it after the swap),
+ * never the other way. Then, with no wait, the names move: a removed name is no longer found (a tree that names it fails to build as at
+ * init), a replaced one finds the new asset, a streamed photo removed or replaced is kept under another key (`onRetired` is called right
+ * then with them, so the plan of the tree on stage follows). The tree on stage still shows what it showed: nothing is destroyed before
+ * `commit()`. Under the budget, what another movie of the page shows too (the cache wins) is not let go, nor a name it knows it by.
+ */
+export async function stageAssets(list: AssetSpec[], state: AssetState, onRetired: (retired: Map<string, string>) => void): Promise<AssetChange> {
+  if (!Array.isArray(list)) throw new Error(`pixi-effects: movie.rebuild({ assets }) is the whole new list of assets, as in movie.init({ assets }): an array of { name, src }; got ${list === null ? 'null' : typeof list}`);
+  const seen = new Set<string>();
+  for (const a of list as unknown[]) {
+    const name = (a as { name?: unknown } | null)?.name;
+    if (typeof name !== 'string') throw new Error(`pixi-effects: movie.rebuild({ assets }): each asset is { name, src }, as in movie.init({ assets }); got ${JSON.stringify(a)}`);
+    if (seen.has(name)) throw new Error(`pixi-effects: movie.rebuild({ assets }): the name "${name}" is given twice; give each asset a name of its own`);
+    seen.add(name);
+  }
+  const byName = new Map(list.map(a => [a.name, a]));
+  const same = (name: string) => { const h = state.held.get(name); return h !== undefined && byName.has(name) && byName.get(name)!.src === h.src; };
+  const removed = [...state.held.keys()].filter(name => !same(name));
+  const addedSpecs = list.filter(a => !same(a.name));
+  const inOrder = () => new Map(list.map(a => [a.name, state.held.get(a.name)!]));
+  if (removed.length === 0 && addedSpecs.length === 0) {
+    return { added: [], removed: [], streamer: state.streamer, retired: new Map(), settle: async () => {}, commit: () => { state.held = inOrder(); }, rollback: () => {} };
+  }
+
+  const ops = state.ops, budgetBytes = state.budget.mb * MB, streamer0 = state.streamer;
+  /** What puts the assets back as they were, in the order it was done (undone from the last). */
+  const undo: Array<() => void> = [];
+  const takeBack = () => { for (const fn of undo.splice(0).reverse()) safely(fn); };
+  const made: string[] = [];
+  const madeBy = new Map<string, string[]>();
+  undo.push(() => { for (const url of made) URL.revokeObjectURL(url); });
+  const decoded = new Map<string | Blob, Promise<Decoded>>();
+  const handed = new Set<TextureSource>(), redecoded: TextureSource[] = [];
+  undo.push(() => {
+    for (const d of decoded.values()) d.then(x => { if (x.source && !handed.has(x.source)) x.source.destroy(); }, () => {});
+    for (const source of redecoded) if (!handed.has(source)) source.destroy();
+  });
+  let othersLoading: Promise<unknown> = Promise.resolve();
+  try {
+    // what each added asset is
+    const photos: Photo[] = [];
+    const others: Array<{ name: string; r: ResolvedSource; entry: ReturnType<typeof assetsEntry>; key: string; byUrl: boolean }> = [];
+    await eachLimited(addedSpecs.map((a, index) => ({ a, index })), PHOTO_LOADS, async ({ a, index }) => {
+      const mine: string[] = [];
+      const pending = resolveSource(a, mine);   // the object URL it makes for a Blob is made before its first wait
+      made.push(...mine);
+      madeBy.set(a.name, mine);
+      const r = await pending;
+      if (r.kind === 'photo') { photos.push(photoOf(a.name, index, r, a.src)); return; }
+      const entry = assetsEntry(a.name, r);
+      others.push({ name: a.name, r, entry, key: path.toAbsolute(entry.src), byUrl: false });
+    });
+    photos.sort((x, y) => x.index - y.index);
+
+    // the assets that are not photos load under their URL only (a replaced name still finds the old asset until the names move)
+    for (const o of others) {
+      if (Assets.resolver.hasKey(o.entry.src)) continue;
+      Assets.add({ ...o.entry, alias: o.entry.src });
+      o.byUrl = true;
+    }
+    undo.push(() => {
+      for (const o of others) {
+        if (holders.has(o.key)) continue;   // another asset of the page is the same file
+        unloadOther(o.key, o.entry.src);
+        if (o.byUrl) Assets.resolver.removeAlias(o.entry.src);
+      }
+    });
+    othersLoading = others.length > 0 ? Assets.load(others.map(o => o.entry.src)) : Promise.resolve({});
+    const values = await othersLoading as Record<string, unknown>;
+
+    // the photos: the budget counted again with the new list
+    let totalBytes = [...state.held].filter(([name]) => same(name)).reduce((sum, [, h]) => sum + (h.photo?.bytes ?? 0), 0);
+    let over = streamer0 !== null;   // streaming already: an added photo is measured, it loads at its turn
+    const decode = decoder(ops, decoded, () => over);
+    await eachLimited(photos, PHOTO_LOADS, async p => {
+      const d = await decode(p);
+      totalBytes += photoBytes(d.width, d.height);
+      if (totalBytes > budgetBytes) over = true;
+    });
+    const sizes = new Map<string, Decoded>();
+    for (const p of photos) sizes.set(p.name, await decoded.get(p.key)!);
+    const fresh = streamer0 === null && over;
+    let streamer = streamer0;
+    const found = new Map<string | Blob, Found>();
+    if (!over) {
+      // under the budget: each added file in Assets by its URL (its names go on it below)
+      const files = new Map<string | Blob, Photo[]>();
+      for (const p of photos) files.set(p.key, [...(files.get(p.key) ?? []), p]);
+      for (const [key, named] of files) {
+        const f = await handOver(key, named, await decoded.get(key)!, ops, [], handed, redecoded);
+        found.set(key, f);
+        undo.push(() => { if (!holders.has(f.texture)) letGo(f.texture); });
+      }
+    } else if (fresh) {
+      // over the budget with this list: every photo of it goes to a new streamer, in its order. The kept ones are in Assets until the
+      // swap (the tree on stage shows them), so they are not resident yet; the added ones decoded so far are while they fit.
+      const s = streamer = new ImageStreamer(ops, budgetBytes, { budgetMB: state.budget.mb });
+      undo.push(() => s.destroy());
+      const addedPhoto = new Map(photos.map(p => [p.name, p]));
+      const given = new Set<TextureSource>();
+      let resident = 0;
+      let full = false;
+      for (const a of list) {
+        const kept = same(a.name) ? state.held.get(a.name)!.photo : null;
+        if (kept) { s.add(a.name, kept.again, { width: kept.width, height: kept.height }); continue; }
+        const p = addedPhoto.get(a.name);
+        if (!p) continue;
+        const d = sizes.get(p.name)!;
+        let loaded: TextureSource | undefined;
+        if (d.source && !given.has(d.source) && !full) {
+          const bytes = photoBytes(d.width, d.height);
+          if (resident + bytes <= budgetBytes) {
+            loaded = d.source;
+            given.add(d.source);
+            handed.add(d.source);
+            resident += bytes;
+          } else full = true;
+        }
+        s.add(p.name, p.again, { width: d.width, height: d.height }, loaded);
+      }
+      for (const d of decoded.values()) {
+        const { source } = await d;
+        if (source && !given.has(source)) { handed.add(source); source.destroy(); }
+      }
+    }
+    for (const f of found.values()) {
+      if (f.texture.destroyed) throw new Error(`pixi-effects: movie.rebuild({ assets }): a photo's texture (${f.url.startsWith('data:') ? 'a data URL' : f.url}) was unloaded from Assets while the rebuild loaded it; call rebuild again`);
+    }
+
+    // the names move, with no wait from here to the end
+    const retired = new Map<string, string>();
+    for (const name of removed) {
+      const h = state.held.get(name)!;
+      if (h.photo && !h.photo.texture) {   // streamed: the tree on stage keeps it under another key until the swap
+        retired.set(name, streamer0!.retire(name));
+        continue;
+      }
+      if (namedByOthers(h.photo ? h.photo.texture : h.other!.key, state, name)) continue;   // another movie knows it by this name too
+      undo.push(unbindName(name));
+    }
+    if (retired.size > 0) undo.push(() => streamer0!.restoreRetired());
+    for (const p of photos) {
+      if (streamer0) {
+        const d = sizes.get(p.name)!;
+        streamer0.add(p.name, p.again, { width: d.width, height: d.height });
+        undo.push(() => streamer0.drop(p.name, true));
+      } else if (!over) {
+        const f = found.get(p.key)!;
+        bindPhoto([p.name], f.url, f.texture);
+        hold(f.texture, state, p.name);
+        undo.push(() => { unhold(f.texture, state, p.name); unbindName(p.name); });
+      }
+    }
+    for (const o of others) {
+      Assets.add(o.entry);
+      Cache.set(o.name, values[o.entry.src]);
+      hold(o.key, state, o.name);
+      undo.push(() => { unhold(o.key, state, o.name); unbindName(o.name); });
+    }
+    if (retired.size > 0) onRetired(retired);
+
+    // the state of the new list, taken on at the commit
+    const next = new Map<string, Held>();
+    const addedPhoto = new Map(photos.map(p => [p.name, p]));
+    const addedOther = new Map(others.map(o => [o.name, o]));
+    for (const a of list) {
+      if (same(a.name)) { next.set(a.name, state.held.get(a.name)!); continue; }
+      const p = addedPhoto.get(a.name);
+      if (p) {
+        const d = sizes.get(a.name)!;
+        next.set(a.name, { src: a.src, photo: { width: d.width, height: d.height, bytes: photoBytes(d.width, d.height), again: p.again, texture: over ? null : found.get(p.key)!.texture }, other: null });
+        continue;
+      }
+      const o = addedOther.get(a.name)!;
+      next.set(a.name, { src: a.src, photo: null, other: { key: o.key, url: o.entry.src, image: o.r.kind === 'image', made: madeBy.get(a.name) ?? [], byUrl: o.byUrl } });
+    }
+    const unshown = state.unshown.filter(u => same(u.name));
+
+    const settle = async () => {
+      if (!streamer) return;
+      const loaded: Array<{ name: string; texture: Texture }> = [];
+      undo.push(() => { for (const { name, texture } of loaded) { unbindName(name); if (!unhold(texture, state, name)) letGo(texture); } });
+      await moveUntaken(streamer, next, state, unshown, loaded);
+    };
+
+    const commit = () => {
+      if (retired.size > 0) streamer0!.dropRetired();
+      const revoked = new Set<string>();
+      for (const name of removed) {
+        const h = state.held.get(name)!;
+        if (h.photo) {
+          const texture = h.photo.texture;
+          if (texture && !unhold(texture, state, name)) letGo(texture);
+          continue;
+        }
+        const o = h.other!;
+        if (!unhold(o.key, state, name)) {
+          unloadOther(o.key, o.url);
+          if (o.byUrl) Assets.resolver.removeAlias(o.url);
+          const inBundle = `pixi-effects-${name}`;   // init's bundle names it so too
+          if (Assets.resolver.hasKey(inBundle) && Assets.resolver.resolve(inBundle)?.src === o.url) Assets.resolver.removeAlias(inBundle);
+        }
+        for (const url of o.made) { URL.revokeObjectURL(url); revoked.add(url); }
+      }
+      if (fresh) {
+        // the kept photos a layer of the new tree shows leave Assets for the streamer: the picture already decoded goes with them when
+        // this movie put it there and no other movie shows it (else the streamer loads its own)
+        for (const [name, h] of next) {
+          const texture = h.photo?.texture;
+          if (!texture || !streamer!.has(name)) continue;   // shown by no layer: it stays in Assets
+          h.photo!.texture = null;
+          if (!namedByOthers(texture, state, name)) unbindName(name);
+          if (unhold(texture, state, name)) continue;
+          const own = libraryTextures.get(texture);
+          if (!own || texture.destroyed) continue;
+          if (Assets.loader.promiseCache[own.key] === own.entry) delete Assets.loader.promiseCache[own.key];
+          if (Cache.has(own.url) && Cache.get(own.url) === texture) Cache.remove(own.url);
+          if (typeof h.src !== 'string' && blobTextures.get(h.src)?.texture === texture) blobTextures.delete(h.src);
+          libraryTextures.delete(texture);
+          streamer!.adopt(name, texture.source);
+        }
+      }
+      state.held = next;
+      state.streamer = streamer;
+      state.totalBytes = [...next.values()].reduce((sum, h) => sum + (h.photo?.bytes ?? 0), 0);
+      state.otherImages = [...next].filter(([, h]) => h.other?.image).map(([name]) => name);
+      state.unshown = unshown;
+      state.objectUrls = [...state.objectUrls.filter(url => !revoked.has(url)), ...made];
+      undo.length = 0;
+    };
+
+    return { added: addedSpecs.map(a => a.name), removed, streamer, retired, settle, commit, rollback: takeBack };
+  } catch (err) {
+    await Promise.allSettled([othersLoading]);   // an object URL is revoked only once nothing loads from it
+    takeBack();
     throw err;
   }
 }

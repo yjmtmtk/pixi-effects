@@ -763,3 +763,274 @@ runFilms('Media: streaming, the review round', () => {
     expect(r.errors.filter((e: { where: string }) => e.where === 'playback')).toHaveLength(1);
   }, 300_000);
 });
+
+// rebuild({ assets }) (spec §8, Task 6 of docs/superpowers/plans/2026-11-29-image-streaming.md): the whole new list of assets. An asset is the
+// same when its name and src are (===; a Blob by identity) and is kept as loaded; the others are added (loaded while the old composition
+// plays) or removed (let go after the swap; a replaced one is both). The report says which. The budget is counted again with the new list:
+// streaming turns on when the new total is over it. A composition that names a removed asset fails as an unknown asset fails init, and the
+// old composition stays. rebuildWith(k, opts) in the film rebuilds with the first k photos (tests/films/media-image-streaming.html).
+// The pictures come from the same film initialised with that list (a frame is a function of the script and the time).
+runFilms('Media: rebuild({ assets }) adds, removes and replaces assets in place', () => {
+  for (const mem of ['', '&mem=0.05'])
+  it(`add (${mem || 'under the budget'}): a 12-photo film rebuilt with 15 photos draws every frame of the film initialised with 15`, async () => {
+    const want = await reference('n=15');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const r = await rebuildWith(15);
+      return { ...r, frames: await allFrames(), stats: stats(), p14: hasAsset('p14'), logs: window.__logs, errors: window.__errors };
+    })()`), { query: `n=12&dur=7.5${mem}` });
+    expect(r.error).toBeNull();
+    expect(r.report.assets).toEqual({ added: ['p12', 'p13', 'p14'], removed: [] });
+    expectFrames(r.frames, Array.from({ length: 226 }, (_, f) => f), want, 'after the rebuild');
+    expect(r.stats.totalBytes).toBe(15 * PHOTO);
+    expect(r.stats.streaming).toBe(mem !== '');
+    expect(r.p14, 'under the budget the new photo is in Assets; over it, the streamer\'s').toBe(mem === '');
+    expect(r.errors).toEqual([]);
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  for (const mem of ['', '&mem=0.05'])
+  it(`remove (${mem || 'under the budget'}): rebuilt with 9 photos, the 3 removed are let go and no longer counted`, async () => {
+    const want = await reference('n=9&dur=6');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const old = cached('p9');
+      const r = await rebuildWith(9);
+      return { ...r, frames: await allFrames(), stats: stats(), p9: hasAsset('p9'), p8: hasAsset('p8'), destroyed: old ? old.destroyed : null, logs: window.__logs };
+    })()`), { query: mem.slice(1) });
+    expect(r.error).toBeNull();
+    expect(r.report.assets).toEqual({ added: [], removed: ['p9', 'p10', 'p11'] });
+    expectFrames(r.frames, forward, want, 'after the rebuild');
+    expect(r.p9, 'p9 is not in Assets').toBe(false);
+    expect(r.stats.totalBytes).toBe(9 * PHOTO);
+    if (mem) expect(r.stats.streamed).toBe(9);
+    else {
+      expect(r.p8, 'p8 still is').toBe(true);
+      expect(r.destroyed, 'p9\'s texture is destroyed').toBe(true);
+    }
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  for (const query of ['', 'mem=0.05', 'src=blob', 'src=blob&mem=0.05'])
+  it(`replace (${query || 'under the budget'}): p0 given a new source of another colour draws it; p0 is both added and removed`, async () => {
+    const want = await reference(`hue=0:200${query ? `&${query}` : ''}`);
+    const old = await reference(query);
+    expect(want[0]!.c, 'the new colour is another colour').not.toEqual(old[0]!.c);
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const before = cached('p0');
+      const r = await rebuildWith(12, { replace: { p0: 200 } });
+      return { ...r, frames: await allFrames(), stats: stats(), destroyed: before ? before.destroyed : null, logs: window.__logs };
+    })()`), { query });
+    expect(r.error).toBeNull();
+    expect(r.report.assets).toEqual({ added: ['p0'], removed: ['p0'] });
+    expectFrames(r.frames, forward, want, 'after the rebuild');
+    expect(r.stats.totalBytes).toBe(12 * PHOTO);
+    if (!query.includes('mem')) expect(r.destroyed, 'the old p0\'s texture is destroyed after the swap').toBe(true);
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  it('replace while the old tree is on screen with that photo: until the swap it draws the old picture, after it the new one', async () => {
+    const want = await reference('hue=0:200&mem=0.05');
+    const old = await reference('mem=0.05');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      await movie.gotoFrame(5);
+      const held = holdNextPrepare();                              // the swap's prepare: the new p0 is added, the old one still shown
+      const rebuilt = rebuildWith(12, { replace: { p0: 200 } });
+      const go = await held;
+      const during = await stageNow();
+      go();
+      await rebuilt;
+      return { during, after: await stageNow(), logs: window.__logs };
+    })()`), { query: 'mem=0.05' });
+    expect(r.during.h, 'the old p0 while the rebuild waits').toBe(old[5]!.h);
+    expect(r.after.h, 'the new p0 after the swap').toBe(want[5]!.h);
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  it('cross the budget: 2 photos under imageMemory 0.15 rebuilt with 12 (over it): the photos stream, every frame as with everything loaded', async () => {
+    const want = await reference();
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const before = stats().streaming;
+      await movie.gotoFrame(10);                                    // p0 on screen: it moves into the streamer with the swap
+      const r = await rebuildWith(12);
+      const after = stats(), p0 = hasAsset('p0');
+      return { ...r, before, after, p0, frames: await allFrames(), logs: window.__logs, errors: window.__errors };
+    })()`), { query: 'n=2&dur=6&mem=0.15' });
+    expect(r.error).toBeNull();
+    expect(r.before).toBe(false);
+    expect(r.report.assets.added).toEqual(Array.from({ length: 10 }, (_, i) => `p${i + 2}`));
+    expect(r.after.streaming).toBe(true);
+    expect(r.after.totalBytes).toBe(12 * PHOTO);
+    expect(r.p0, 'p0 left Assets for the streamer').toBe(false);
+    expectFrames(r.frames, forward, want, 'after the rebuild');
+    expect(r.errors).toEqual([]);
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  it('cross the budget while playing: the movie plays on, every frame drawn (before, at and after the swap) is a frame of the film', async () => {
+    const want = await reference();
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      movie.play();
+      while (movie.currentFrame < 8) await sleep(5);
+      startTicks();
+      const r = await rebuildWith(12);
+      const playing = movie.isPlaying, streaming = stats().streaming;
+      while (movie.currentFrame < 50) await sleep(5);
+      const ticks = stopTicks();
+      movie.pause();
+      return { ...r, playing, streaming, ticks, logs: window.__logs, errors: window.__errors };
+    })()`), { query: 'n=2&dur=6&mem=0.15' });
+    expect(r.error).toBeNull();
+    expect([r.playing, r.streaming]).toEqual([true, true]);
+    expect(r.ticks.some((t: Tick) => t.tree === 1), 'pictures of the new tree were drawn').toBe(true);
+    // every picture PixiJS's ticker drew: the old tree shows photos 0 and 1 as the 12-photo film does (black after them, before frame 30)
+    for (const t of r.ticks as Tick[]) if (t.tree === 1 || t.frame < 30) expect(t.c, `the ticker's picture at frame ${t.frame} (${t.tree ? 'new' : 'old'} tree)`).toEqual(want[t.frame]!.c);
+    expect(r.errors).toEqual([]);
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  for (const mem of ['', '&mem=0.05'])
+  it(`while playing (${mem || 'under the budget'}): the movie plays on through the rebuild, every frame drawn is a frame of the film with 15 photos`, async () => {
+    const want = await reference('n=15');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      movie.play();
+      while (movie.currentFrame < 20) await sleep(5);
+      startRecording();
+      const r = await rebuildWith(15);
+      const playing = movie.isPlaying;
+      while (movie.currentFrame < 60) await sleep(5);
+      const rec = stopRecording();
+      movie.pause();
+      return { ...r, playing, rec, logs: window.__logs, errors: window.__errors };
+    })()`), { query: `n=12&dur=7.5${mem}` });
+    expect(r.error).toBeNull();
+    expect(r.playing).toBe(true);
+    expect(r.report.playing).toBe(true);
+    expect(r.rec.length).toBeGreaterThan(10);
+    expectRecorded(r.rec, want, 'playing through the rebuild');
+    expect(r.errors).toEqual([]);
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  for (const mem of ['', '&mem=0.05'])
+  it(`removed but named (${mem || 'under the budget'}): the rebuild fails as an unknown asset fails init; the old composition stays, with every asset`, async () => {
+    const want = await reference();
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const init = await initErrorFor('nothing-of-that-name');
+      const r = await rebuildWith(11, { layers: 12 });            // p11 removed, still named by a layer
+      const errors = window.__errors.slice(), frames = await framesAt([0, 172]), total = stats().totalBytes, p11 = hasAsset('p11');
+      const again = await rebuildWith(11);
+      return { init, r, errors, frames, total, p11, again, logs: window.__logs };
+    })()`), { query: mem.slice(1) });
+    expect(r.init).toBeTruthy();
+    expect(r.r.report).toBeNull();
+    expect(r.r.error, 'the error init gives').toBe(r.init);
+    expect(r.errors.map((e: { where: string }) => e.where)).toEqual(['rebuild']);
+    expectFrames(r.frames, [0, 172], want, 'the old composition, p11 at 172');
+    expect(r.total).toBe(12 * PHOTO);
+    expect(r.p11, 'under the budget p11 is in Assets again').toBe(mem === '');
+    expect(r.again.error).toBeNull();
+    expect(r.again.report.assets).toEqual({ added: [], removed: ['p11'] });
+    // PixiJS says each name it does not find; nothing else is said
+    expect(r.logs.filter((l: string) => !/Asset id (nothing-of-that-name|p11) was not found in the Cache/.test(l))).toEqual([]);
+  }, 300_000);
+
+  for (const mem of ['', '&mem=0.05'])
+  it(`blob identity (${mem || 'under the budget'}): the same Blob objects again are the same assets: nothing added, removed or loaded`, async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      await movie.gotoFrame(0);
+      const loads = stats().loads, texture = cached('p0');
+      const r = await rebuildWith(12);
+      return { ...r, loads, after: stats().loads, same: cached('p0') === texture, logs: window.__logs };
+    })()`), { query: `src=blob${mem}` });
+    expect(r.error).toBeNull();
+    expect(r.report.assets).toEqual({ added: [], removed: [] });
+    expect(r.after, 'no photo loaded again').toBe(r.loads);
+    expect(r.same, 'the same texture in Assets').toBe(true);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('a sound added or replaced makes the sound mix again; removed, the movie has no sound', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const add = await rebuildWith(12, { sound: true });
+      const withSound = movie.audioBuffer ? movie.audioBuffer.duration : null, tone = cached('tone') ? cached('tone').duration : null;
+      const first = cached('tone');
+      const replace = await rebuildWith(12, { sound: true });        // 'tone' again, from a new blob URL of the same file
+      const other = cached('tone') !== first;
+      const remove = await rebuildWith(12);
+      return { add, withSound, tone, replace, other, remove, without: movie.audioBuffer, cachedAfter: cached('tone'), logs: window.__logs };
+    })()`), { query: '' });
+    expect(r.add.error).toBeNull();
+    expect(r.add.report.assets).toEqual({ added: ['tone'], removed: [] });
+    expect(r.add.report.audio).toBe('mixed');
+    expect(r.withSound).toBeCloseTo(6, 1);
+    expect(r.tone).toBeCloseTo(1, 1);
+    expect(r.replace.report.assets).toEqual({ added: ['tone'], removed: ['tone'] });
+    expect(r.replace.report.audio, 'another sound buffer: mixed again').toBe('mixed');
+    expect(r.other).toBe(true);
+    expect(r.remove.report.assets).toEqual({ added: [], removed: ['tone'] });
+    expect(r.remove.report.audio).toBe('none');
+    expect(r.without).toBeNull();
+    expect(r.cachedAfter, 'tone is not in Assets').toBeNull();
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  for (const mem of ['', '&mem=0.05'])
+  it(`an SVG and a video given as Blobs, removed (${mem || 'under the budget'}): let go, and the object URLs the library made for them revoked`, async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const urls = [urlOf('logo'), urlOf('clip')], before = await Promise.all(urls.map(answers));
+      const r = await rebuildWith(12, { extras: false });
+      return { ...r, urls, before, after: await Promise.all(urls.map(answers)), logo: cached('logo'), clip: cached('clip'), stats: stats(), logs: window.__logs };
+    })()`), { query: `other=1${mem}` });
+    expect(r.error).toBeNull();
+    expect(r.report.assets).toEqual({ added: [], removed: ['logo', 'clip'] });
+    for (const url of r.urls) expect(url).toMatch(/^blob:/);
+    expect(r.before).toEqual([true, true]);
+    expect(r.after, 'revoked').toEqual([false, false]);
+    expect([r.logo, r.clip]).toEqual([null, null]);
+    if (mem) {
+      expect(r.stats.pinned, 'no picture kept loaded whole now').toEqual([]);
+      expect(r.stats.reservedBytes).toBe(0);
+    }
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('two movies with the same photos under the budget: one rebuilt without 3 of them, the other still shows them under their names', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const r = await rebuildWith(9);
+      const two = [];
+      for (const i of [8, 9, 10, 11]) two.push(await colour2At(i * 15 + 7));
+      const tex = movie2._rootSequence._children[9].target.texture;
+      return { ...r, two, alive: !tex.destroyed, p9: hasAsset('p9'), logs: window.__logs };
+    })()`), { query: 'two=1' });
+    const want = await reference();
+    expect(r.error).toBeNull();
+    expect(r.report.assets.removed).toEqual(['p9', 'p10', 'p11']);
+    expect(r.two).toEqual([8, 9, 10, 11].map(i => want[i * 15 + 7]!.c));
+    expect(r.alive, 'the texture the second movie shows is not destroyed').toBe(true);
+    expect(r.p9, 'the second movie knows p9 by that name: it stays in Assets').toBe(true);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  for (const mem of ['', '&mem=0.1'])
+  it(`a scene2d layer that reads a replaced photo is built again, not taken over (${mem || 'under the budget'}): it draws the new picture`, async () => {
+    const want = await reference('pins=1&hue=3:200');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const r = await rebuildWith(12, { replace: { p3: 200 } });
+      return { ...r, frames: await allFrames(), logs: window.__logs };
+    })()`), { query: `pins=1${mem}` });
+    expect(r.error).toBeNull();
+    expectFrames(r.frames, forward, want, 'after the rebuild');
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  it('a list that is not an array of { name, src }, or that names an asset twice, is refused with a sentence; nothing changes', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const said = async (assets) => movie.rebuild({ assets }).then(() => null, e => e.message);
+      const twice = [{ name: 'p0', src: 'x.png' }, { name: 'p0', src: 'y.png' }];
+      return { notList: await said('p0.png'), noName: await said([{ src: 'a.png' }]), twice: await said(twice), total: stats().totalBytes };
+    })()`), { query: '' });
+    expect(r.notList).toBe('pixi-effects: movie.rebuild({ assets }) is the whole new list of assets, as in movie.init({ assets }): an array of { name, src }; got string');
+    expect(r.noName).toBe('pixi-effects: movie.rebuild({ assets }): each asset is { name, src }, as in movie.init({ assets }); got {"src":"a.png"}');
+    expect(r.twice).toBe('pixi-effects: movie.rebuild({ assets }): the name "p0" is given twice; give each asset a name of its own');
+    expect(r.total).toBe(12 * PHOTO);
+  }, 120_000);
+});

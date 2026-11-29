@@ -608,12 +608,14 @@ interface ReactProp
   invert?: boolean
   release?: number
 interface RebuildOptions
+  assets?: AssetSpec[]
   composition?: CompositionSpec
   height?: number
   vars?: Vars
   width?: number
 type RebuildReason = 'vars' | 'resize' | 'rebuild'
 interface RebuildReport
+  assets?: { added: string[]; removed: string[]; }
   audio: "none" | "reused" | "mixed"
   frame: number
   ms: number
