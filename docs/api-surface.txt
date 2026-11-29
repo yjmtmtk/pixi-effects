@@ -610,6 +610,7 @@ interface ReactProp
 interface RebuildOptions
   assets?: AssetSpec[]
   composition?: CompositionSpec
+  duration?: number
   height?: number
   vars?: Vars
   width?: number

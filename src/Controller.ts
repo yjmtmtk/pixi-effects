@@ -415,7 +415,15 @@ export class Controller {
       this.exportFillEl.style.width = `${pct}%`;
       this.exportTextEl.textContent = `${pct}% (${frame} / ${totalFrames} frames)`;
     };
-    this.onRebuilt = () => { this.refreshStops(); this.previewCache.clear(); };
+    this.onRebuilt = () => {
+      // a rebuild may change the length (rebuild({ duration }), a composition's own duration): the bar follows it
+      const frame = this.movie.currentFrame;
+      this.progressEl.setAttribute('aria-valuemax', String(this.movie.totalFrames));
+      this.refreshProgress(frame);
+      this.refreshTime(frame);
+      this.refreshStops();
+      this.previewCache.clear();
+    };
     this.movie.on('ready', this.onReady);
     this.movie.on('rebuilt', this.onRebuilt);
     this.movie.on('frame', this.onFrame);

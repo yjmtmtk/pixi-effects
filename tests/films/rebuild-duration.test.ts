@@ -83,6 +83,15 @@ runFilms('rebuild: the movie\'s length changes in place', () => {
     }, { query: 'sound=1' });
   }, T);
 
+  it('the player bar follows the new length: the seek bar\'s maximum, where the playhead is, the time text', async () => {
+    await withFilm('rebuild-duration', async (film) => {
+      await film.eval('movie.gotoFrame(30)');
+      await film.eval('movie.rebuild({ duration: 8 })');
+      const bar = await film.eval<{ max: string | null; now: string | null; time: string | null }>(`(() => { const p = document.querySelector('.mc-progress'); return { max: p.getAttribute('aria-valuemax'), now: p.getAttribute('aria-valuenow'), time: document.querySelector('.mc-time').textContent }; })()`);
+      expect(bar).toEqual({ max: '240', now: '30', time: '0:01 / 0:08' });
+    });
+  }, T);
+
   it('shorter while playing (no sound, the clock goes on): the movie ends at the new end; a looping one goes on from 0', async () => {
     await withFilm('rebuild-duration', async (film) => {
       const ended = await film.eval<boolean>(`(async () => {
