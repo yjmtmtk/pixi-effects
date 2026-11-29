@@ -112,3 +112,14 @@ describe('the sentence and the sizes', () => {
     expect(textureBytes({ pixelWidth: 256, pixelHeight: 256, uploadMethodId: 'compressed', resource: [new Uint8Array(32768), new Uint8Array(8192), { byteLength: 2048 }] })).toBe(32768 + 8192 + 2048);
   });
 });
+
+describe('assetsEntry: the Assets entry of a picture that is not a photo', () => {
+  it('names PixiJS\'s texture parser for a raster picture with a resolution in its name (its extension may be one PixiJS does not know)', async () => {
+    const { assetsEntry } = await import('../../src/core/AssetLoader');
+    for (const url of ['logo@2x.gif', 'a/b@2x.bmp?v=1', 'c@3x.heic', 'd@2x.heif', 'e@2x.jxl', 'f@2x.png']) {
+      expect(assetsEntry('x', { kind: 'image', url, blob: null }), url).toEqual({ alias: 'x', src: url, parser: 'texture' });
+    }
+    // svg and ktx2 keep the parser PixiJS picks by their extension
+    for (const url of ['g.svg', 'h@2x.svg', 'i.ktx2']) expect(assetsEntry('x', { kind: 'image', url, blob: null }), url).toEqual({ alias: 'x', src: url });
+  });
+});

@@ -12,7 +12,7 @@
        blob URL and an audio layer that plays it. ?typo=1 writes imageMemroy (misspelt). ?missing=1 makes p0 a URL the film server answers 404. ?two=1 inits a second movie with the same assets on #second
        (colour2At(frame)), after the first; &together=1 starts both inits in the same task (&later=1: the second
        one task later); reloadAfterDestroy(name) destroys the first movie, then unloads and loads that name; sameSprites() says whether both show the same texture for every photo. ?addthrows=p5 makes Assets.add throw for that name (a failure half way
-       through putting the photos in Assets). ?svgs=1 puts two SVGs given as blob: URLs ('sa', 'sb') before the photos. ?json=1 adds tests/films/media/data.json as 'data'. ?dup=1 adds p0's file again as 'again'. ?other=1 adds an SVG ('logo') and
+       through putting the photos in Assets). ?svgs=1 puts two SVGs given as blob: URLs ('sa', 'sb') before the photos. ?json=1 adds tests/films/media/data.json as 'data'. ?gif2x=1 adds tests/films/media/dot@2x.gif as 'dot' (dotWidth: its texture's width). ?dup=1 adds p0's file again as 'again'. ?other=1 adds an SVG ('logo') and
        tests/films/assets/green.mp4 ('clip'), both as Blobs, that no layer shows.
        For the frame paths over the budget: ?sizes=1 gives photo 0 the keyframe width 200 -> 100 (no cover); ?shared=1 shows p0 again at the end
        (a 100 x 100 square) and as the mask of photo 5 (200 x 180); ?vars=1 tints photo 2 with the film var {tint} (#ffffff); ?lost=1 makes
@@ -130,7 +130,8 @@
     const composition = compose(n);
     const toneUrl = async () => URL.createObjectURL(await (await fetch('media/tone.wav')).blob());
     if (q.get('sound') === 'bloburl') assets.push({ name: 'tone', src: await toneUrl() });
-    if (q.has('json')) assets.push({ name: 'data', src: 'media/data.json' });   // not a picture, a sound or a video: PixiJS's JSON loader takes it
+    if (q.has('json')) assets.push({ name: 'data', src: 'media/data.json' });
+    if (q.has('gif2x')) assets.push({ name: 'dot', src: 'media/dot@2x.gif' });   // a 1 x 1 white gif at resolution 2: loaded whole through Assets   // not a picture, a sound or a video: PixiJS's JSON loader takes it
     if (q.has('pagejson')) await Assets.load('media/data.json');               // ?pagejson=1: the page loaded that file itself before init
     if (q.has('dup')) assets.push({ name: 'again', src: assets[0].src });   // p0's file under a second name, no layer showing it
     if (q.has('other')) {
@@ -265,6 +266,7 @@
       window.hasAsset = (name) => Cache.has(name) && Cache.get(name) instanceof Texture;   // Assets.get of a missing name warns: asked through the cache
       window.toneSeconds = Cache.has('tone') ? Cache.get('tone').duration : null;
       window.jsonValue = Cache.has('data') ? Cache.get('data') : null;
+      window.dotWidth = Cache.has('dot') && Cache.get('dot') instanceof Texture ? Cache.get('dot').width : null;
       // what page code does with an asset it loads by name: the same texture back from Assets.load, then Assets.unload releases it
       window.loadAndUnload = async (name) => { const before = Cache.get(name); const same = (await Assets.load(name)) === before;
         await Assets.unload(name); return { same, cached: Cache.has(name), destroyed: before.destroyed, logs: window.__logs }; };

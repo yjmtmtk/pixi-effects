@@ -161,9 +161,13 @@ export async function resolveSource(spec: AssetSpec, made: string[] = []): Promi
   return { kind: photoOrImage(kind, url), url, blob };
 }
 
-/** The Assets entry of a file that is not a photo. Its parser is named when the URL cannot say it; our own loaders take a file in hand as it is. */
-function assetsEntry(name: string, r: ResolvedSource): { alias: string; src: string; parser?: string; data?: BlobData } {
-  if (!r.blob) return { alias: name, src: r.url };
+/**
+ * The Assets entry of a file that is not a photo. Its parser is named when the URL cannot say it: a Blob's object URL, and a raster picture
+ * with a resolution in its name (`logo@2x.gif`), whose extension PixiJS's texture loader may not know (it knows jpeg, jpg, png, webp and avif).
+ * Our own loaders take a file in hand as it is.
+ */
+export function assetsEntry(name: string, r: ResolvedSource): { alias: string; src: string; parser?: string; data?: BlobData } {
+  if (!r.blob) return r.kind === 'image' && kindFromName(r.url) === 'photo' ? { alias: name, src: r.url, parser: 'texture' } : { alias: name, src: r.url };
   if (r.kind === 'sound') return { alias: name, src: r.url, parser: 'pixi-effects-audio', data: { blob: r.blob } };
   if (r.kind === 'video') return { alias: name, src: r.url, parser: 'pixi-effects-video', data: { blob: r.blob } };
   const mime = r.blob.type.split(';')[0].trim().toLowerCase();

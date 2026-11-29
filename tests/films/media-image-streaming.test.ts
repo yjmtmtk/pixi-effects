@@ -170,6 +170,13 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
     }
   }, 120_000);
 
+  it('a gif with a resolution in its name (@2x) loads whole through Assets at that resolution, though PixiJS\'s texture loader does not know gif', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>('({ error: window.__error ?? null, width: window.dotWidth, logs: window.__logs })'), { query: 'gif2x=1' });
+    expect(r.error).toBeNull();
+    expect(r.width, 'a texture, 1 pixel at resolution 2').toBe(0.5);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
   it('a file whose extension is none of ours (.json) loads through Assets as always, no fetch for its MIME', async () => {
     const r = await withFilm('media-image-streaming', f => f.eval<any>(`({ error: window.__error ?? null, logs: window.__logs, json: window.jsonValue, ticks: window.__assetTicks })`), { query: 'json=1' });
     expect(r.error).toBeNull();
