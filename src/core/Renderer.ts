@@ -189,8 +189,9 @@ export async function exportFrames(movie: Movie, options: RenderOptions = {}): P
     const count = Math.max(1, range.toFrame - range.fromFrame);
     // [from, to): the moment `to` belongs to the NEXT frame, so a movie of 10 s at 30 fps is 300 frames and a file of exactly 10 s (it was 301: the end moment was written as an extra frame)
     for (let frame = range.fromFrame; frame < range.toFrame; frame++) {
-      if (mb && blurCanvas) await movie._exposeFrame(frame, mb, blurCanvas, false);
-      else await movie.gotoFrame(frame, true);
+      // (in order: the photos left behind are not kept for an ahead load)
+      if (mb && blurCanvas) await movie._exposeFrame(frame, mb, blurCanvas, false, true);
+      else await movie._drawExportFrame(frame);
       if (small && smallCtx) smallCtx.drawImage(blurCanvas ?? stage, 0, 0, small.width, small.height);
       const rel = frame - range.fromFrame;
       const isKey = rel === 0 || rel % keyframeIntervalFrames === 0;

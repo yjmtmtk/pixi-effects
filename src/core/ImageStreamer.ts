@@ -266,13 +266,12 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
    * until the budget holds, then starts the photos of the next `lead` seconds that fit. Nothing needed at
    * `protectAt` is released.
    *
+   * `opts.playback`: a frame of playback (a failure the prepare before met is given again, without a fetch). `opts.inOrder`: one of frames
+   * drawn in order, as an export draws them (playback is too).
+   *
    * The caller's part: draw the frame of a resolved prepare before it starts another prepare (or a `startAhead`),
    * or do not draw that frame at all. A prepare started later may release its photos (Movie keeps
    * "prepare, video frames, draw" in that order).
-   */
-  /**
-   * `opts.playback`: a frame of playback (a failure the prepare before met is given again, without a fetch). `opts.inOrder`: one of frames
-   * drawn in order, as an export draws them (playback is too).
    */
   async prepare(t: number, protectAt?: number, opts: { playback?: boolean; inOrder?: boolean } = {}): Promise<void> {
     if (this.destroyed) return;

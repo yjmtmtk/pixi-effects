@@ -639,6 +639,22 @@ describe('ImageStreamer', () => {
     expect(loads.slice(before), 'nothing loaded again').toEqual([]);
   });
 
+  it('keeps the frames shown last when playback moves on from a seek: a seek, then one playback frame, back and forth 1.9 and 2.1 s, loads nothing again', async () => {
+    // a playing movie scrubbed: the playback frame after a seek moves on from a frame that was not playback's own, so it is still a jump
+    // (R18; frames after it that move on from playback's own let the frames behind go, as playback does)
+    const ticks = 1;
+    const { s, loads } = setup(['a', 'b', 'c', 'd', 'e'], { auto: true, budget: 120_000 });
+    s.setPlan(planImages([use('a', 0, 1), use('b', 1, 2), use('c', 2, 3), use('d', 3, 4), use('e', 4, 5)]));
+    let shown = 1.9;
+    const go = async (t: number, o: { playback?: boolean }) => { await s.prepare(t, shown, o); await settle(); shown = t; await s.prepare(t, t, o); await settle(); };
+    const round = async (t: number) => { await go(t, {}); for (let k = 1; k <= ticks; k++) await go(t + k / 30, { playback: true }); };
+    await round(1.9);
+    await round(2.1);
+    const before = loads.length;
+    for (let i = 0; i < 6; i++) await round(i % 2 ? 2.1 : 1.9);
+    expect(loads.slice(before), 'nothing loaded again').toEqual([]);
+  });
+
   it('forgets the pins of the names a rebuild no longer reads', async () => {
     const { s } = setup(['a', 'b'], { auto: true });
     s.pin('a', 'a luma map');

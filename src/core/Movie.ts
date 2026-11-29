@@ -884,6 +884,16 @@ export class Movie {
     }
   }
 
+  /**
+   * @internal One frame of `render()`, as its quiet `gotoFrame(frame, true)` draws it. The frames of an export are drawn in order: when the
+   * photos stream, those left behind are not kept for an ahead load, as in playback (a seek or a snapshot made meanwhile is not one of them).
+   */
+  async _drawExportFrame(frame: number): Promise<void> {
+    if (this._initState !== 'ready') return;
+    this._cancelUntil();
+    return this._goto(frame, false, false, true) as Promise<unknown> as Promise<void>;
+  }
+
   /** Show frame `frame` (0 … totalFrames): a seek, with `seeking` / `seeked`. To draw the frame on screen again (something the page reads changed), `redraw()`. */
   gotoFrame(frame: number): Promise<void>;
   /** @internal `force`: draw it even when it is the frame on screen (the library's own seeks). */
@@ -943,8 +953,8 @@ export class Movie {
    * This body and `_gotoStreaming` draw a frame the same way: a change to one is a change to the other. This one is the code from before
    * the photos streamed, kept as it was, so a film under the budget seeks exactly as before.
    */
-  private async _goto(frame: number, droppable = false, playback = false): Promise<boolean> {
-    if (this._images) return this._gotoStreaming(frame, droppable, playback);
+  private async _goto(frame: number, droppable = false, playback = false, inOrder = false): Promise<boolean> {
+    if (this._images) return this._gotoStreaming(frame, droppable, playback, inOrder);
     if (this._thumbRun) await this._thumbRun;
     this._moving++;
     try {
@@ -966,7 +976,7 @@ export class Movie {
    * `_goto` when the photos stream: one turn from the prepare to the draw. A seek that waited behind another and has been overtaken by a
    * newer one draws nothing (the Controller seeks on every pointer move without waiting: only the newest is worth its photos).
    */
-  private async _gotoStreaming(frame: number, droppable: boolean, playback: boolean): Promise<boolean> {
+  private async _gotoStreaming(frame: number, droppable: boolean, playback: boolean, inOrder: boolean): Promise<boolean> {
     const asked = ++this._gotoAsked;
     const turn = this._takeTurn(), release = typeof turn === 'function' ? turn : await turn;
     if (!this.timeline || (droppable && asked !== this._gotoAsked)) { release(); return false; }   // destroyed meanwhile, or overtaken
@@ -975,7 +985,7 @@ export class Movie {
       const target = Math.max(0, Math.min(frame, this._totalFrames));
       // the photos first, while the scene is still on the frame the canvas shows (they are kept): what PixiJS's ticker draws meanwhile is
       // that frame, never the next one with a photo missing
-      await this._preparePhotos(this._timeOf(target), playback);
+      await this._preparePhotos(this._timeOf(target), playback, inOrder);
       if (!this.timeline) return false;
       this._atPoster = false;
       this._currentFrame = target;
@@ -983,7 +993,7 @@ export class Movie {
       await this._awaitVideoFrames(undefined, true);
       this._updateSpace();
       this._renderNow();
-      await this._preparePhotos(this._timeOf(this._currentFrame), playback);   // drawn: the frame it left need not be kept now (back under imageMemory)
+      await this._preparePhotos(this._timeOf(this._currentFrame), playback, inOrder);   // drawn: the frame it left need not be kept now (back under imageMemory)
     } finally { this._moving--; release(); }
     this.emit('frame', { frame: this._currentFrame, totalFrames: this._totalFrames } satisfies FrameEvent);
     return true;
@@ -1017,12 +1027,9 @@ export class Movie {
    * Makes the photos on screen at `t` (and every pinned one) resident. Nothing on screen at the moment the canvas shows, or goes back to
    * (`_home`), is released meanwhile. Call it within a turn: the frame it made ready is drawn before the next one is prepared.
    */
-  private async _preparePhotos(t: number, playback = false): Promise<void> {
-    await this._images?.prepare(t, this._home ?? this._shownTime(), { playback, inOrder: this._rendering > 0 });
+  private async _preparePhotos(t: number, playback = false, inOrder = false): Promise<void> {
+    await this._images?.prepare(t, this._home ?? this._shownTime(), { playback, inOrder });
   }
-
-  /** > 0 while `render()` exports: its frames are drawn in order. */
-  private _rendering = 0;
 
   /** The moment the canvas shows: the playhead's frame, or the poster while it is shown. */
   private _shownTime(): number {
@@ -1058,10 +1065,10 @@ export class Movie {
   }
 
   /** `photosReady`: the caller prepared the photos of `t` in this turn, before the scene moved (a seek, the poster), keeping the frame it left. */
-  private async _awaitVideoFrames(t: number = this._timeOf(this._currentFrame), photosReady = false): Promise<void> {
+  private async _awaitVideoFrames(t: number = this._timeOf(this._currentFrame), photosReady = false, inOrder = false): Promise<void> {
     if (!this._rootSequence) return;
     // the photos first: every one on screen at t (and every pinned one) is resident when the layers draw
-    if (!photosReady && this._images) await this._preparePhotos(t);
+    if (!photosReady && this._images) await this._preparePhotos(t, false, inOrder);
     if (!this._rootSequence) return;
     const collected: VideoLike[] = [];
     const clocks = new Map<VideoLike, () => number>();
@@ -1486,7 +1493,7 @@ export class Movie {
    * @internal Draw `frame` with motion blur into `target` (a canvas the size of the stage): the average of `mb.samples` renders at moments
    * spread over the shutter interval around the frame time. With `settle` the playhead and the stage are left exactly on the frame.
    */
-  async _exposeFrame(frame: number, mb: ResolvedMotionBlur, target: HTMLCanvasElement, settle: boolean): Promise<void> {
+  async _exposeFrame(frame: number, mb: ResolvedMotionBlur, target: HTMLCanvasElement, settle: boolean, inOrder = false): Promise<void> {
     const g = target.getContext('2d')!;
     const stage = this.app!.canvas as HTMLCanvasElement;
     const times = blurTimes(frame, this._frameRate, mb, Math.max(0, this._duration - END_MARGIN));
@@ -1504,7 +1511,7 @@ export class Movie {
       for (let k = 0; k < times.length; k++) {
         const t = times[k]!;
         this.timeline!.time(t);
-        await this._awaitVideoFrames(t);
+        await this._awaitVideoFrames(t, false, inOrder);
         this._updateSpace(t);
         this._renderNow();
         if (k === 0) g.clearRect(0, 0, target.width, target.height);
@@ -1513,7 +1520,7 @@ export class Movie {
       }
     } finally { this._nominalTime = null; this._moving--; release?.(); }
     g.globalAlpha = 1;
-    if (settle) await this._goto(frame);
+    if (settle) await this._goto(frame, false, false, inOrder);
     else {
       this._currentFrame = Math.max(0, Math.min(frame, this._totalFrames));
       this.emit('frame', { frame: this._currentFrame, totalFrames: this._totalFrames } satisfies FrameEvent);
@@ -1700,11 +1707,7 @@ export class Movie {
   async render(options?: RenderOptions): Promise<Blob> {
     warnUnknownOptions('movie.render()', options, ['format', 'video', 'audio', 'motionBlur', 'range', 'scene', 'scale', 'draft']);
     try {
-      // (its frames are drawn in order: the photos left behind are not kept for an ahead load, as in playback)
-      return await this._exclusive(() => this._quietly(async () => {
-        this._rendering++;
-        try { return await exportFrames(this, options); } finally { this._rendering--; }
-      }));
+      return await this._exclusive(() => this._quietly(() => exportFrames(this, options)));
     } catch (err) {
       this._emitError('render', err);
       throw err;
