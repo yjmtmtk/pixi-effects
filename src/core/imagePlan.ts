@@ -1,0 +1,90 @@
+// When each photo is on screen: from the built, timeline-bound layers, the intervals of every asset an image layer shows.
+// Pure: only types from the sequence classes, so a unit test can walk plain objects.
+
+import type { Sequence } from '../sequences/Base';
+import { describeLayer } from './lint';
+
+/** One image layer's use of an asset, in movie time. */
+export interface ImageUse {
+  asset: string;
+  /** The layer's name, or "unnamed image layer": how a sentence refers to it. */
+  layer: string;
+  start: number;
+  end: number;
+  /** Inside a composition with its own time: the movie's time says nothing about when the photo is shown. */
+  clocked: boolean;
+  /** The layer's spec has no `duration` (it lasts as long as its parent). */
+  noDuration: boolean;
+}
+
+/** Why an asset is kept for the whole movie instead of loaded near its turn. */
+export type PinReason = 'inside a composition with its own time' | 'a luma map' | 'read by scene2d' | 'not a photo format';
+
+export interface ImagePlan {
+  /** Where each unpinned asset is on screen, as [start, end] seconds, sorted. */
+  intervals: Map<string, Array<[number, number]>>;
+  pinned: Map<string, PinReason>;
+  /** Asset to the layers that show it without a `duration`. */
+  noDuration: Map<string, string[]>;
+  /** The assets on screen at `t` (ends included). */
+  neededAt(t: number): Set<string>;
+  /** The assets that start within the next `lead` seconds and are not on screen at `t`. */
+  aheadOf(t: number, lead: number): Set<string>;
+}
+
+type Walked = Sequence & { _children?: Sequence[]; localClock?: () => (() => number) | null };
+
+/** One use per image sequence in the tree, masks included (the same walk as `collectVideoSequences`). */
+export function collectImageUses(root: Sequence): ImageUse[] {
+  const out: ImageUse[] = [];
+  walk(root as Walked, false, out);
+  return out;
+}
+
+function walk(seq: Walked, clocked: boolean, out: ImageUse[]): void {
+  const spec = seq.spec as { type: string; asset?: string; name?: string; duration?: number };
+  if (spec.type === 'image' && typeof spec.asset === 'string') {
+    const start = seq.absoluteStart ?? 0;
+    out.push({
+      asset: spec.asset,
+      layer: spec.name ?? describeLayer(spec),
+      start,
+      end: start + (seq.duration ?? 0),
+      clocked,
+      noDuration: spec.duration === undefined,
+    });
+  }
+  if (seq.maskSequence) walk(seq.maskSequence as Walked, clocked, out);
+  const own = clocked || seq.localClock?.() != null;
+  for (const child of seq._children ?? []) walk(child as Walked, own, out);
+}
+
+/** The plan from the uses; `extraPins` are assets the caller keeps whole for its own reason (a luma map, a scene2d texture, a file that is not a photo). */
+export function planImages(uses: ImageUse[], extraPins: Map<string, PinReason> = new Map()): ImagePlan {
+  const pinned = new Map<string, PinReason>(extraPins);
+  const intervals = new Map<string, Array<[number, number]>>();
+  const noDuration = new Map<string, string[]>();
+  for (const u of uses) {
+    if (u.clocked && !pinned.has(u.asset)) pinned.set(u.asset, 'inside a composition with its own time');
+    if (u.noDuration) noDuration.set(u.asset, [...(noDuration.get(u.asset) ?? []), u.layer]);
+    if (u.clocked) continue;
+    const list = intervals.get(u.asset) ?? [];
+    list.push([u.start, u.end]);
+    intervals.set(u.asset, list);
+  }
+  for (const asset of pinned.keys()) intervals.delete(asset);
+  for (const list of intervals.values()) list.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+  const neededAt = (t: number): Set<string> => {
+    const set = new Set<string>();
+    for (const [asset, list] of intervals) if (list.some(([s, e]) => s <= t && t <= e)) set.add(asset);
+    return set;
+  };
+  const aheadOf = (t: number, lead: number): Set<string> => {
+    const now = neededAt(t);
+    const set = new Set<string>();
+    for (const [asset, list] of intervals) if (!now.has(asset) && list.some(([s]) => t < s && s <= t + lead)) set.add(asset);
+    return set;
+  };
+  return { intervals, pinned, noDuration, neededAt, aheadOf };
+}
