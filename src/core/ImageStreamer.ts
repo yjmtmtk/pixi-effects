@@ -70,6 +70,8 @@ interface Entry<T, S> {
   texture: T | null;
   source: S | null;
   loading: Promise<void> | null;
+  /** The error its last load ended with: given again, without a fetch, until the next `setPlan` (a rebuild) tries again. */
+  failed: Error | null;
   /** A `texture()` or a `pin()` asked for it. */
   taken: boolean;
   /** When it was last needed (or started ahead): a counter, not movie time, so scrubbing back does not reorder it. */
@@ -80,6 +82,8 @@ export interface ImageStreamerStats {
   budgetMB: number;
   totalBytes: number;
   residentBytes: number;
+  /** Images the movie holds whole outside the streamer (pictures that are not photos, photos no layer shows): counted against the budget. */
+  reservedBytes: number;
   residentCount: number;
   peakBytes: number;
   /** The movie time of the `prepare` during which the peak was reached; `null` when it was reached before any. */
@@ -138,14 +142,16 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   /** The photos of the last `prepare` that resolved (the frame on the canvas): `startAhead` does not release them. */
   private lastReady = new Set<string>();
   /**
-   * The photos on screen before the ones of `lastReady` (the frame shown before): an ahead load does not release them, so going back
-   * and forth across a boundary (a seek bar dragged to and fro) loads nothing again. A load that is needed still may.
+   * The photos of the last frames shown, each set once, the newest first (three at most). An ahead load does not release those of the
+   * two latest frames other than its own, so going back and forth across a boundary (a seek bar dragged to and fro, even with a playing
+   * movie's frames between the seeks) loads nothing again. A load that is needed still may release them.
    */
-  private before = new Set<string>();
+  private shown: Array<Set<string>> = [];
   /** Textures of dropped or replaced assets: a layer may still hold one, so they are destroyed with the streamer. */
   private readonly orphans: T[] = [];
   private seq = 0;
   private residentBytes = 0;
+  private reservedBytes = 0;
   private inflightBytes = 0;
   private peakBytes = 0;
   private peakAt: number | null = null;
@@ -168,7 +174,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
    */
   add(name: string, url: string | Blob, size: { width: number; height: number }, loaded?: S): void {
     this.drop(name);
-    const e: Entry<T, S> = { name, url, width: size.width, height: size.height, bytes: photoBytes(size.width, size.height), texture: null, source: null, loading: null, taken: false, lastUsed: 0 };
+    const e: Entry<T, S> = { name, url, width: size.width, height: size.height, bytes: photoBytes(size.width, size.height), texture: null, source: null, loading: null, failed: null, taken: false, lastUsed: 0 };
     this.entries.set(name, e);
     if (loaded !== undefined) {
       this.ops.upload(loaded);
@@ -218,9 +224,19 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   /** Whether `source` is the transparent picture a texture shows while its photo is not resident. */
   isPlaceholder(source: unknown): boolean { return source === this.placeholderSource; }
 
-  /** The plan's pinned assets are kept loaded until a later plan lets them go. */
+  /**
+   * The bytes of the images the movie holds whole outside the streamer (in Assets): `imageMemory` is the ceiling of all the movie's images,
+   * so they leave that much less room for the photos.
+   */
+  reserve(bytes: number): void { this.reservedBytes = bytes; }
+
+  /** Waits until a photo is resident (a pin made while a frame is drawn: that frame waits for it). */
+  loaded(name: string): Promise<void> { return this.load(this.entry(name)); }
+
+  /** The plan's pinned assets are kept loaded until a later plan lets them go. A photo whose load failed is tried again. */
   setPlan(plan: ImagePlan): void {
     this.plan = plan;
+    for (const e of this.entries.values()) e.failed = null;
     this.planPins = new Map(plan.pinned);
     for (const name of this.planPins.keys()) {
       const e = this.entries.get(name);
@@ -287,7 +303,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       this.ready = this.ready.filter(r => this.olderRunning(r.upTo));
       if (ok) {
         const now = this.neededAt(t);
-        if (!sameNames(now, this.lastReady)) this.before = this.lastReady;
+        this.shown = [now, ...this.shown.filter(set => !sameNames(set, now))].slice(0, 3);
         this.lastReady = now;
         if (this.olderRunning(this.seq)) this.ready.push({ names: this.lastReady, upTo: this.seq });
       }
@@ -345,6 +361,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       budgetMB: this.budgetMB,
       totalBytes,
       residentBytes: this.residentBytes,
+      reservedBytes: this.reservedBytes,
       residentCount,
       peakBytes: this.peakBytes,
       peakAt: this.peakAt,
@@ -391,9 +408,10 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     return false;
   }
 
-  /** The photos of the frame shown before, unless a prepare at `t` would show the same ones again (then they are its own). */
+  /** The photos of the two frames shown last other than the one at `t` (those are its own). */
   private recentAt(t: number): Set<string> {
-    return sameNames(this.neededAt(t), this.lastReady) ? this.before : this.lastReady;
+    const now = this.neededAt(t);
+    return new Set(this.shown.filter(set => !sameNames(set, now)).slice(0, 2).flatMap(set => [...set]));
   }
 
   /** The plan's photos on screen at `t` that this streamer holds. */
@@ -427,7 +445,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
    * from the latest. `id` is the calling prepare's number (none for startAhead). Whether it now fits.
    */
   private makeRoom(extra: number, keep: Set<string>, ahead: string[], lastResort: boolean, id?: number): boolean {
-    const fits = () => this.residentBytes + this.inflightBytes + extra <= this.budgetBytes;
+    const fits = () => this.residentBytes + this.reservedBytes + this.inflightBytes + extra <= this.budgetBytes;
     if (fits()) return true;
     const pins = this.pinNames();
     const soon = new Set(ahead);
@@ -450,6 +468,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   private load(e: Entry<T, S>): Promise<void> {
     if (e.source) return Promise.resolve();
     if (e.loading) return e.loading;
+    if (e.failed) return Promise.reject(e.failed);
     this.loads++;
     this.inflightBytes += e.bytes;
     let done = false;
@@ -470,13 +489,13 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
           this.ops.upload(src);
         } catch (err) {
           this.ops.destroySource(src);
-          throw this.loadError(e, err);
+          throw (e.failed = this.loadError(e, err));
         }
         this.makeResident(e, src);
       },
       err => {
         settle();
-        throw this.loadError(e, err);
+        throw (e.failed = this.loadError(e, err));
       },
     );
     return e.loading;
@@ -509,12 +528,13 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   private warnOverBudget(t: number, needed: Array<Entry<T, S>>): void {
     if (this.warned) return;
     const all = new Set([...needed.map(e => e.name), ...this.pinNames()]);
-    let bytes = 0;
+    let bytes = this.reservedBytes;
     for (const e of this.live(all)) bytes += e.bytes;
     if (bytes <= this.budgetBytes) return;
     this.warned = true;
     const enough = `set imageMemory to ${Math.ceil(bytes / MB)} MB`;
-    let s = `pixi-effects: ${all.size} images are on screen at once at ${Number(t.toFixed(2))} s (${formatBytes(bytes)}), over imageMemory ${this.budgetMB} MB: they are all kept loaded`;
+    const whole = this.reservedBytes > 0 ? `, with ${formatBytes(this.reservedBytes)} of images kept loaded whole` : '';
+    let s = `pixi-effects: ${all.size} images are on screen at once at ${Number(t.toFixed(2))} s (${formatBytes(bytes)}${whole}), over imageMemory ${this.budgetMB} MB: they are all kept loaded`;
     const layers = [...all].map(name => this.plan?.noDuration.get(name) ?? []).filter(list => list.length > 0);
     if (layers.length > 0) {
       const names = layers.flat();

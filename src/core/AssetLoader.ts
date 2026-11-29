@@ -209,9 +209,10 @@ function cacheAsLoaded(names: string[], url: string, source: TextureSource, labe
  * The names not yet in the resolver for this URL go in (a name it holds for this very URL is left alone: re-adding it warns). PixiJS's
  * texture parser is named: a Blob's object URL has no extension to pick it by, nor do PixiJS's tests know gif and bmp.
  */
-function addNames(names: string[], url: string): void {
+function addNames(names: string[], url: string): string[] {
   const fresh = names.filter(name => !(Assets.resolver.hasKey(name) && Assets.resolver.resolve(name)?.src === url));
   if (fresh.length > 0) Assets.add({ alias: fresh, src: url, parser: 'texture' });
+  return fresh;
 }
 
 /**
@@ -220,10 +221,19 @@ function addNames(names: string[], url: string): void {
  * that stays for the page's life, like the URL of a photo cached under the budget.
  */
 export async function loadIntoAssets(name: string, src: string | Blob): Promise<void> {
-  const url = typeof src === 'string' ? src : blobTextures.get(src)?.url ?? URL.createObjectURL(src);
-  addNames([name], url);
-  try { await Assets.load(name); }
-  catch (err) { throw photoLoadError(name, src, err); }
+  const known = typeof src === 'string' ? src : blobTextures.get(src)?.url;
+  const url = known ?? URL.createObjectURL(src as Blob);
+  const added = addNames([name], url);
+  let texture: unknown;
+  try { texture = await Assets.load(name); }
+  catch (err) {
+    // nothing of this load stays: the name it added, the object URL it made
+    for (const alias of added) Assets.resolver.removeAlias(alias);
+    if (known === undefined) URL.revokeObjectURL(url);
+    throw photoLoadError(name, src, err);
+  }
+  // a Blob is known by this URL from now on, as a photo cached under the budget is: a second movie of the same Blob takes the texture
+  if (typeof src !== 'string' && texture instanceof Texture) blobTextures.set(src, { url, texture });
 }
 
 /** The textures this page made of photos given as Blobs, with the URL Assets knows each by: a second movie of the same Blob takes it. */

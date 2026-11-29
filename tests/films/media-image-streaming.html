@@ -17,7 +17,8 @@
        p8 tests/films/media/photo8.png, answered 404 once window.__fail404 is set; ?pins=1 adds a composition with speed 0.5 holding p1, a luma
        transition with the map p2 between two rects, and a scene2d layer that draws ctx.texture('p3'); ?atonce=1 puts photos 0 to 5 on screen
        for the whole movie; ?noduration=1 gives no layer a duration; ?nearest=1 makes p5 a checkerboard drawn with scaleMode 'nearest'
-       (?nearest=linear: the same picture without it); ?twin=1 is ?two=1 with the first's imageMemory for the second movie too.
+       (?nearest=linear: the same picture without it; ?nearest=var: its scaleMode is the film var {mode}, 'linear');
+       ?late=1 adds a scene2d layer whose update() first asks ctx.texture('p0') at 3 s; ?twin=1 is ?two=1 with the first's imageMemory for the second movie too.
        The page gives the test colourAt(frame) (the centre pixel of the snapshot, [r, g, b]), colours() (colourAt of every frame), stats()
        (movie.imageStats), hasAsset(name) (Assets.get would give a texture), toneSeconds (the length of the sound asset), clipSeconds (the video's), jsonValue (what Assets holds for 'data'), loadAndUnload(name), sameTexture ('again' and 'p0' are one texture in Assets), afterDestroy() (with ?other=1), __assetTicks (`loaded` of each loadprogress event of the
        assets stage), residents() (with streaming: the streamer's photos in order, and which are resident), __error (what init threw) and __afterFailure (after a failed init: the SVG's object URL, whether
@@ -86,7 +87,14 @@
       layers[5].mask = { type: 'image', asset: 'p0', initial: { width: 200, height: 180 } };
     }
     if (q.has('vars')) layers[2].initial = { scale: 'cover', tint: '{tint}' };   // a film var: photo 2 is tinted
-    if (q.has('nearest')) { if (q.get('nearest') !== 'linear') layers[5].scaleMode = 'nearest'; }
+    if (q.has('nearest')) { if (q.get('nearest') === 'var') layers[5].scaleMode = '{mode}'; else if (q.get('nearest') !== 'linear') layers[5].scaleMode = 'nearest'; }
+    if (q.has('late')) {
+      // a scene2d layer that asks for p0 only in update(), first at 3 s (frame 90; p0's own layer ended at 0.5 s, so it is not resident then)
+      let shown = null;
+      layers.push({ type: 'scene2d', name: 'late reader', width: 60, height: 60, at: 0, duration: end, initial: { x: 250, y: 110 },
+        setup: (ctx) => { shown = new Sprite(Texture.EMPTY); ctx.root.addChild(shown); return { objects: { s: shown } }; },
+        update: (t, ctx) => { shown.texture = t >= 3 ? ctx.texture('p0') : Texture.EMPTY; shown.width = 60; shown.height = 60; } });   // a function of t
+    }
     if (q.has('pins')) {
       // three photos kept loaded for the whole movie: p1 inside a composition with speed 0.5, p2 as a luma map, p3 read by a scene2d layer
       layers.push({ type: 'composition', name: 'slow', speed: 0.5, at: 0, duration: end, layers: [
@@ -110,8 +118,8 @@
       assets.push({ name: 'clip', src: await (await fetch('assets/green.mp4')).blob() });
     }
     if (q.has('svgs')) {
-      // two SVGs as blob: URLs (their kind found by a fetch), the first one larger so that it may land later
-      const svg = (size) => URL.createObjectURL(new Blob([`<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}"><rect width="${size}" height="${size}" fill="#fff"/>${'<!-- pad -->'.repeat(size * 50)}</svg>`], { type: 'image/svg+xml' }));
+      // two SVGs (4 x 4) as blob: URLs (their kind found by a fetch), the first one a much larger file so that it may land later
+      const svg = (pad) => URL.createObjectURL(new Blob([`<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="#fff"/>${'<!-- pad -->'.repeat(pad * 50)}</svg>`], { type: 'image/svg+xml' }));
       assets.unshift({ name: 'sa', src: svg(400) }, { name: 'sb', src: svg(4) });
     }
     if (q.has('addthrows')) {
@@ -133,6 +141,7 @@
         ...(q.has('mem') ? { imageMemory: Number(q.get('mem')) } : {}),
         ...(q.has('typo') ? { imageMemroy: 0.05 } : {}),
         ...(q.has('vars') ? { vars: { tint: '#ffffff' } } : {}),
+        ...(q.get('nearest') === 'var' ? { vars: { mode: 'linear' } } : {}),
         assets, composition: { layers, ...(transitions ? { transitions } : {}) },
       });
       // ?two=1: a second movie on the page with the same assets and layers, its init after the first's (&together=1: started in the same task);
@@ -168,6 +177,16 @@
       window.startRecording = () => { recording = []; };
       window.stopRecording = () => { const r = recording; recording = null; return r; };
       window.recorded = () => (recording ? recording.length : 0);
+      // every picture PixiJS's ticker draws (each animation frame, not only at 'frame' events), with the playhead and which tree was on stage
+      const firstTree = movie._rootSequence;
+      let ticks = null;
+      const onTick = () => { if (ticks) ticks.push({ frame: movie.currentFrame, tree: movie._rootSequence === firstTree ? 0 : 1, ...readStage(movie) }); };
+      movie.app.ticker.add(onTick, null, -50);
+      window.startTicks = () => { ticks = []; };
+      window.stopTicks = () => { const r = ticks; ticks = null; return r; };
+      // where the new tree's timeline stands when it goes on stage (the rebuild's swap plans the photos of the tree just put there)
+      const planImages = movie._planImages.bind(movie);
+      movie._planImages = (tree) => { window.__swapAt = { time: movie.timeline.time(), shown: movie._shownTime() }; return planImages(tree); };
       window.__errors = [];
       movie.on('error', e => window.__errors.push({ where: e.where, message: e.message }));
       // how many times a photo given as a URL or a data URI was fetched (each decode fetches it)

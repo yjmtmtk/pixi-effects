@@ -70,10 +70,13 @@ export class Scene2DSequence extends Sequence {
   private _donated = false;
   /** What setup left on the objects the keyframes reach, shared with a layer that takes the scene over (core/setupValues.ts). */
   private _setupValues = new SetupValues();
-  /** The streamed photos `ctx.texture` gave this scene: kept loaded for the movie (shared with the layer a reused scene goes to). */
-  private _imagePins = new Map<string, PinReason>();
+  /**
+   * The streamed photos `ctx.texture` gave this scene, kept loaded for the movie, and those first asked for after setup, whose frame waits
+   * for them (shared with the layer a reused scene goes to: its ctx is this one's).
+   */
+  private _photos = { pins: new Map<string, PinReason>(), late: [] as string[] };
   /** @internal What this layer keeps loaded, for the movie's plan of the photos (`collectImagePins`). */
-  imagePins(): Iterable<[string, PinReason]> { return this._imagePins; }
+  imagePins(): Iterable<[string, PinReason]> { return this._photos.pins; }
 
   private get _spec(): Scene2DLayerSpec { return this.spec as unknown as Scene2DLayerSpec; }
 
@@ -120,7 +123,7 @@ export class Scene2DSequence extends Sequence {
       this._objects = donor._objects;
       this._flipbooks = donor._flipbooks;
       this._setupValues = donor._setupValues;
-      this._imagePins = donor._imagePins;
+      this._photos = donor._photos;
       this._ctx = { ...donor._ctx!, width, height };
       this.buildFilters();
       return;
@@ -131,17 +134,26 @@ export class Scene2DSequence extends Sequence {
     const renderer = this.root.renderer as Renderer;
     const objects: Record<string, object> = {};
     const images = this.root.images;
-    const pins = this._imagePins;
+    const photos = this._photos;
+    let inSetup = true;
     const texture = (name: string): Texture => {
       if (!images?.has(name)) return textureOf(name, images);
       // a streamed photo: its texture at once, pinned, so it is loaded before the first frame (every frame waits for the pins) and never released
-      pins.set(name, 'read by scene2d');
+      if (!photos.pins.has(name)) {
+        photos.pins.set(name, 'read by scene2d');
+        if (!inSetup) {
+          // first asked for while a frame is drawn: that frame waits for it (awaitFrameAt), and the author is told where to ask
+          photos.late.push(name);
+          this._say(`late:${name}`, `ctx.texture("${name}") was first called in update(); call it in setup() so the picture is ready before the first frame`);
+        }
+      }
       return images.pin(name, 'read by scene2d');
     };
     const ctx: Scene2DContext = { root, renderer, width, height, objects, texture };
     let result: Awaited<ReturnType<Scene2DLayerSpec['setup']>>;
     try {
       result = await spec.setup(ctx);
+      inSetup = false;
     } catch (err) {
       box.destroy({ children: true });
       this._box = null; this.target = null;
@@ -224,6 +236,9 @@ export class Scene2DSequence extends Sequence {
   async awaitFrameAt(local: number): Promise<void> {
     if (!this._ctx || this._borrowed) return;                            // a layer waiting for the swap: the scene is still the old layer's
     this._frame(Math.max(0, Math.min(local, this.duration ?? local)));
+    const late = this._photos.late.splice(0);
+    const images = this.root.images;
+    if (late.length > 0 && images) await Promise.all(late.map(name => images.loaded(name)));   // a photo update() asked for first: this frame shows it
   }
 
   private _frame(t: number): void {

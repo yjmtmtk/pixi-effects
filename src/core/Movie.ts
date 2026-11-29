@@ -1,5 +1,5 @@
 import { usesAdvancedBlend, enableAdvancedBlend, usesBackdropFilter, useBackBuffer } from './blend';
-import { Application, Container, Culler, Rectangle, extensions, CullerPlugin } from 'pixi.js';
+import { Application, Assets, Container, Culler, Rectangle, extensions, CullerPlugin } from 'pixi.js';
 import { createTimeline, lengthen, type Timeline } from './timelineEngine';
 import { loadAssets, loadIntoAssets } from './AssetLoader';
 import { pixiTextureOps, type ImageStreamer, type ImageStreamerStats } from './ImageStreamer';
@@ -387,7 +387,7 @@ export class Movie {
     const budget = this._imageBudget, init = this._imageInit;
     if (!budget || !init) return null;
     if (!this._images) {
-      return { budgetMB: budget.mb, totalBytes: init.totalBytes, residentBytes: 0, residentCount: 0, peakBytes: 0, peakAt: null, streamed: 0, pinned: [], loads: 0, from: budget.from, streaming: false };
+      return { budgetMB: budget.mb, totalBytes: init.totalBytes, residentBytes: 0, reservedBytes: 0, residentCount: 0, peakBytes: 0, peakAt: null, streamed: 0, pinned: [], loads: 0, from: budget.from, streaming: false };
     }
     const stats = this._images.stats;
     // the pictures that are not photos, and the photos no layer shows, are whole in Assets: kept loaded, said beside the streamer's own pins
@@ -409,19 +409,37 @@ export class Movie {
   /** Draw the poster frame on the canvas and leave the playhead where it is (frame 0): the picture before the movie plays. */
   private async _showPoster(): Promise<void> {
     if (this._posterFrame === null || !this.timeline) return;
+    if (this._images) return this._showPosterStreaming();
+    const back = this._currentFrame;
+    this._currentFrame = this._posterFrame;                 // the drawing steps read the playhead
+    this._moving++;
+    try {
+      this.timeline.time(this._timeOf(this._posterFrame));
+      await this._awaitVideoFrames();
+      this._updateSpace();
+      this._renderNow();
+    } finally {
+      this._currentFrame = back;
+      this._moving--;
+    }
+    this._atPoster = true;
+  }
+
+  /** `_showPoster` when the photos stream: in a turn, the photos prepared before the scene moves (as a seek does). */
+  private async _showPosterStreaming(): Promise<void> {
     const turn = this._takeTurn(), release = typeof turn === 'function' ? turn : await turn;
     const back = this._currentFrame;
     this._moving++;
     try {
       if (this._posterFrame === null || !this.timeline) return;
-      if (this._images) await this._preparePhotos(this._timeOf(this._posterFrame));      // (as a seek does: before the scene moves)
+      await this._preparePhotos(this._timeOf(this._posterFrame));
       if (this._posterFrame === null || !this.timeline) return;
       this._currentFrame = this._posterFrame;                 // the drawing steps read the playhead
       this.timeline.time(this._timeOf(this._posterFrame));
       await this._awaitVideoFrames(undefined, true);
       this._updateSpace();
       this._renderNow();
-      if (this._images) await this._preparePhotos(this._timeOf(this._posterFrame));    // drawn: the frame it left need not be kept now
+      await this._preparePhotos(this._timeOf(this._posterFrame));    // drawn: the frame it left need not be kept now
     } finally {
       this._currentFrame = back;
       this._moving--;
@@ -550,13 +568,16 @@ export class Movie {
       if (this._images) {
         this._planImages(composition);
         // a photo no layer took (page code or a free-box layer may read it by name) is loaded whole into Assets, as under the budget, and leaves the streamer
-        const images = this._images, unshown = images.untaken();
-        await Promise.all(unshown.map(name => loadIntoAssets(name, (options.assets ?? []).find(a => a.name === name)!.src)));
+        // (every name the streamer holds is one of movie.init({ assets }): loadAssets added it from there)
+        const images = this._images, unshown = images.untaken(), srcOf = new Map((options.assets ?? []).map(a => [a.name, a.src]));
+        await Promise.all(unshown.map(name => loadIntoAssets(name, srcOf.get(name)!)));
         for (const name of unshown) {
           const size = images.size(name);
           this._imageInit!.unshown.push({ name, bytes: photoBytes(size.width, size.height) });
           images.drop(name);
         }
+        // imageMemory is the ceiling of every image the movie holds: what is whole in Assets leaves the photos that much less room
+        images.reserve(this._imageInit!.unshown.reduce((sum, u) => sum + u.bytes, 0) + this._imageInit!.otherImages.reduce((sum, name) => sum + wholeImageBytes(name), 0));
       }
 
       lp.begin('sound', 1);                                    // one whole: `mixdown` says how far it is
@@ -767,10 +788,12 @@ export class Movie {
       const hadSound = this.audioBuffer !== null;
       const audio = await this._mixSound(sequence, this._ensureAudioContext());
       const soundChanged = audio === 'mixed' || (audio === 'none' && hadSound);
-      // not under a render() / peek(), and not between a frame made ready for the old tree and its draw (the photos it made ready are the old tree's)
-      let release: () => void;
+      // not under a render() / peek(); when the photos stream, not between a frame made ready for the old tree and its draw either (the
+      // photos it made ready are the old tree's)
+      let release: () => void = () => {};
       for (;;) {
         while (this._busy > 0) { await new Promise<void>(r => this._idleWaiters.push(r)); }
+        if (!this._images) break;
         const turn = this._takeTurn();
         release = typeof turn === 'function' ? turn : await turn;
         if (this._busy === 0) break;
@@ -812,6 +835,9 @@ export class Movie {
           }
         }
         const old = this._rootSequence, oldTimeline = this.timeline;
+        // the new tree goes on stage at the moment shown, not at its timeline's 0: PixiJS's ticker may draw it before the put-back below
+        // has its turn (a playback frame queued meanwhile may be loading a photo)
+        if (this._images) timeline.time(this._shownTime());
         if (old?.target) root.removeChild(old.target);
         if (sequence.target) root.addChild(sequence.target);
         this._rootSequence = sequence;
@@ -860,7 +886,7 @@ export class Movie {
     if (this._quiet > 0) return this._goto(frame);
     const target = Math.max(0, Math.min(frame, this._totalFrames));
     this.emit('seeking', { frame: target, totalFrames: this._totalFrames } satisfies FrameEvent);
-    await this._goto(frame);
+    await this._goto(frame, true);
     this.emit('seeked', { frame: this._currentFrame, totalFrames: this._totalFrames } satisfies FrameEvent);
   }
 
@@ -879,19 +905,54 @@ export class Movie {
     try { return await fn(); } finally { this._quiet--; }
   }
 
+  /** The last error playback said: a photo that could not be loaded fails every frame it is on screen with the same error, said once. */
+  private _saidPlayback: unknown = null;
+
+  /** A frame of playback could not be drawn: warned and sent as `error` (where `playback`), once for the same error. */
+  private _playbackFailed(what: string, err: unknown): void {
+    if (err === this._saidPlayback) return;
+    this._saidPlayback = err;
+    console.warn(`pixi-effects: ${what}`, err);
+    this._emitError('playback', err);
+  }
+
   private _emitError(where: MovieErrorEvent['where'], error: unknown): void {
     this.emit('error', { where, message: error instanceof Error ? error.message : String(error), error } satisfies MovieErrorEvent);
   }
 
-  private async _goto(frame: number): Promise<void> {
+  /** `droppable`: a seek or a playback tick, which a newer seek makes pointless while it waits for its turn (photos streaming only). */
+  private async _goto(frame: number, droppable = false): Promise<void> {
+    if (this._images) return this._gotoStreaming(frame, droppable);
+    if (this._thumbRun) await this._thumbRun;
+    this._moving++;
+    try {
+      this._atPoster = false;
+      this._currentFrame = Math.max(0, Math.min(frame, this._totalFrames));
+      this.timeline!.time(this._timeOf(this._currentFrame));
+      await this._awaitVideoFrames();
+      this._updateSpace();
+      this._renderNow();
+    } finally { this._moving--; }
+    this.emit('frame', { frame: this._currentFrame, totalFrames: this._totalFrames } satisfies FrameEvent);
+  }
+
+  /** Counts the `_goto`s asked for: a droppable one that waited for its turn and is not the last asked returns without drawing. */
+  private _gotoAsked = 0;
+
+  /**
+   * `_goto` when the photos stream: one turn from the prepare to the draw. A seek that waited behind another and has been overtaken by a
+   * newer one draws nothing (the Controller seeks on every pointer move without waiting: only the newest is worth its photos).
+   */
+  private async _gotoStreaming(frame: number, droppable: boolean): Promise<void> {
+    const asked = ++this._gotoAsked;
     const turn = this._takeTurn(), release = typeof turn === 'function' ? turn : await turn;
-    if (!this.timeline) { release(); return; }                       // destroyed while it waited for its turn
+    if (!this.timeline || (droppable && asked !== this._gotoAsked)) { release(); return; }   // destroyed meanwhile, or overtaken
     this._moving++;
     try {
       const target = Math.max(0, Math.min(frame, this._totalFrames));
       // the photos first, while the scene is still on the frame the canvas shows (they are kept): what PixiJS's ticker draws meanwhile is
       // that frame, never the next one with a photo missing
-      if (this._images) await this._preparePhotos(this._timeOf(target));
+      await this._preparePhotos(this._timeOf(target));
       if (!this.timeline) return;
       this._atPoster = false;
       this._currentFrame = target;
@@ -899,7 +960,7 @@ export class Movie {
       await this._awaitVideoFrames(undefined, true);
       this._updateSpace();
       this._renderNow();
-      if (this._images) await this._preparePhotos(this._timeOf(this._currentFrame));   // drawn: the frame it left need not be kept now (back under imageMemory)
+      await this._preparePhotos(this._timeOf(this._currentFrame));   // drawn: the frame it left need not be kept now (back under imageMemory)
     } finally { this._moving--; release(); }
     this.emit('frame', { frame: this._currentFrame, totalFrames: this._totalFrames } satisfies FrameEvent);
   }
@@ -1093,7 +1154,7 @@ export class Movie {
     this._nominalTime = t;                                      // time-driven filters read the moment being drawn, not the playhead
     try {
       this.timeline!.time(t);
-      await this._awaitVideoFrames(t);                         // 3D and shader layers prepare their picture here, as in a seek
+      await this._awaitVideoFrames(t, true);                   // 3D and shader layers prepare their picture here, as in a seek (the photos were resident)
       this._updateSpace(t);
       this._renderNow();
       this._copyCanvas(out.getContext('2d')!, stage, 0, 0, w, h);
@@ -1101,7 +1162,7 @@ export class Movie {
       this._nominalTime = keep;                                 // and the scene goes back, drawn the same way: the canvas ends as it was
       try {
         this.timeline!.time(keep);
-        await this._awaitVideoFrames(keep);
+        await this._awaitVideoFrames(keep, true);
         this._updateSpace(keep);
         this._renderNow();
       } finally { this._nominalTime = null; }
@@ -1393,9 +1454,13 @@ export class Movie {
     const g = target.getContext('2d')!;
     const stage = this.app!.canvas as HTMLCanvasElement;
     const times = blurTimes(frame, this._frameRate, mb, Math.max(0, this._duration - END_MARGIN));
-    // (the turn before the nominal time is set: a thumbnail has its own and clears it when done)
-    const turn = this._takeTurn(), release = typeof turn === 'function' ? turn : await turn;
-    if (!this.timeline) { release(); return; }                         // destroyed while it waited for its turn
+    // (before the nominal time is set: a thumbnail has its own and clears it when done) when the photos stream, the samples are one turn
+    let release: (() => void) | null = null;
+    if (this._images) {
+      const turn = this._takeTurn();
+      release = typeof turn === 'function' ? turn : await turn;
+      if (!this.timeline) { release(); return; }                       // destroyed while it waited for its turn
+    } else if (this._thumbRun) await this._thumbRun;
     this._atPoster = false;
     this._nominalTime = this._timeOf(Math.max(0, Math.min(frame, this._totalFrames)));
     this._moving++;
@@ -1410,7 +1475,7 @@ export class Movie {
         g.globalAlpha = 1 / (k + 1);                                     // a running mean: sample k weighs 1/(k + 1)
         g.drawImage(stage, 0, 0, target.width, target.height);
       }
-    } finally { this._nominalTime = null; this._moving--; release(); }
+    } finally { this._nominalTime = null; this._moving--; release?.(); }
     g.globalAlpha = 1;
     if (settle) await this._goto(frame);
     else {
@@ -1504,23 +1569,20 @@ export class Movie {
       if (this._until !== null && frame >= this._until) { void this._arriveUntil(); return; }
       if (frame <= this._totalFrames) {
         inFlight = true;
-        this._goto(frame)
-          .catch((err) => { console.warn('pixi-effects: gotoFrame failed during playback:', err); this._emitError('playback', err); })
+        this._goto(frame, true)
+          .catch((err) => this._playbackFailed('gotoFrame failed during playback:', err))
           .finally(() => { inFlight = false; });
         this._raf = requestAnimationFrame(tick);
       } else if (this._loop && this._untilWaiters.length === 0) {
         // loop: back to the start, playing on (the stop and start are the movie's own: no pause / play events, no ended)
         this._silent++;
-        try { this.pause(); this._goto(0).catch((err) => { console.warn('pixi-effects: gotoFrame failed at the loop:', err); this._emitError('playback', err); }); this.play(); }
+        try { this.pause(); this._goto(0).catch((err) => this._playbackFailed('gotoFrame failed at the loop:', err)); this.play(); }
         finally { this._silent--; }
       } else {
         const toEnd = this._untilWaiters; this._untilWaiters = []; this._until = null;     // `playUntil()` to the end: it has landed
         this.pause();
         // Final frame — also catch so the play loop never leaves an unhandled rejection.
-        this._goto(this._totalFrames).catch((err) => {
-          console.warn('pixi-effects: final gotoFrame failed:', err);
-          this._emitError('playback', err);
-        });
+        this._goto(this._totalFrames).catch((err) => this._playbackFailed('final gotoFrame failed:', err));
         this.emit('ended');
         toEnd.forEach(w => w(true));
       }
@@ -1633,6 +1695,12 @@ export class Movie {
     this._audioContext = null;
     this._initState = 'destroyed';
   }
+}
+
+/** The decoded bytes of a picture loaded whole into Assets (an SVG, a KTX2, an `@2x` photo): its pixels × 4, or 0 when it is not a texture. */
+function wholeImageBytes(name: string): number {
+  const t = Assets.cache.has(name) ? Assets.cache.get(name) as { source?: { pixelWidth?: number; pixelHeight?: number } } : null;
+  return t?.source ? photoBytes(t.source.pixelWidth ?? 0, t.source.pixelHeight ?? 0) : 0;
 }
 
 /** How far before the end of the movie its last frame is drawn (seconds): inside every layer's lifespan, far below a frame. */

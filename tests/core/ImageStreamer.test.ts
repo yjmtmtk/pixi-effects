@@ -211,19 +211,54 @@ describe('ImageStreamer', () => {
     expect(s.residentAt(1.5)).toBe(false);
   });
 
-  it('rejects prepare with a sentence when a load fails, and tries again next time', async () => {
+  it('rejects prepare with a sentence when a load fails, the same error each time until the next plan, which tries again', async () => {
     const { s, fail, release, loads } = setup(['a']);
-    s.setPlan(planImages([use('a', 0, 1)]));
+    const plan = planImages([use('a', 0, 1)]);
+    s.setPlan(plan);
     const p = s.prepare(0.5);
     await settle();
     fail('a.png', new Error('404 Not Found'));
-    await expect(p).rejects.toThrow('pixi-effects: image asset "a" (a.png) could not be loaded: 404 Not Found');
+    const first = await p.then(() => null, (e: Error) => e);
+    expect(first?.message).toBe('pixi-effects: image asset "a" (a.png) could not be loaded: 404 Not Found');
+    // remembered: no fetch, the same error (a playing movie says it once, not once a frame)
+    const second = await s.prepare(0.5).then(() => null, (e: Error) => e);
+    expect(second).toBe(first);
+    expect(loads).toEqual(['a.png']);
+    s.setPlan(plan);                                            // a rebuild tries again
     const again = s.prepare(0.5);
     await settle();
     expect(loads).toEqual(['a.png', 'a.png']);
     release('a.png');
     await again;
     expect(s.residentAt(0.5)).toBe(true);
+  });
+
+  it('counts the bytes reserved for images held elsewhere against the budget, and in the at-once warning', async () => {
+    const { s, resident, warn } = setup(['a', 'b', 'c'], { auto: true, budget: 120_000 });
+    s.reserve(40_000);
+    s.setPlan(planImages([use('a', 0, 1), use('b', 1, 2), use('c', 2, 3)]));
+    await s.prepare(0.5);
+    await settle();
+    expect(resident(), 'one ahead next to a: the reserve takes the third place').toEqual(['a', 'b']);
+    expect(s.stats.reservedBytes).toBe(40_000);
+    expect(warn).not.toHaveBeenCalled();
+    s.reserve(100_000);
+    await s.prepare(1.5);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![0]).toMatch(/1 images are on screen at once at 1\.5 s .*with 0\.095 MB of images kept loaded whole/);
+  });
+
+  it('loaded(name) waits for a pinned photo made while a frame is drawn', async () => {
+    const { s, release } = setup(['a']);
+    s.setPlan(planImages([]));
+    s.pin('a', 'read by scene2d');
+    let done = false;
+    const w = s.loaded('a').then(() => { done = true; });
+    await settle();
+    expect(done).toBe(false);
+    release('a.png');
+    await w;
+    expect(s.isPlaceholder(s.texture('a').source)).toBe(false);
   });
 
   it('shortens a data URL in the failure sentence', async () => {
@@ -261,6 +296,7 @@ describe('ImageStreamer', () => {
     await settle();
     g.fail(blob as never, 'broken');
     await expect(p).rejects.toThrow('pixi-effects: image asset "blob" (a Blob of type image/png) could not be loaded: broken');
+    t.setPlan(planImages([use('file', 0, 1)]));                     // (the failed one remembered until a new plan: this one has the file only)
     const q = t.prepare(0.5);
     await settle();
     g.fail(file as never, 'broken');
@@ -308,7 +344,7 @@ describe('ImageStreamer', () => {
     const { s, release } = setup(['a', 'b', 'c']);
     s.setPlan(planImages([use('a', 0, 1), use('b', 5, 6), use('c', 10, 11)]));
     s.pin('c', 'a luma map');
-    expect(s.stats).toEqual({ budgetMB: 80_000 / MB, totalBytes: 120_000, residentBytes: 0, residentCount: 0, peakBytes: 0, peakAt: null, streamed: 2, pinned: [{ name: 'c', reason: 'a luma map' }], loads: 1 });
+    expect(s.stats).toEqual({ budgetMB: 80_000 / MB, totalBytes: 120_000, residentBytes: 0, reservedBytes: 0, residentCount: 0, peakBytes: 0, peakAt: null, streamed: 2, pinned: [{ name: 'c', reason: 'a luma map' }], loads: 1 });
     const p = s.prepare(0.5);
     await settle();
     release('c.png');
@@ -524,6 +560,16 @@ describe('ImageStreamer', () => {
     await settle();
     const before = loads.length;
     for (let i = 0; i < 6; i++) { await s.prepare(i % 2 ? 2.1 : 1.9); await settle(); }
+    expect(loads.slice(before), 'nothing loaded again').toEqual([]);
+  });
+
+  it('keeps the two frames shown last for an ahead load: a back and forth with playback frames between its seeks loads nothing again', async () => {
+    // a budget of three; a playing movie's frames (0.2 s, photo a) come between seeks to 1.9 s (b) and 2.1 s (c)
+    const { s, loads } = setup(['a', 'b', 'c', 'd', 'e'], { auto: true, budget: 120_000 });
+    s.setPlan(planImages([use('a', 0, 1), use('b', 1, 2), use('c', 2, 3), use('d', 3, 4), use('e', 4, 5)]));
+    for (const t of [0.2, 1.9, 0.2, 2.1, 0.2]) { await s.prepare(t); await settle(); }
+    const before = loads.length;
+    for (let i = 0; i < 6; i++) { await s.prepare(i % 2 ? 2.1 : 1.9); await settle(); await s.prepare(0.2); await settle(); }
     expect(loads.slice(before), 'nothing loaded again').toEqual([]);
   });
 
