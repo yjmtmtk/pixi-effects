@@ -20,6 +20,8 @@ export interface TextureOps<T, S> {
   /** Puts a source on the GPU now, so the upload does not land on a playback frame. */
   upload(src: S): void;
   destroySource(src: S): void;
+  /** Destroys a texture `makeTexture` made, not its source. */
+  destroyTexture(tex: T): void;
   /** A 1×1 transparent source, owned by the streamer. */
   placeholder(): S;
 }
@@ -50,6 +52,7 @@ export function pixiTextureOps(renderer: Renderer): TextureOps<Texture, TextureS
     // WebGPU makes the GPU texture and copies the picture; WebGL binds it once, which uploads it
     upload: src => { renderer.texture.initSource(src); },
     destroySource: src => { src.destroy(); },
+    destroyTexture: tex => { tex.destroy(false); },
     placeholder: () => new BufferImageSource({ resource: new Uint8Array(4), width: 1, height: 1, label: 'pixi-effects image placeholder' }),
   };
 }
@@ -101,14 +104,25 @@ function shortUrl(url: string): string {
 export class ImageStreamer<T = Texture, S = TextureSource> {
   private readonly entries = new Map<string, Entry<T, S>>();
   private readonly ownPins = new Map<string, PinReason>();
+  /** The plan's pins, by name: an asset added after the plan is pinned from then on. */
   private planPins = new Map<string, PinReason>();
   private plan: ImagePlan | null = null;
   private readonly placeholderSource: S;
   private readonly lead: number;
   private readonly warn: (s: string) => void;
   private readonly budgetMB: number;
-  /** Assets needed (or protected) by a `prepare` that has not resolved yet: never evicted. */
-  private readonly busy = new Map<string, number>();
+  /** Each running `prepare` (by its number) and what it keeps: the photos needed at its time and at `protectAt`. */
+  private readonly active = new Map<number, Set<string>>();
+  /**
+   * The photos of a `prepare` that resolved while older ones were still running: those older ones do not release
+   * them, so the frame just made ready is still there when its caller draws it.
+   */
+  private ready: Array<{ names: Set<string>; upTo: number }> = [];
+  /** The photos of the last `prepare` that resolved (the frame on the canvas): `startAhead` does not release them. */
+  private lastReady = new Set<string>();
+  /** Textures of dropped or replaced assets: a layer may still hold one, so they are destroyed with the streamer. */
+  private readonly orphans: T[] = [];
+  private seq = 0;
   private residentBytes = 0;
   private inflightBytes = 0;
   private peakBytes = 0;
@@ -135,6 +149,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       this.ops.upload(loaded);
       this.makeResident(e, loaded);
     }
+    if (this.planPins.has(name)) this.loadQuietly(e);
   }
 
   has(name: string): boolean { return this.entries.has(name); }
@@ -155,11 +170,11 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     return e.texture;
   }
 
-  /** Kept loaded for the streamer's life: its load starts now and every `prepare` waits for it. */
+  /** Kept loaded for the asset's life in the streamer: its load starts now and every `prepare` waits for it. */
   pin(name: string, reason: PinReason): T {
     const tex = this.texture(name);
     if (!this.ownPins.has(name)) this.ownPins.set(name, reason);
-    this.load(this.entry(name)).catch(() => {});   // a failure is told by the next prepare, which loads it again
+    this.loadQuietly(this.entry(name));
     return tex;
   }
 
@@ -169,61 +184,90 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   /** The plan's pinned assets are kept loaded until a later plan lets them go. */
   setPlan(plan: ImagePlan): void {
     this.plan = plan;
-    this.planPins = new Map([...plan.pinned].filter(([name]) => this.entries.has(name)));
-    for (const name of this.planPins.keys()) this.load(this.entry(name)).catch(() => {});
+    this.planPins = new Map(plan.pinned);
+    for (const name of this.planPins.keys()) {
+      const e = this.entries.get(name);
+      if (e) this.loadQuietly(e);
+    }
   }
 
   /**
-   * Makes every photo on screen at `t` resident, then releases the least recently needed until the budget holds,
-   * then starts the photos of the next `lead` seconds that fit. Nothing needed at `protectAt` is released.
+   * Makes every pinned photo and every photo on screen at `t` resident, then releases the least recently needed
+   * until the budget holds, then starts the photos of the next `lead` seconds that fit. Nothing needed at
+   * `protectAt` is released.
    */
   async prepare(t: number, protectAt?: number): Promise<void> {
     if (this.destroyed) return;
     this.now = t;
-    const needed = this.neededAt(t);
-    const keep = new Set([...needed, ...(protectAt === undefined ? [] : this.neededAt(protectAt))]);
-    for (const name of keep) this.busy.set(name, (this.busy.get(name) ?? 0) + 1);
+    const id = ++this.seq;
+    const keep = new Set<string>();
+    const refreshKeep = () => {
+      keep.clear();
+      for (const name of this.neededAt(t)) keep.add(name);
+      if (protectAt !== undefined) for (const name of this.neededAt(protectAt)) keep.add(name);
+    };
+    refreshKeep();
+    this.active.set(id, keep);
+    let ok = false;
     try {
-      await Promise.all([...this.pinNames()].map(name => this.load(this.entry(name))));
-      if (this.destroyed) return;
-      const now = [...needed].filter(name => this.entries.has(name)).map(name => this.entry(name));   // drop() may have run meanwhile
-      this.warnOverBudget(t, now);
-      for (const e of now) e.lastUsed = ++this.clock;
+      // the pins first (decision 5), then what is on screen at t; again while a setPlan() or a pin() made during the wait asks for more
+      for (;;) {
+        const pins = this.live(this.pinNames()).filter(e => !e.source);
+        if (pins.length > 0) {
+          await Promise.all(pins.map(e => this.load(e)));
+          if (this.destroyed) return;
+          refreshKeep();
+          continue;
+        }
+        const needed = this.live(this.neededAt(t));
+        this.warnOverBudget(t, needed);
+        for (const e of needed) e.lastUsed = ++this.clock;
+        const missing = needed.filter(e => !e.source);
+        if (missing.length === 0) break;
+        const room = missing.filter(e => !e.loading).reduce((sum, e) => sum + e.bytes, 0);
+        this.makeRoom(room, keep, this.aheadOf(t), true, id);
+        await Promise.all(missing.map(e => this.load(e)));
+        if (this.destroyed) return;
+        refreshKeep();
+      }
       const ahead = this.aheadOf(t);
-      const missing = now.filter(e => !e.source && !e.loading);
-      this.makeRoom(missing.reduce((sum, e) => sum + e.bytes, 0), keep, ahead, true);
-      await Promise.all(now.map(e => this.load(e)));
-      if (this.destroyed) return;
-      this.makeRoom(0, keep, ahead, true);
+      this.makeRoom(0, keep, ahead, true, id);
       for (const name of ahead) {
         const e = this.entries.get(name);
         if (!e || e.source || e.loading) continue;
-        if (!this.makeRoom(e.bytes, keep, ahead, false)) continue;   // does not fit: the frame that needs it waits for it
+        if (!this.makeRoom(e.bytes, keep, ahead, false, id)) continue;   // does not fit: the frame that needs it waits for it
         e.lastUsed = ++this.clock;
-        this.load(e).catch(() => {});
+        this.loadQuietly(e);
       }
+      ok = true;
     } finally {
-      for (const name of keep) {
-        const n = (this.busy.get(name) ?? 1) - 1;
-        if (n > 0) this.busy.set(name, n);
-        else this.busy.delete(name);
+      this.active.delete(id);
+      this.ready = this.ready.filter(r => this.olderRunning(r.upTo));
+      if (ok) {
+        this.lastReady = this.neededAt(t);
+        if (this.olderRunning(this.seq)) this.ready.push({ names: this.lastReady, upTo: this.seq });
       }
     }
   }
 
   /** Every photo on screen at `t`, and every pinned one, is resident. */
   residentAt(t: number): boolean {
-    for (const name of [...this.neededAt(t), ...this.pinNames()]) if (!this.entry(name).source) return false;
-    return true;
+    return this.live(new Set([...this.neededAt(t), ...this.pinNames()])).every(e => e.source !== null);
   }
 
-  /** Starts the loads of the photos on screen at `t` without waiting for them; releases nothing. */
-  startAhead(t: number): void {
-    for (const name of this.neededAt(t)) {
-      const e = this.entry(name);
+  /**
+   * Starts the loads of the photos on screen at `t` without waiting for them, as ahead loads: each may release the
+   * least recently needed photos, never those on screen at `protectAt` (the playhead) or the last frame made ready,
+   * and is skipped when it still does not fit.
+   */
+  startAhead(t: number, protectAt?: number): void {
+    if (this.destroyed) return;
+    const keep = new Set([...this.neededAt(t), ...(protectAt === undefined ? [] : this.neededAt(protectAt))]);
+    for (const e of this.live(this.neededAt(t))) {
       if (e.source || e.loading) continue;
+      if (!this.makeRoom(e.bytes, keep, [], false)) continue;
       e.lastUsed = ++this.clock;
-      this.load(e).catch(() => {});
+      this.loadQuietly(e);
     }
   }
 
@@ -232,14 +276,15 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     return [...this.entries.values()].filter(e => !e.taken).map(e => e.name);
   }
 
-  /** Destroys an asset's photo and forgets the asset. */
+  /** Destroys an asset's photo and forgets the asset; a layer that still holds its texture shows the placeholder. */
   drop(name: string): void {
     const e = this.entries.get(name);
     if (!e) return;
-    if (e.source) this.release(e);
+    this.release(e);
+    if (e.texture) this.orphans.push(e.texture);
     this.entries.delete(name);
+    // a pin() was for the old asset: whoever reads the new one pins it again (the next build does)
     this.ownPins.delete(name);
-    this.planPins.delete(name);
   }
 
   get stats(): ImageStreamerStats {
@@ -249,7 +294,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       totalBytes += e.bytes;
       if (e.source) residentCount++;
     }
-    const pinned = [...this.ownPins, ...[...this.planPins].filter(([name]) => !this.ownPins.has(name))].map(([name, reason]) => ({ name, reason }));
+    const pinned = [...this.ownPins, ...[...this.planPins].filter(([name]) => !this.ownPins.has(name) && this.entries.has(name))].map(([name, reason]) => ({ name, reason }));
     return {
       budgetMB: this.budgetMB,
       totalBytes,
@@ -263,14 +308,18 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     };
   }
 
-  /** Destroys every photo and the placeholder; a load that lands later is destroyed on arrival. */
+  /** Destroys every texture it made, every photo and the placeholder; a load that lands later is destroyed on arrival. */
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
     for (const e of this.entries.values()) {
+      if (e.texture) this.ops.destroyTexture(e.texture);
       if (e.source) this.ops.destroySource(e.source);
+      e.texture = null;
       e.source = null;
     }
+    for (const tex of this.orphans) this.ops.destroyTexture(tex);
+    this.orphans.length = 0;
     this.residentBytes = 0;
     this.ops.destroySource(this.placeholderSource);
   }
@@ -281,8 +330,19 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     return e;
   }
 
+  /** The entries of `names` this streamer still holds (a drop() may have run during a wait). */
+  private live(names: Iterable<string>): Array<Entry<T, S>> {
+    return [...names].flatMap(name => this.entries.get(name) ?? []);
+  }
+
   private pinNames(): Set<string> {
-    return new Set([...this.ownPins.keys(), ...this.planPins.keys()]);
+    return new Set([...this.ownPins.keys(), ...[...this.planPins.keys()].filter(name => this.entries.has(name))]);
+  }
+
+  /** A `prepare` numbered `upTo` or lower is still running. */
+  private olderRunning(upTo: number): boolean {
+    for (const id of this.active.keys()) if (id <= upTo) return true;
+    return false;
   }
 
   /** The plan's photos on screen at `t` that this streamer holds. */
@@ -295,28 +355,44 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   private aheadOf(t: number): string[] {
     if (!this.plan) return [];
     const plan = this.plan;
-    const next = (name: string) => Math.min(...(plan.intervals.get(name) ?? []).map(([s]) => s).filter(s => s > t));
-    return [...plan.aheadOf(t, this.lead)].filter(name => this.entries.has(name)).sort((a, b) => next(a) - next(b));
+    const next = new Map<string, number>();
+    for (const name of plan.aheadOf(t, this.lead)) {
+      if (!this.entries.has(name)) continue;
+      next.set(name, Math.min(...(plan.intervals.get(name) ?? []).map(([s]) => s).filter(s => s > t)));
+    }
+    return [...next.keys()].sort((a, b) => next.get(a)! - next.get(b)!);
+  }
+
+  /** Whether another caller still needs `name`: a running prepare keeps it, or a prepare resolved after `id` started made it ready. */
+  private held(name: string, id: number | undefined): boolean {
+    for (const keep of this.active.values()) if (keep.has(name)) return true;
+    if (id === undefined) return this.lastReady.has(name);
+    return this.ready.some(r => r.upTo >= id && r.names.has(name));
   }
 
   /**
    * Releases photos until `extra` more bytes fit under the budget: the least recently needed of those neither
-   * kept, ahead, pinned nor in use by another prepare; then, with `lastResort`, the resident ones of `ahead`
-   * from the latest. Whether it now fits.
+   * kept, ahead, pinned nor held for another caller; then, with `lastResort`, the resident ones of `ahead`
+   * from the latest. `id` is the calling prepare's number (none for startAhead). Whether it now fits.
    */
-  private makeRoom(extra: number, keep: Set<string>, ahead: string[], lastResort: boolean): boolean {
+  private makeRoom(extra: number, keep: Set<string>, ahead: string[], lastResort: boolean, id?: number): boolean {
     const fits = () => this.residentBytes + this.inflightBytes + extra <= this.budgetBytes;
     if (fits()) return true;
     const pins = this.pinNames();
     const soon = new Set(ahead);
-    const free = (e: Entry<T, S>) => e.source !== null && !keep.has(e.name) && !pins.has(e.name) && !this.busy.has(e.name);
+    const free = (e: Entry<T, S>) => e.source !== null && !keep.has(e.name) && !pins.has(e.name) && !this.held(e.name, id);
     const candidates = [...this.entries.values()].filter(e => free(e) && !soon.has(e.name)).sort((a, b) => a.lastUsed - b.lastUsed);
-    if (lastResort) candidates.push(...[...ahead].reverse().flatMap(name => this.entries.get(name) ?? []).filter(free));
+    if (lastResort) candidates.push(...this.live([...ahead].reverse()).filter(free));
     for (const e of candidates) {
       if (fits()) break;
       this.release(e);
     }
     return fits();
+  }
+
+  /** A load nobody awaits now: a failure is told by the next prepare that needs the photo, which loads it again. */
+  private loadQuietly(e: Entry<T, S>): void {
+    this.load(e).catch(() => {});
   }
 
   /** One load per asset at a time: every caller shares its promise. */
@@ -384,15 +460,18 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     if (this.warned) return;
     const all = new Set([...needed.map(e => e.name), ...this.pinNames()]);
     let bytes = 0;
-    for (const name of all) bytes += this.entry(name).bytes;
+    for (const e of this.live(all)) bytes += e.bytes;
     if (bytes <= this.budgetBytes) return;
     this.warned = true;
+    const enough = `set imageMemory to ${Math.ceil(bytes / MB)} MB`;
     let s = `pixi-effects: ${all.size} images are on screen at once at ${Number(t.toFixed(2))} s (${formatBytes(bytes)}), over imageMemory ${this.budgetMB} MB: they are all kept loaded`;
     const layers = [...all].map(name => this.plan?.noDuration.get(name) ?? []).filter(list => list.length > 0);
     if (layers.length > 0) {
       const names = layers.flat();
       s += ` — ${layers.length} of them last to their parent's end because their layers have no duration (${names.slice(0, 3).join(', ')}${names.length > 3 ? '…' : ''}): ` +
-        'give them a duration and they load only around their turn';
+        `give them a duration and they load only around their turn, or ${enough}`;
+    } else {
+      s += `; show fewer at once or ${enough}`;
     }
     this.warn(s);
   }

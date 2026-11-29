@@ -13,6 +13,7 @@ function fakeOps(auto = false) {
   const loads: string[] = [];
   const uploads: string[] = [];
   const destroyed: string[] = [];
+  const destroyedTextures: Tex[] = [];
   let n = 0;
   const ops: TextureOps<Tex, Src> = {
     makeTexture: (w, h, p) => ({ w, h, source: p }),
@@ -30,11 +31,14 @@ function fakeOps(auto = false) {
     measure: async () => ({ width: 100, height: 100 }),
     upload: src => { uploads.push(src.id); },
     destroySource: src => { destroyed.push(src.id); },
+    destroyTexture: tex => { destroyedTextures.push(tex); },
     placeholder: () => placeholder,
   };
   const release = (url: string) => { for (const w of waiting.get(url) ?? []) w.resolve(undefined as never); waiting.delete(url); };
   const fail = (url: string, err: unknown) => { for (const w of waiting.get(url) ?? []) w.reject(err); waiting.delete(url); };
-  return { ops, placeholder, loads, uploads, destroyed, release, fail, waiting };
+  /** The sources made for `url` that are not destroyed: read from the calls, so nothing takes a texture to look. */
+  const liveFor = (url: string) => uploads.filter(id => id.startsWith(`${url}#`) && !destroyed.includes(id));
+  return { ops, placeholder, loads, uploads, destroyed, destroyedTextures, release, fail, waiting, liveFor };
 }
 
 const settle = () => new Promise<void>(r => setTimeout(r, 0));
@@ -49,7 +53,7 @@ function setup(names: string[], { auto = false, lead, budget = 80_000 }: { auto?
   const warn = vi.fn();
   const s = new ImageStreamer<Tex, Src>(f.ops, budget, { lead, warn, budgetMB: budget / MB });
   for (const name of names) s.add(name, `${name}.png`, { width: 100, height: 100 });
-  const resident = () => names.filter(name => s.texture(name).source !== f.placeholder);
+  const resident = () => names.filter(name => f.liveFor(`${name}.png`).length > 0);
   return { ...f, s, warn, resident };
 }
 
@@ -172,7 +176,7 @@ describe('ImageStreamer', () => {
     await s.prepare(1);
     expect(resident()).toEqual(['p1', 'p2', 'p3', 'p4']);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toBe('pixi-effects: 4 images are on screen at once at 0 s (0.15 MB), over imageMemory 0.0762939453125 MB: they are all kept loaded');
+    expect(warn.mock.calls[0][0]).toBe('pixi-effects: 4 images are on screen at once at 0 s (0.15 MB), over imageMemory 0.0762939453125 MB: they are all kept loaded; show fewer at once or set imageMemory to 1 MB');
   });
 
   it('names the layers without a duration in the over-budget warning', async () => {
@@ -182,7 +186,7 @@ describe('ImageStreamer', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toBe(
       'pixi-effects: 4 images are on screen at once at 1.25 s (0.15 MB), over imageMemory 0.0762939453125 MB: they are all kept loaded' +
-      ' — 4 of them last to their parent\'s end because their layers have no duration (layer "p1", layer "p2", layer "p3"…): give them a duration and they load only around their turn');
+      ' — 4 of them last to their parent\'s end because their layers have no duration (layer "p1", layer "p2", layer "p3"…): give them a duration and they load only around their turn, or set imageMemory to 1 MB');
   });
 
   it('writes sizes from a gigabyte up in GB', async () => {
@@ -192,7 +196,7 @@ describe('ImageStreamer', () => {
     for (const n of ['a', 'b', 'c']) s.add(n, `${n}.png`, { width: 16384, height: 8192 });   // 512 MB each
     s.setPlan(planImages(['a', 'b', 'c'].map(a => use(a, 0, 1))));
     await s.prepare(0);
-    expect(warn.mock.calls[0][0]).toContain('at 0 s (1.5 GB), over imageMemory 1024 MB');
+    expect(warn.mock.calls[0][0]).toContain('at 0 s (1.5 GB), over imageMemory 1024 MB: they are all kept loaded; show fewer at once or set imageMemory to 1536 MB');
   });
 
   it('tells whether a frame is resident and starts its loads on request', async () => {
@@ -325,6 +329,155 @@ describe('ImageStreamer', () => {
     expect(destroyed).toEqual(['old']);
     expect(s.size('a')).toEqual({ width: 50, height: 50 });
     expect(s.stats).toMatchObject({ totalBytes: 10_000, residentBytes: 0, residentCount: 0 });
+  });
+
+  it('does not release the frame a prepare just made ready to an older prepare still running', async () => {
+    const { s, placeholder, release } = setup(['a', 'c'], { lead: 0, budget: 40_000 });
+    s.setPlan(planImages([use('a', 0, 1), use('c', 2, 3)]));
+    const ta = s.texture('a');
+    let seen: Src | null = null;
+    const A = s.prepare(0.5).then(() => { seen = ta.source; });
+    const B = s.prepare(2.5);
+    await settle();
+    release('a.png');
+    release('c.png');   // both land in the same tick
+    await Promise.all([A, B]);
+    expect(seen).not.toBe(placeholder);
+    expect(seen!.id).toMatch(/^a\.png#/);
+    // the next prepare, started after both resolved, may release it
+    await (async () => { const p = s.prepare(2.5); await settle(); await p; })();
+    expect(ta.source).toBe(placeholder);
+  });
+
+  it('waits for a pin a setPlan() adds while it waits', async () => {
+    const { s, release, loads } = setup(['x', 'k']);
+    s.setPlan(planImages([use('x', 0, 1)]));
+    const p = s.prepare(0.5);
+    await settle();
+    s.setPlan(planImages([use('x', 0, 1), use('k', 0, 1, { clocked: true })]));
+    release('x.png');
+    let done = false;
+    p.then(() => { done = true; });
+    await settle();
+    expect(loads).toEqual(['x.png', 'k.png']);
+    expect(done).toBe(false);
+    release('k.png');
+    await p;
+    expect(s.residentAt(0.5)).toBe(true);
+  });
+
+  it('waits for a pin() made while it waits', async () => {
+    const { s, release } = setup(['x', 'q']);
+    s.setPlan(planImages([use('x', 0, 1)]));
+    const p = s.prepare(0.5);
+    await settle();
+    s.pin('q', 'read by scene2d');
+    release('x.png');
+    let done = false;
+    p.then(() => { done = true; });
+    await settle();
+    expect(done).toBe(false);
+    release('q.png');
+    await p;
+    expect(s.residentAt(0.5)).toBe(true);
+  });
+
+  it('waits for what a setPlan() puts on screen at t while it waits', async () => {
+    const { s, release } = setup(['x', 'y']);
+    s.setPlan(planImages([use('x', 0, 1)]));
+    const p = s.prepare(0.5);
+    await settle();
+    s.setPlan(planImages([use('x', 0, 1), use('y', 0, 1)]));
+    release('x.png');
+    await settle();
+    release('y.png');
+    await p;
+    expect(s.residentAt(0.5)).toBe(true);
+  });
+
+  it('keeps startAhead under the budget and never releases the playhead\'s photos', async () => {
+    const names = Array.from({ length: 10 }, (_, i) => `p${i}`);
+    const { s, release, resident } = setup(names, { lead: 0 });
+    s.setPlan(planImages(names.map((n, i) => use(n, i, i + 0.9))));
+    const p = s.prepare(0.5);
+    await settle();
+    release('p0.png');
+    await p;
+    for (let i = 1; i < 10; i++) {
+      s.startAhead(i + 0.5, 0.5);
+      release(`p${i}.png`);
+      await settle();
+      expect(s.stats.residentBytes).toBeLessThanOrEqual(80_000);
+      expect(resident()).toEqual(['p0', `p${i}`]);
+    }
+  });
+
+  it('skips a startAhead load that does not fit', async () => {
+    const { s, loads, release } = setup(['a', 'b', 'c'], { lead: 0 });
+    s.setPlan(planImages([use('a', 0, 1), use('b', 0, 1), use('c', 5, 6)]));
+    const p = s.prepare(0.5);
+    await settle();
+    release('a.png');
+    release('b.png');
+    await p;
+    s.startAhead(5.5, 0.5);   // a and b are the playhead's: nothing may go
+    expect(loads).toEqual(['a.png', 'b.png']);
+    expect(s.residentAt(5.5)).toBe(false);
+  });
+
+  it('puts the placeholder in the texture of a dropped or replaced asset, forgets its pin, and destroys it with the streamer', async () => {
+    const { s, placeholder, destroyedTextures, destroyed } = setup([]);
+    s.add('a', 'a.png', { width: 100, height: 100 }, { id: 'a-init', bytes: 40_000 });
+    const old = s.pin('a', 'read by scene2d');
+    expect(old.source.id).toBe('a-init');
+    s.add('a', 'a2.png', { width: 50, height: 50 });
+    expect(old.source).toBe(placeholder);
+    expect(s.pins.size).toBe(0);
+    const fresh = s.texture('a');
+    expect(fresh).not.toBe(old);
+    s.add('b', 'b.png', { width: 100, height: 100 });
+    const tb = s.texture('b');
+    s.drop('b');
+    expect(tb.source).toBe(placeholder);
+    s.destroy();
+    expect(destroyedTextures).toEqual(expect.arrayContaining([old, fresh, tb]));
+    expect(destroyedTextures).toHaveLength(3);
+    expect(destroyed).toEqual(['a-init', 'placeholder']);
+  });
+
+  it('pins a plan\'s asset that is added after the plan', async () => {
+    const { s, release, resident, loads } = setup(['a', 'c']);
+    s.setPlan(planImages([use('p', 0, 9, { clocked: true }), use('a', 0, 1), use('c', 2, 3)]));
+    s.add('p', 'p.png', { width: 100, height: 100 });
+    expect(loads).toEqual(['p.png']);
+    expect(s.stats.pinned).toEqual([{ name: 'p', reason: 'inside a composition with its own time' }]);
+    for (const [t, url] of [[0.5, 'a.png'], [2.5, 'c.png']] as const) {
+      const p = s.prepare(t);
+      await settle();
+      release('p.png');
+      await settle();
+      release(url);
+      await p;
+    }
+    expect(resident()).toEqual(['c']);
+    expect(s.residentAt(2.5)).toBe(true);   // p, pinned, is still resident
+    expect(s.stats.residentCount).toBe(2);
+  });
+
+  it('loads and releases an asset nobody took a texture for', async () => {
+    const { s, release, resident, destroyed, placeholder } = setup(['a', 'b', 'c']);
+    s.setPlan(planImages([use('a', 0, 1), use('b', 5, 6), use('c', 10, 11)]));
+    for (const [t, url] of [[0.5, 'a.png'], [5.5, 'b.png'], [10.5, 'c.png']] as const) {
+      const p = s.prepare(t);
+      await settle();
+      release(url);
+      await p;
+    }
+    expect(strip(destroyed)).toEqual(['a']);
+    expect(resident()).toEqual(['b', 'c']);
+    expect(s.untaken()).toEqual(['a', 'b', 'c']);
+    expect(s.texture('a').source).toBe(placeholder);   // made after its release
+    expect(s.texture('b').source.id).toMatch(/^b\.png#/);   // made while resident
   });
 
   it('stops with a sentence for a name it does not hold', () => {
