@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0
 
 - **Many photos no longer fill the memory: `movie.init({ imageMemory })`.** When twice the decoded photos (png, jpg, webp, avif, gif, bmp, heic, heif, jxl, or any raster picture MIME; 4 bytes a pixel) are more than `imageMemory` megabytes, each loads near its turn (up to 3 s ahead, when it fits) and is released when room is needed. The default is 1024 MB on a desktop and 384 MB on a phone or tablet (iOS Safari reloads a page that uses too much); a number you write is used on every device. `movie.imageMemory` says the number in use. A film whose photos fit twice loads as before, every asset in PixiJS's `Assets`. The picture is the same either way: export, seeks, playback, snapshots and contact sheets wait for the photos they draw.
   - A photo's time on screen is its image layer's lifespan: a layer without `duration` lasts to its parent's end. Photos on screen together all stay loaded, even over the budget, and one warning says so; it counts the photos kept loaded apart, with their reason, and names the layers on screen that have no `duration`.
