@@ -99,7 +99,7 @@ Everything else is kept loaded (pinned), loaded at init as today; this includes 
 
 `contactSheet`, `onionSkin`, `review`, `snapshot(frame)` seek through `_awaitVideoFrames` and wait for their images like any seek. The images of the current frame are never released while another frame is being drawn (they join **needed** for the duration of the call), so putting the canvas back needs no reload.
 
-`thumbnail(frame)` is different (my call): it promises to draw and put back within one task, and `_goto` waits on it, so it must not fetch. When its frame needs a streamed photo that is not resident, it returns `null` (the API already allows "cannot be made right now"), starts that load as **ahead**, and releases nothing. The Controller shows no preview for that hover; the next hover of the same moment finds it loaded. No new `thumbnailsOff` reason.
+`thumbnail(frame)` is different (my call): it promises to draw and put back within one task, and `_goto` waits on it, so it must not fetch. When its frame needs a streamed photo that is not resident, it returns `null` (the API already allows "cannot be made right now"), starts that load as **ahead** (under the same rule as any ahead load: it may release what is neither needed at the playhead, pinned nor being prepared, and it is skipped when it still does not fit), so the current frame is never released and `imageMemory` stays the ceiling. The Controller shows no preview for that hover; the next hover of the same moment finds it loaded. No new `thumbnailsOff` reason.
 
 ### 5. check
 
