@@ -31,7 +31,7 @@ import { normalizeVars, applyVars, numericVars, lintVars, type Vars } from './va
 import { expandComponents } from './components';
 import { resolveMoments, type MarkerTime } from './moments';
 import { lintTransitions } from './transitionLint';
-import { rootSize } from './rootSize';
+import { rootSize, rebuildDuration } from './rootSize';
 import { mixKey, MixCache } from './mixCache';
 import { startWhenRunning, audioIsBlocked } from './startWhenRunning';
 import { normalizePoster } from './poster';
@@ -148,12 +148,17 @@ export interface SnapshotOptions {
   as?: 'blob' | 'dataURL' | 'imageData';
 }
 
-/** What `movie.rebuild()` may change: the composition itself, variables (a partial set), the size of the movie, the assets. */
+/** What `movie.rebuild()` may change: the composition itself, variables (a partial set), the size of the movie, its length, the assets. */
 export interface RebuildOptions {
   composition?: CompositionSpec;
   vars?: Vars;
   width?: number;
   height?: number;
+  /**
+   * The movie's new length in seconds (more than 0); from then on the length is the one written, like `init({ duration })`. Without it, a
+   * length nobody wrote follows the new composition's own `duration`, and a written one stays (said when the composition's differs).
+   */
+  duration?: number;
   /**
    * The whole new list of assets, as in `movie.init({ assets })`. An asset whose name and `src` are the same (`===`; a Blob by identity) is
    * kept as it is loaded; the others are added (loaded while the old composition plays) or removed (let go after the swap).
@@ -313,6 +318,12 @@ export class Movie {
   private _saidMoments = new Set<string>();
   /** init gave the size: it wins over a size the composition names (said when they differ) */
   private _initSized = false;
+  /** The length was written (`init({ duration })` or a `rebuild({ duration })`): a rebuild's composition does not change it (said when it differs). */
+  private _lengthWritten = false;
+  /** `init({ poster })` as given: a rebuild that changes the length counts it again (a negative one from the new end). */
+  private _posterOption: unknown = undefined;
+  /** The length warnings a rebuild said: each once for the movie's life (a slider rebuilds on every move). */
+  private _saidLength = new Set<string>();
   private _declared = new Set<string>();
   /** The composition as the author wrote it (before `{name}` is replaced): a rebuild starts from it. */
   private _composition: CompositionSpec | undefined;
@@ -497,6 +508,8 @@ export class Movie {
       this._height = sized.height;
       this._duration = sized.duration;
       this._initSized = options.width !== undefined || options.height !== undefined;
+      this._lengthWritten = options.duration !== undefined;
+      this._posterOption = options.poster;
       this._frameRate = options.frameRate ?? 30;
       this._totalFrames = Math.round(this._duration * this._frameRate);
       const poster = normalizePoster(options.poster, this._duration, this._frameRate);
@@ -603,22 +616,22 @@ export class Movie {
   }
 
   /** The composition's stops in seconds: after its components and variables, a stop that names a moment (`'host@in'`) made a time. */
-  private _stopsOf(composition: CompositionSpec | undefined, vars: Vars): CompositionSpec['stops'] {
-    return resolveMoments(applyVars(expandComponents(composition).spec, vars), { duration: this._duration, frameRate: this._frameRate }).spec?.stops;
+  private _stopsOf(composition: CompositionSpec | undefined, vars: Vars, duration = this._duration): CompositionSpec['stops'] {
+    return resolveMoments(applyVars(expandComponents(composition).spec, vars), { duration, frameRate: this._frameRate }).spec?.stops;
   }
 
   /**
    * Build the composition tree for these variables and this size, off stage: `{name}` replaced, the root shape (with the numeric variables for the
    * expressions), transitions expanded, every layer built. Used by `init` and by `rebuild`.
    */
-  private async _construct(composition: CompositionSpec | undefined, vars: Vars, width: number, height: number, lp?: LoadProgress, sizeWins = this._resized, reuse?: ReusePool, images: ImageStreamer | null = this._images, assets: AssetLookup | undefined = this._assetLookup): Promise<CompositionSequence> {
+  private async _construct(composition: CompositionSpec | undefined, vars: Vars, width: number, height: number, lp?: LoadProgress, sizeWins = this._resized, reuse?: ReusePool, images: ImageStreamer | null = this._images, assets: AssetLookup | undefined = this._assetLookup, duration = this._duration): Promise<CompositionSequence> {
     // components placed first (their {params} before the movie's {vars}), then the moments by name (`at: 'host@in'`) become seconds
-    const timed = resolveMoments(applyVars(expandComponents(composition).spec, vars), { duration: this._duration, frameRate: this._frameRate });
+    const timed = resolveMoments(applyVars(expandComponents(composition).spec, vars), { duration, frameRate: this._frameRate });
     const spec = timed.spec;
     // said once each for the movie's life: a rebuild (new variables, a new composition) says only what is new
     for (const w of timed.warnings) if (!this._saidMoments.has(w)) { this._saidMoments.add(w); console.warn(w); }
     const rootShape: CompositionShape = {
-      width, height, duration: this._duration, frameRate: this._frameRate, vars: numericVars(vars),
+      width, height, duration, frameRate: this._frameRate, vars: numericVars(vars),
       ...(this.app?.renderer ? { renderer: this.app.renderer } : {}),
       ...(images ? { images } : {}),
       ...(assets ? { assets } : {}),
@@ -635,7 +648,7 @@ export class Movie {
           // the movie's size and length (taken from the composition at init when init gave none; after resize() the new size)
           width: sizeWins ? width : (spec.width ?? width),
           height: sizeWins ? height : (spec.height ?? height),
-          duration: this._duration,
+          duration,
         }
       : undefined;
     await ensureFilterLibrary(seededComposition);            // pixi-filters, only when a layer names one of its filters
@@ -646,7 +659,7 @@ export class Movie {
       type: 'composition' as const,
       width,
       height,
-      duration: this._duration,
+      duration,
       ...userComposition,
     };
     if (userComposition) carryTransitionWindows(userComposition, rootSeqSpec);
@@ -659,19 +672,19 @@ export class Movie {
   }
 
   /** Make the sound of a built composition: the same mix as last time when the sounds are the same (`'reused'`), else mix it. */
-  private async _mixSound(sequence: CompositionSequence, audioContext: AudioContext, lp?: LoadProgress): Promise<'reused' | 'mixed' | 'none'> {
+  private async _mixSound(sequence: CompositionSequence, audioContext: AudioContext, lp?: LoadProgress, duration = this._duration): Promise<'reused' | 'mixed' | 'none'> {
     const audios: AudioDescriptor[] = [];
     sequence.collectAudio(audios, 0);
     let status: 'reused' | 'mixed' | 'none' = 'none';
     if (audios.length === 0) {
       this.audioBuffer = null; this._mixStats = null; this._mixCache.set(null, null);
     } else {
-      const baseKey = mixKey(audios, this._duration, audioContext.sampleRate);
+      const baseKey = mixKey(audios, duration, audioContext.sampleRate);
       const key = baseKey === null ? null : `${baseKey}|loudness:${this._loudness}`;
       const hit = this._mixCache.get(key);
       if (hit) { this.audioBuffer = hit.buffer; this._mixStats = hit.extra; status = 'reused'; }
       else {
-        this.audioBuffer = await mixdown(audios, this._duration, audioContext.sampleRate, lp ? async (done) => { lp.part(done); await lp.yieldIfDue(); } : undefined);
+        this.audioBuffer = await mixdown(audios, duration, audioContext.sampleRate, lp ? async (done) => { lp.part(done); await lp.yieldIfDue(); } : undefined);
         if (this.audioBuffer) cleanMix(this.audioBuffer, audios);                                                 // a NaN or an Infinity would silence or blind everything after
         const loudness = this.audioBuffer && this._loudness !== null ? await normalizeMix(this.audioBuffer, this._loudness, lp ? () => lp.yieldIfDue() : undefined) : undefined;      // before the limiter: it then has nothing to do
         this._mixStats = this.audioBuffer ? { ...limitMix(this.audioBuffer, audios), ...(loudness ? { loudness } : {}) } : null;
@@ -715,7 +728,7 @@ export class Movie {
 
   private async _rebuild(change: RebuildOptions, reason: RebuildReason): Promise<RebuildReport> {
     this._requireReady('rebuild');
-    warnUnknownOptions('movie.rebuild()', change, ['composition', 'vars', 'width', 'height', 'assets']);
+    warnUnknownOptions('movie.rebuild()', change, ['composition', 'vars', 'width', 'height', 'duration', 'assets']);
     if (this._rebuildRun) {
       if (!this._rebuildNext) {
         let resolve!: (r: RebuildReport) => void, reject!: (e: unknown) => void;
@@ -772,11 +785,19 @@ export class Movie {
       for (const [k, v] of [['width', change.width], ['height', change.height]] as const) {
         if (v !== undefined && !(Number.isFinite(v) && v >= 1)) throw new Error(`pixi-effects: movie.rebuild(): ${k} must be a number of pixels (1 or more), got ${JSON.stringify(v)}`);
       }
+      if (change.duration !== undefined && !(typeof change.duration === 'number' && Number.isFinite(change.duration) && change.duration > 0)) {
+        throw new Error(`pixi-effects: movie.rebuild(): duration must be a length in seconds (more than 0), got ${JSON.stringify(change.duration)}`);
+      }
       const width = change.width ?? this._width, height = change.height ?? this._height;
       const sizeChanged = width !== this._width || height !== this._height;
       const composition = change.composition ?? this._composition;
       if (change.composition !== undefined) for (const w of lintComposition(change.composition, vars)) console.warn(w);
-      changed = changed || sizeChanged || change.composition !== undefined || reason === 'rebuild';
+      // the length, by the size's rule: rebuild({ duration }) sets it; one nobody wrote follows the new composition's own duration
+      const length = rebuildDuration({ current: this._duration, written: this._lengthWritten, given: change.duration, composition });
+      if (length.warning && !this._saidLength.has(length.warning)) { this._saidLength.add(length.warning); console.warn(length.warning); }
+      const duration = length.duration;
+      const lengthChanged = duration !== this._duration;
+      changed = changed || sizeChanged || lengthChanged || change.composition !== undefined || reason === 'rebuild';
       if (!changed) return { reason, ms: 0, audio: 'none', frame: this._currentFrame, playing: this._isPlaying, unchanged: true };
 
       // the new list of assets: the added ones load off the stage while the old composition goes on; a streamed photo removed or replaced
@@ -793,13 +814,13 @@ export class Movie {
       // replaced, nor when the photos start to stream with this list (a scene2d's ctx.texture was made for a movie without a streamer)
       const lendable = !staged || (staged.removed.length === 0 && staged.streamer === this._images);
       reusePool = reusePoolOf(lendable ? this._rootSequence as CompositionSequence | null : null);
-      sequence = await this._construct(composition, vars, width, height, undefined, this._resized || this._initSized || sizeChanged, reusePool, images, staged ? staged.lookup : this._assetLookup);
+      sequence = await this._construct(composition, vars, width, height, undefined, this._resized || this._initSized || sizeChanged, reusePool, images, staged ? staged.lookup : this._assetLookup, duration);
       alive();
       const timeline = createTimeline({ paused: true, defaults: { ease: 'none' } });
-      lengthen(timeline, this._duration);
+      lengthen(timeline, duration);
       sequence.bindTimeline(timeline);
       const hadSound = this.audioBuffer !== null;
-      const audio = await this._mixSound(sequence, this._ensureAudioContext());
+      const audio = await this._mixSound(sequence, this._ensureAudioContext(), undefined, duration);
       const soundChanged = audio === 'mixed' || (audio === 'none' && hadSound);
       // not under a render() / peek(); when the photos stream, not between a frame made ready for the old tree and its draw either (the
       // photos it made ready are the old tree's)
@@ -882,7 +903,16 @@ export class Movie {
         }
         this._vars = vars;
         this._composition = composition;
-        this.stops = normalizeStops(this._stopsOf(composition, vars), this._duration, this._frameRate);
+        if (lengthChanged || length.written !== this._lengthWritten) {
+          // the length goes with the tree: the frames, the poster (counted again from the poster init was given)
+          this._duration = duration;
+          this._totalFrames = Math.round(duration * this._frameRate);
+          this._lengthWritten = length.written;
+          const poster = normalizePoster(this._posterOption, duration, this._frameRate);
+          this.poster = poster.seconds;
+          this._posterFrame = poster.frame;
+        }
+        this.stops = normalizeStops(this._stopsOf(composition, vars, duration), duration, this._frameRate);
         sequence = null;
         swapped = true;
       } finally { this._silent--; release(); }

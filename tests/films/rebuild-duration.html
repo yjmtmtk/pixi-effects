@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" /><title>film · a rebuild changes the movie's length</title>
+  <link rel="stylesheet" href="../../dist/loader.css" />
+  <style> body { margin: 0; padding: 16px; background: #0d1220; } canvas { width: 640px; display: block; } </style>
+</head>
+<body>
+  <!--
+    Test film (tests/films/rebuild-duration.test.ts): a 4 s movie whose length comes from its composition (init writes none, unless
+    ?written=1); window.make(seconds, { sound }) is the page's layout function, called again for a rebuild. A Controller wraps the canvas.
+  -->
+  <canvas id="stage" width="320" height="180"></canvas>
+  <script>
+    window.__logs = [];
+    for (const k of ['warn', 'error']) {
+      const orig = console[k].bind(console);
+      console[k] = (...a) => { window.__logs.push(k + ': ' + a.map(x => (x && x.message) || String(x)).join(' ')); orig(...a); };
+    }
+  </script>
+  <script type="importmap">
+  { "imports": { "pixi.js": "https://esm.sh/pixi.js@8.23.0?bundle-deps", "mediabunny": "https://esm.sh/mediabunny@1.61.3" } }
+  </script>
+  <script type="module">
+    import { Movie } from '../../dist/index.js';
+    import { Controller } from '../../dist/controller.js';
+    const q = new URLSearchParams(location.search);
+    const sound = q.has('sound');
+    // the box moves to x 300 in the last half second, wherever the end is (a negative `at` counts back from it)
+    window.make = (d, o = {}) => ({
+      duration: d,
+      stops: [{ at: 1 }, { at: 3.5 }],
+      layers: [
+        { type: 'shape', shape: 'rect', name: 'box', width: 40, height: 40, initial: { x: 0, y: 90, fill: '#ffffff' },
+          keyframes: [{ at: -0.5, to: { x: 300 }, duration: 0.5 }] },
+        ...((o.sound ?? sound) ? [{ type: 'audio', asset: 'tone' }] : []),
+      ],
+    });
+    window.boxX = () => window.movie._rootSequence._children.find(s => s.spec.name === 'box').target.x;
+    const movie = new Movie();
+    window.movie = movie;
+    window.__errors = [];
+    movie.on('error', e => window.__errors.push(e.where));
+    new Controller(movie, { canvas: document.getElementById('stage') });
+    try {
+      await movie.init({
+        canvas: document.getElementById('stage'), width: 320, height: 180, frameRate: 30, poster: -0.5,
+        ...(q.has('written') ? { duration: 4 } : {}),
+        assets: [{ name: 'tone', src: './media/tone.wav' }],
+        composition: window.make(4),
+      });
+      window.__ready = true;
+    } catch (e) { window.__logs.push('init: ' + e.message); }
+  </script>
+</body>
+</html>

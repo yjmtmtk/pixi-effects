@@ -19,3 +19,20 @@ export function rootSize(options: { width?: number; height?: number; duration?: 
   }
   return { width, height, duration, warnings };
 }
+
+/**
+ * The length a `movie.rebuild()` gives the movie, by the size's rule. `rebuild({ duration })` sets it and makes it written from then on;
+ * otherwise a written length (`init({ duration })`, or an earlier `rebuild({ duration })`) stays, and a composition whose own `duration`
+ * differs is said; a length nobody wrote follows the new composition's `duration` (the current length when it has none, or one that is
+ * not a positive number). `given` is checked by the caller.
+ */
+export function rebuildDuration(o: { current: number; written: boolean; given?: number; composition?: { duration?: unknown } }): { duration: number; written: boolean; warning: string | null } {
+  if (o.given !== undefined) return { duration: o.given, written: true, warning: null };
+  const d = o.composition?.duration;
+  const cd = typeof d === 'number' && Number.isFinite(d) && d > 0 ? d : undefined;
+  if (!o.written) return { duration: cd ?? o.current, written: false, warning: null };
+  const warning = cd !== undefined && cd !== o.current
+    ? `pixi-effects: movie.rebuild(): the movie's duration ${o.current} and the composition's duration ${cd} differ: the movie stays ${o.current} s (write the length in one place, or rebuild({ duration }))`
+    : null;
+  return { duration: o.current, written: true, warning };
+}
