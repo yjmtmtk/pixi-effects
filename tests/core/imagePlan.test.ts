@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { collectImageUses, planImages } from '../../src/core/imagePlan';
+import { collectImageUses, collectImagePins, planImages } from '../../src/core/imagePlan';
 import type { Sequence } from '../../src/sequences/Base';
 
 interface Fake {
@@ -132,5 +132,16 @@ describe('planImages', () => {
     expect(plan.pinned.has('a')).toBe(false);
     expect(plan.intervals.get('a')).toEqual([[0, 4], [0, 4]]);
     expect(plan.noDuration.has('b')).toBe(false);
+  });
+});
+
+describe('collectImagePins', () => {
+  it('collects the pins of filters and of layers that read photos, masks and nested layers included, the first reason of a name kept', () => {
+    const luma = (name: string) => ({ imagePin: { name, reason: 'a luma map' as const } });
+    const reader = (names: string[]) => ({ spec: { type: 'scene2d' }, absoluteStart: 0, duration: 1, imagePins: () => names.map(n => [n, 'read by scene2d'] as [string, 'read by scene2d']) });
+    const masked = { ...image('m', 0, 1), maskSequence: { ...image('k', 0, 1), filters: [luma('mask-map')] } };
+    const root = { ...group([{ ...image('a', 0, 1), filters: [luma('wipe'), { imagePin: null }] }, reader(['p3', 'wipe']), group([reader(['deep'])]), masked]) };
+    const pins = collectImagePins(root as unknown as Sequence);
+    expect([...pins]).toEqual([['wipe', 'a luma map'], ['p3', 'read by scene2d'], ['deep', 'read by scene2d'], ['mask-map', 'a luma map']]);
   });
 });

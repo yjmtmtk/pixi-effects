@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { it, expect } from 'vitest';
-import { runFilms, withFilm } from './support/withFilm';
+import { runFilms, withFilm, pictureFrames } from './support/withFilm';
 
 // Media: photos streamed under imageMemory. n photos of 64 x 64 (16 KB decoded each), one flat colour each, one image layer per photo,
 // 0.5 s apiece, covering the 320 x 180 canvas (tests/films/media-image-streaming.html).
@@ -20,6 +20,7 @@ const read = (query: string) => withFilm('media-image-streaming', async (film) =
   stats: window.stats ? window.stats() : null, memory: window.movie.imageMemory,
   p0: window.hasAsset ? window.hasAsset('p0') : null, tone: window.toneSeconds ?? null, ticks: window.__assetTicks,
   logo: window.hasAsset ? window.hasAsset('logo') : null, clip: window.clipSeconds ?? null, same: window.sameTexture ?? null,
+  again: window.hasAsset ? window.hasAsset('again') : null,
 }))()`), { query });
 const colours = (query: string) => withFilm('media-image-streaming', async (film) => {
   expect(await film.eval('window.__error ?? null'), query).toBeNull();
@@ -103,6 +104,8 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
       expect(r.logs, `src=${src}&mem=0.05`).toEqual([]);
       expect(r.stats.streaming, `src=${src}&mem=0.05`).toBe(true);
       expect(r.stats.totalBytes, `src=${src}&mem=0.05`).toBe(12 * 64 * 64 * 4);
+      // streamed, each photo loaded again from its Blob at its turn: still every frame as the data-URI film
+      expect(await colours(`src=${src}&mem=0.05`), `src=${src}&mem=0.05`).toEqual(want);
     }
   }, 300_000);
 
@@ -136,7 +139,7 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
     }
   }, 120_000);
 
-  it('one file under two names: decoded once and one texture under the budget; over it, two photos in the streamer, one of them resident from init', async () => {
+  it('one file under two names: decoded once and one texture under the budget; over it, the name no layer shows leaves the streamer for Assets, kept loaded', async () => {
     for (const src of ['', '&src=blob']) {
       const under = await read(`dup=1${src}`);
       expect(under.error, src).toBeNull();
@@ -146,7 +149,10 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
       const over = await read(`dup=1&mem=0.05${src}`);
       expect(over.error, src).toBeNull();
       expect(over.logs, src).toEqual([]);
-      expect(over.stats.streamed, src).toBe(13);
+      // no layer shows 'again': after the first build it leaves the streamer for Assets (page code may Assets.get it), kept loaded
+      expect(over.stats.streamed, src).toBe(12);
+      expect(over.stats.pinned, src).toEqual([{ name: 'again', reason: 'shown by no image layer' }]);
+      expect(over.again, `${src}: 'again' is in Assets`).toBe(true);
       expect(over.stats.totalBytes, src).toBe(13 * 64 * 64 * 4);
     }
   }, 120_000);
@@ -216,4 +222,309 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
     expect(r.memory, 'no imageMemory after a failed init').toBeNull();
     expect(r.error).toBe('pixi-effects: asset "p0": could not tell what kind of file it is (MIME "application/octet-stream"); use a picture (png, jpg, webp, avif, gif, bmp, svg), a sound (mp3, wav, ogg, m4a, flac or opus) or a video (mp4, webm, mov, mkv)');
   }, 120_000);
+});
+
+// Every frame path prepares the photos (Task 5 of docs/superpowers/plans/2026-11-29-image-streaming.md). Each case compares the film with
+// imageMemory 0.05 MB (3 photos of 16 KB) against the same film with no imageMemory (everything loaded): a frame is a function of the script
+// and the time (docs/philosophy.md §4), so streaming changes when memory is used and never what is drawn: the same pixels, hash for hash.
+// - spec §3: prepare(t) before the layers are awaited, in the one frame path (seek, playback, export, thumbnails); photos are loaded a lead
+//   of 3 s ahead; the least recently needed are released while the resident total is over the budget.
+// - spec §2: an asset inside a composition with its own clock, a luma map and a scene2d ctx.texture are kept loaded (pinned) with that reason.
+// - spec §3: what is on screen at once over the budget is all kept loaded, with one warning that names the time, the size and imageMemory;
+//   photos whose layers have no duration last to their parent's end, and the warning says to give them one.
+// - spec §4: thumbnail(frame) of a moment whose photo is not resident gives null and starts its load; asked again later it gives the picture.
+// - plan "Review Focus" 1 to 5: sizes after a reload, scrubbing across a boundary, a photo shared and used as a mask, setVars while
+//   playing, a photo lost after init (the init sentence, through 'error' with where 'playback'; export fails).
+
+type Pic = { h: string; c: Rgb };
+type Rec = Pic & { frame: number; playing: boolean };
+const LAST = 180;                                  // 12 photos × 0.5 s at 30 fps: frames 0 … 180
+const PHOTO = 64 * 64 * 4;
+const MEM = 0.05 * 1024 * 1024;
+const refs = new Map<string, Promise<Pic[]>>();
+/** Every frame (0 … LAST) of the film opened with `query` and no imageMemory: the pictures streaming must give. */
+const reference = (query = '') => {
+  if (!refs.has(query)) refs.set(query, withFilm('media-image-streaming', async (f) => {
+    expect(await f.eval('window.__error ?? null'), query).toBeNull();
+    return f.eval<Pic[]>('allFrames()');
+  }, { query }));
+  return refs.get(query)!;
+};
+const forward = Array.from({ length: LAST + 1 }, (_, f) => f);
+const expectFrames = (got: Array<Pic & { frame?: number }>, frames: number[], want: Pic[], what: string) => {
+  expect(got.length, what).toBe(frames.length);
+  got.forEach((p, i) => expect(p.h, `${what}: frame ${frames[i]} (centre ${p.c} against ${want[frames[i]!]!.c})`).toBe(want[frames[i]!]!.h));
+};
+const expectRecorded = (rec: Rec[], want: Pic[], what: string) => {
+  for (const r of rec) expect(r.h, `${what}: frame ${r.frame} as drawn (centre ${r.c} against ${want[r.frame]!.c})`).toBe(want[r.frame]!.h);
+};
+
+runFilms('Media: over imageMemory every frame path prepares the photos it draws, and draws what the film draws with everything loaded', () => {
+  it('every frame: forward, backward and by jumps, each frame is the frame of the film with everything loaded', async () => {
+    const want = await reference();
+    expect(new Set(want.filter((_, f) => f % 15 === 7).map(p => p.c.join(','))).size, 'the reference shows 12 photos').toBe(12);
+    const jumps = [17, 2, 40, 2, 0, LAST];
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const fwd = await allFrames();
+      const back = await framesAt(Array.from({ length: ${LAST + 1} }, (_, i) => ${LAST} - i));
+      const jumps = await framesAt(${JSON.stringify(jumps)});
+      return { fwd, back, jumps, logs: window.__logs, streaming: stats().streaming };
+    })()`), { query: 'mem=0.05' });
+    expect(r.streaming).toBe(true);
+    expect(r.logs).toEqual([]);
+    expectFrames(r.fwd, forward, want, 'forward');
+    expectFrames(r.back, [...forward].reverse(), want, 'backward');
+    expectFrames(r.jumps, jumps, want, 'jumps');
+  }, 300_000);
+
+  it('export: every frame render() draws is the frame of the film with everything loaded, and the file has all 180 frames', async () => {
+    const want = await reference();
+    await withFilm('media-image-streaming', async (film) => {
+      await film.eval('startRecording()');
+      const file = await film.render();
+      const rec = await film.eval<Rec[]>('stopRecording()');
+      expect((await pictureFrames(file)).frames).toBe(180);
+      expect(rec.map(r => r.frame), 'export draws frames 0 to 179').toEqual(forward.slice(0, 180));
+      expectRecorded(rec, want, 'export');
+      expect(await film.eval('window.__logs')).toEqual([]);
+    }, { query: 'mem=0.05' });
+  }, 300_000);
+
+  it('playback: every frame drawn while playing is the frame of the film with everything loaded (no placeholder at a photo\'s first frame)', async () => {
+    const want = await reference();
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      startRecording();
+      const landed = await movie.playUntil();
+      return { landed, rec: stopRecording(), logs: window.__logs, errors: window.__errors };
+    })()`), { query: 'mem=0.05' });
+    expect(r.landed).toBe(true);
+    const played = r.rec.filter((x: Rec) => x.playing);
+    expect(played.length, 'frames drawn while playing').toBeGreaterThan(60);
+    expectRecorded(r.rec, want, 'playback');
+    expect(r.errors).toEqual([]);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('resident bound: after each seek the photos held fit in imageMemory, and the most ever held is the budget and one photo at most', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const after = [];
+      for (const fr of [0, 30, 60, 90, 120, 150, 180, 170, 100, 10, 175, 5, 90, 0]) { await movie.gotoFrame(fr); after.push(stats().residentBytes); }
+      return { after, peak: stats().peakBytes, logs: window.__logs };
+    })()`), { query: 'mem=0.05' });
+    expect(r.logs, 'no warning: one photo on screen at a time').toEqual([]);
+    for (const bytes of r.after) expect(bytes).toBeLessThanOrEqual(MEM);
+    expect(r.peak).toBeLessThanOrEqual(MEM + PHOTO);
+  }, 120_000);
+
+  it('sizes after a reload: a keyframed width and a cover scale give the same box after the photo was released and loaded again', async () => {
+    const boxes = `(async () => { const out = [];
+      for (const fr of [0, 7, 14, 22]) { const r = await movie.inspect(fr, { layers: 'all' }); out.push(r.layers.filter(l => /^photo [01]$/.test(l.name ?? '')).map(l => ({ name: l.name, bounds: l.bounds }))); }
+      return out; })()`;
+    const want = await withFilm('media-image-streaming', f => f.eval<any>(boxes), { query: 'sizes=1' });
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      for (const fr of [100, 130, 160, ${LAST}]) await movie.gotoFrame(fr);
+      const released = !residents().resident.includes('p0') && !residents().resident.includes('p1');
+      return { released, boxes: await ${boxes}, pics: await framesAt([0, 7, 14, 22]), logs: window.__logs };
+    })()`), { query: 'sizes=1&mem=0.05' });
+    expect(r.released, 'at the end p0 and p1 are not resident').toBe(true);
+    expect(r.boxes).toEqual(want);
+    const ref = await reference('sizes=1');
+    expectFrames(r.pics, [0, 7, 14, 22], ref, 'sizes');
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  // as the Controller's seek bar does it (src/Controller.ts bindScrubbing): a press pauses a playing movie, each move seeks without waiting,
+  // the release plays on
+  it('scrub: seeks back and forth across the boundary of photos 3 and 4, from a playing movie, draw no wrong frame and do not loop on reloads', async () => {
+    const want = await reference();
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      movie.play();
+      await sleep(100);
+      startRecording();
+      movie.pause();
+      const names = Array.from({ length: 12 }, (_, i) => 'p' + i), counts = () => names.map(fetches);
+      const before = counts();
+      for (let i = 0; i < 10; i++) { movie.gotoFrame(i % 2 ? 65 : 55); await sleep(50); }
+      const during = counts().map((c, i) => c - before[i]);
+      movie.play();
+      await sleep(300);
+      movie.pause();
+      await sleep(200);
+      const rec = stopRecording();
+      return { rec, during, loads: stats().loads, all: await allFrames(), logs: window.__logs, errors: window.__errors };
+    })()`), { query: 'mem=0.05' });
+    expect(r.rec.length).toBeGreaterThan(10);
+    // what the back and forth needs stays: no photo is fetched twice (released at one end, loaded again at the other)
+    for (const [i, n] of r.during.entries()) expect(n, `p${i} fetched during the back and forth`).toBeLessThanOrEqual(1);
+    expectRecorded(r.rec, want, 'while scrubbing');
+    expect(r.loads, 'loads after the scrub').toBeLessThanOrEqual(2 * 12);
+    expectFrames(r.all, forward, want, 'after the scrub');
+    expect(r.errors).toEqual([]);
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  it('shared and mask: p0 shown at the start, as the mask of photo 5 and again at the end draws as the film with everything loaded; it is loaded again at most once', async () => {
+    const want = await reference('shared=1');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const before = fetches('p0');
+      const out = [], counts = [];
+      for (let fr = 0; fr <= ${LAST}; fr++) { out.push(await frameAt(fr)); counts.push(fetches('p0') - before); }
+      return { out, counts, logs: window.__logs };
+    })()`), { query: 'shared=1&mem=0.05' });
+    expectFrames(r.out, forward, want, 'shared');
+    expect(r.counts.at(-1), 'p0 fetched again during the pass').toBeLessThanOrEqual(1);
+    // never released while it is on screen: within each of its three turns (frames 0-15, 75-90, 165-180) it is not fetched again
+    for (const [a, b] of [[0, 15], [75, 90], [165, 180]]) expect(r.counts[b], `frames ${a}-${b}`).toBe(r.counts[a]);
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  it('setVars while playing: the frames after the rebuild are the frames of the film with everything loaded and that variable; no resident photo is loaded again', async () => {
+    const want = await withFilm('media-image-streaming', f => f.eval<Pic[]>(`(async () => { await movie.setVars({ tint: '#ff0000' }); return allFrames(); })()`), { query: 'vars=1' });
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      movie.play();
+      while (movie.currentFrame < 20) await sleep(5);
+      const resident = residents().resident, before = Object.fromEntries(resident.map(n => [n, fetches(n)]));
+      await movie.setVars({ tint: '#ff0000' });
+      startRecording();
+      while (movie.currentFrame < 50) await sleep(5);   // through photo 2 (tinted, frames 30-45) and into photo 3 (loaded after the rebuild)
+      const rec = stopRecording();
+      movie.pause();
+      return { rec, resident, before, after: Object.fromEntries(resident.map(n => [n, fetches(n)])), logs: window.__logs, errors: window.__errors };
+    })()`), { query: 'vars=1&mem=0.05' });
+    expect(r.rec.length).toBeGreaterThan(0);
+    expectRecorded(r.rec, want, 'after setVars');
+    expect(r.after, `the photos resident before setVars (${r.resident}) are not fetched again`).toEqual(r.before);
+    expect(r.errors).toEqual([]);
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  it('a photo lost after init (404): render() fails with the sentence init gives, naming the asset; playback says it through error, where "playback"', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      window.__fail404 = true;
+      const render = await movie.render().then(() => null, e => e.message);
+      await movie.gotoFrame(100);
+      movie.play();
+      for (let i = 0; i < 100 && !window.__errors.some(e => e.where === 'playback'); i++) await sleep(50);
+      movie.pause();
+      return { render, errors: window.__errors, logs: window.__logs };
+    })()`), { query: 'lost=1&mem=0.05' });
+    expect(r.render).toMatch(/^pixi-effects: image asset "p8" \(media\/photo8\.png\) could not be loaded: .*404/);
+    const playback = r.errors.find((e: { where: string }) => e.where === 'playback');
+    expect(playback, JSON.stringify(r.errors)).toBeDefined();
+    expect(playback.message).toContain('image asset "p8"');
+    expect(r.logs.filter((l: string) => /^(unhandled|uncaught)/.test(l))).toEqual([]);
+  }, 300_000);
+
+  it('pins: a photo inside a composition with speed 0.5, a luma map and a scene2d texture are kept loaded with their reason, and draw as with everything loaded', async () => {
+    const want = await reference('pins=1');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => ({ pics: await allFrames(), pinned: stats().pinned, logs: window.__logs }))()`), { query: 'pins=1&mem=0.1' });
+    expectFrames(r.pics, forward, want, 'pins');
+    expect([...r.pinned].sort((a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name))).toEqual([
+      { name: 'p1', reason: 'inside a composition with its own time' },
+      { name: 'p2', reason: 'a luma map' },
+      { name: 'p3', reason: 'read by scene2d' },
+    ]);
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  it('photos on screen together over the budget: all drawn, one warning that names the moment, the size and imageMemory', async () => {
+    const want = await reference('atonce=1');
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => ({ pics: await allFrames(), logs: window.__logs }))()`), { query: 'atonce=1&mem=0.05' });
+    expectFrames(r.pics, forward, want, 'at once');
+    expect(r.logs).toHaveLength(1);
+    expect(r.logs[0]).toContain('on screen at once');
+    expect(r.logs[0]).toContain('imageMemory 0.05 MB');
+  }, 300_000);
+
+  it('layers with no duration over the budget: the warning says to give them a duration', async () => {
+    // photo k lasts from k × 0.5 s to the end: at 1.5 s four are on screen (64 KB)
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => { await movie.gotoFrame(45); return { error: window.__error ?? null, logs: window.__logs }; })()`), { query: 'noduration=1&mem=0.05' });
+    expect(r.error).toBeNull();
+    expect(r.logs).toHaveLength(1);
+    expect(r.logs[0]).toMatch(/^warn: pixi-effects: .*give them a duration/);
+  }, 120_000);
+
+  it('thumbnail: of a moment whose photo is not resident it gives null and leaves the canvas as it was; a second later it gives the picture', async () => {
+    const want = await reference();
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      await movie.gotoFrame(0);
+      const first = await movie.thumbnail(${LAST});
+      const stage = await stageNow();
+      const p0 = residents().resident.includes('p0');
+      await sleep(1000);
+      const second = await movie.thumbnail(${LAST});
+      return { first, stage, p0, second: second ? canvasPicture(second) : null, logs: window.__logs };
+    })()`), { query: 'mem=0.05' });
+    expect(r.first).toBeNull();
+    expect(r.stage.h, 'the canvas still shows frame 0').toBe(want[0]!.h);
+    expect(r.p0, 'frame 0\'s photo is still resident').toBe(true);
+    expect(r.second, 'the last photo\'s colour').toEqual(want[LAST]!.c);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('two movies on one page with the same photos, both streaming: neither loses a picture when the other releases it', async () => {
+    const want = await reference();
+    const mid = 90;
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const a1 = await frameAt(${LAST}), b1 = await frameAt(0, movie2);
+      const a2 = await frameAt(${mid}), b2 = await frameAt(${mid}, movie2);
+      return { a1, b1, a2, b2, streaming: [movie.imageStats.streaming, movie2.imageStats.streaming], logs: window.__logs };
+    })()`), { query: 'twin=1&mem=0.05' });
+    expect(r.streaming).toEqual([true, true]);
+    expect(r.a1.h).toBe(want[LAST]!.h);
+    expect(r.b1.h).toBe(want[0]!.h);
+    expect(r.a2.h).toBe(want[mid]!.h);
+    expect(r.b2.h).toBe(want[mid]!.h);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('seeks not awaited one after another, and thumbnails asked during playback: every frame drawn is the frame of the film with everything loaded', async () => {
+    const want = await reference();
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      startRecording();
+      await Promise.all([40, 100, 7, 160, 70, 130].map(fr => movie.gotoFrame(fr)));
+      const seeks = stopRecording();
+      const last = await stageNow();
+      await movie.gotoFrame(0);
+      startRecording();
+      movie.play();
+      const thumbs = [];
+      for (let i = 0; i < 40; i++) {
+        const fr = (i * 37) % ${LAST + 1};
+        const t = await movie.thumbnail(fr);
+        if (t) thumbs.push({ frame: fr, c: canvasPicture(t) });
+        await sleep(30);
+      }
+      movie.pause();
+      return { seeks, last, played: stopRecording(), thumbs, logs: window.__logs, errors: window.__errors };
+    })()`), { query: 'mem=0.05' });
+    expect(r.seeks.map((x: Rec) => x.frame)).toEqual([40, 100, 7, 160, 70, 130]);
+    expectRecorded(r.seeks, want, 'seeks not awaited');
+    expect(r.last.h, 'the canvas is left on the last seek').toBe(want[130]!.h);
+    expect(r.played.length).toBeGreaterThan(10);
+    expectRecorded(r.played, want, 'playing while thumbnails are made');
+    expect(r.thumbs.length, 'some thumbnails were made').toBeGreaterThan(0);
+    for (const t of r.thumbs) expect(t.c, `thumbnail of frame ${t.frame}`).toEqual(want[t.frame]!.c);
+    expect(r.errors).toEqual([]);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('scaleMode nearest on a streamed photo: drawn nearest, and still nearest after it was released and loaded again', async () => {
+    const want = await reference('nearest=1');
+    const linear = await reference('nearest=linear');
+    expect(want[82]!.h, 'nearest and linear are different pictures of p5').not.toBe(linear[82]!.h);
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const placeholder = movie._images.placeholderSource.scaleMode;
+      const first = await frameAt(82);
+      for (const fr of [120, 150, ${LAST}]) await movie.gotoFrame(fr);
+      const released = !residents().resident.includes('p5');
+      const again = await frameAt(82);
+      return { placeholder, first, released, again, after: movie._images.placeholderSource.scaleMode, logs: window.__logs };
+    })()`), { query: 'nearest=1&mem=0.05' });
+    expect(r.first.h).toBe(want[82]!.h);
+    expect(r.released).toBe(true);
+    expect(r.again.h).toBe(want[82]!.h);
+    expect([r.placeholder, r.after], 'the placeholder is never set to nearest').toEqual(['linear', 'linear']);
+    expect(r.logs).toEqual([]);
+  }, 300_000);
 });

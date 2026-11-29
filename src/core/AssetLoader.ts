@@ -214,6 +214,18 @@ function addNames(names: string[], url: string): void {
   if (fresh.length > 0) Assets.add({ alias: fresh, src: url, parser: 'texture' });
 }
 
+/**
+ * Loads a photo through Assets under its name, as a film under the budget has it (`Assets.get(name)` gives it): a photo over the budget
+ * that no layer showed after the first build (decision 4 of the image-streaming plan; page code may read it). A Blob gets an object URL
+ * that stays for the page's life, like the URL of a photo cached under the budget.
+ */
+export async function loadIntoAssets(name: string, src: string | Blob): Promise<void> {
+  const url = typeof src === 'string' ? src : blobTextures.get(src)?.url ?? URL.createObjectURL(src);
+  addNames([name], url);
+  try { await Assets.load(name); }
+  catch (err) { throw photoLoadError(name, src, err); }
+}
+
 /** The textures this page made of photos given as Blobs, with the URL Assets knows each by: a second movie of the same Blob takes it. */
 const blobTextures = new WeakMap<Blob, { url: string; texture: Texture }>();
 

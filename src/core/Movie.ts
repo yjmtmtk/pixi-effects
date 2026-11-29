@@ -1,9 +1,11 @@
 import { usesAdvancedBlend, enableAdvancedBlend, usesBackdropFilter, useBackBuffer } from './blend';
-import { Application, BindGroup, Container, Culler, Rectangle, extensions, CullerPlugin } from 'pixi.js';
+import { Application, Container, Culler, Rectangle, extensions, CullerPlugin } from 'pixi.js';
 import { createTimeline, lengthen, type Timeline } from './timelineEngine';
-import { loadAssets } from './AssetLoader';
+import { loadAssets, loadIntoAssets } from './AssetLoader';
 import { pixiTextureOps, type ImageStreamer, type ImageStreamerStats } from './ImageStreamer';
-import { resolveImageMemory, type DeviceClass } from './imageBudget';
+import { resolveImageMemory, photoBytes, type DeviceClass } from './imageBudget';
+import { collectImagePins, collectImageUses, planImages } from './imagePlan';
+import { installQuietUnbind, quietUnbind } from './quietUnbind';
 import { CompositionSequence } from '../sequences/Composition';
 import { mixdown, limitMix, normalizeMix, cleanMix, type MixStats } from './AudioMixer';
 import { analyzeAudio, type AudioReport, type AudioInspectOptions } from './inspectAudio';
@@ -247,8 +249,11 @@ export class Movie {
   private _imageBudget: { mb: number; from: 'written' | DeviceClass } | null = null;
   /** The photos' streamer when they are over `imageMemory`, else null (they are all in Assets). */
   private _images: ImageStreamer | null = null;
-  /** What init read of the photos: their decoded bytes and the pictures that are not photos. */
-  private _imageInit: { totalBytes: number; otherImages: string[] } | null = null;
+  /**
+   * What init read of the photos: their decoded bytes, the pictures that are not photos, and the photos over the budget that no layer
+   * showed (they left the streamer for Assets, whole).
+   */
+  private _imageInit: { totalBytes: number; otherImages: string[]; unshown: Array<{ name: string; bytes: number }> } | null = null;
   /** The object URLs init made for Blob sources: revoked by destroy(). */
   private _objectUrls: string[] = [];
 
@@ -385,9 +390,14 @@ export class Movie {
       return { budgetMB: budget.mb, totalBytes: init.totalBytes, residentBytes: 0, residentCount: 0, peakBytes: 0, peakAt: null, streamed: 0, pinned: [], loads: 0, from: budget.from, streaming: false };
     }
     const stats = this._images.stats;
-    // the pictures that are not photos load whole through Assets: kept loaded, said beside the streamer's own pins
-    const pinned = [...stats.pinned, ...init.otherImages.map(name => ({ name, reason: 'not a photo format' as const }))];
-    return { ...stats, pinned, from: budget.from, streaming: true };
+    // the pictures that are not photos, and the photos no layer shows, are whole in Assets: kept loaded, said beside the streamer's own pins
+    const pinned = [
+      ...stats.pinned,
+      ...init.unshown.map(u => ({ name: u.name, reason: 'shown by no image layer' as const })),
+      ...init.otherImages.map(name => ({ name, reason: 'not a photo format' as const })),
+    ];
+    const totalBytes = stats.totalBytes + init.unshown.reduce((sum, u) => sum + u.bytes, 0);
+    return { ...stats, totalBytes, pinned, from: budget.from, streaming: true };
   }
 
   /** True while the movie has sound but the browser keeps it silent until the viewer taps (iOS Safari, a page nobody has touched): a player can show "tap for sound"; the sound starts at a tap or key press that arrives while play() is pending, or at the next play() made from a tap. */
@@ -399,17 +409,23 @@ export class Movie {
   /** Draw the poster frame on the canvas and leave the playhead where it is (frame 0): the picture before the movie plays. */
   private async _showPoster(): Promise<void> {
     if (this._posterFrame === null || !this.timeline) return;
+    const turn = this._takeTurn(), release = typeof turn === 'function' ? turn : await turn;
     const back = this._currentFrame;
-    this._currentFrame = this._posterFrame;                 // the drawing steps read the playhead
     this._moving++;
     try {
+      if (this._posterFrame === null || !this.timeline) return;
+      if (this._images) await this._preparePhotos(this._timeOf(this._posterFrame));      // (as a seek does: before the scene moves)
+      if (this._posterFrame === null || !this.timeline) return;
+      this._currentFrame = this._posterFrame;                 // the drawing steps read the playhead
       this.timeline.time(this._timeOf(this._posterFrame));
-      await this._awaitVideoFrames();
+      await this._awaitVideoFrames(undefined, true);
       this._updateSpace();
       this._renderNow();
+      if (this._images) await this._preparePhotos(this._timeOf(this._posterFrame));    // drawn: the frame it left need not be kept now
     } finally {
       this._currentFrame = back;
       this._moving--;
+      release();
     }
     this._atPoster = true;
   }
@@ -523,7 +539,7 @@ export class Movie {
       this._imageBudget = imageBudget;                          // only once the photos loaded: a failed init has no imageMemory
       this._images = loaded.streamer;
       this._objectUrls = loaded.objectUrls;
-      this._imageInit = { totalBytes: loaded.totalBytes, otherImages: loaded.otherImages };
+      this._imageInit = { totalBytes: loaded.totalBytes, otherImages: loaded.otherImages, unshown: [] };
 
       const composition = await this._construct(this._composition, this._vars, this._width, this._height, lp, this._resized || this._initSized);
       this._rootSequence = composition;
@@ -531,6 +547,17 @@ export class Movie {
       if (composition.target) root.addChild(composition.target);
       composition.bindTimeline(this.timeline);
       this._timeFilters = collectTimeFilters(composition);
+      if (this._images) {
+        this._planImages(composition);
+        // a photo no layer took (page code or a free-box layer may read it by name) is loaded whole into Assets, as under the budget, and leaves the streamer
+        const images = this._images, unshown = images.untaken();
+        await Promise.all(unshown.map(name => loadIntoAssets(name, (options.assets ?? []).find(a => a.name === name)!.src)));
+        for (const name of unshown) {
+          const size = images.size(name);
+          this._imageInit!.unshown.push({ name, bytes: photoBytes(size.width, size.height) });
+          images.drop(name);
+        }
+      }
 
       lp.begin('sound', 1);                                    // one whole: `mixdown` says how far it is
       await this._mixSound(composition, audioContext, lp);
@@ -703,6 +730,7 @@ export class Movie {
     const who = `movie.${reason === 'vars' ? 'setVars' : 'rebuild'}()`;
     let sequence: CompositionSequence | null = null;
     let reusePool: ReusePool | null = null;
+    let swapped = false;
     const alive = () => { if (this._initState !== 'ready') throw new Error('pixi-effects: the movie was destroyed while it was being rebuilt'); };
     try {
       // what changes
@@ -739,8 +767,28 @@ export class Movie {
       const hadSound = this.audioBuffer !== null;
       const audio = await this._mixSound(sequence, this._ensureAudioContext());
       const soundChanged = audio === 'mixed' || (audio === 'none' && hadSound);
-      while (this._busy > 0) { await new Promise<void>(r => this._idleWaiters.push(r)); }       // not under a render() / peek()
-      alive();
+      // not under a render() / peek(), and not between a frame made ready for the old tree and its draw (the photos it made ready are the old tree's)
+      let release: () => void;
+      for (;;) {
+        while (this._busy > 0) { await new Promise<void>(r => this._idleWaiters.push(r)); }
+        const turn = this._takeTurn();
+        release = typeof turn === 'function' ? turn : await turn;
+        if (this._busy === 0) break;
+        release();
+      }
+      try {
+        alive();
+        const images = this._images, onStage = this._rootSequence;
+        if (images && onStage) {
+          // the new tree's photos at this moment load while the old tree is still on stage, its own kept (a plan of both trees): the swap
+          // shows no photo missing
+          const pins = collectImagePins(onStage);
+          for (const [name, reason] of collectImagePins(sequence)) if (!pins.has(name)) pins.set(name, reason);
+          images.setPlan(planImages([...collectImageUses(onStage), ...collectImageUses(sequence)], pins));
+          await images.prepare(this._shownTime());
+          alive();
+        }
+      } catch (e) { release(); throw e; }
 
       // the swap, in one go: what the movie is doing NOW (the user may have paused, sought or played meanwhile) is what it keeps doing
       const wasPlaying = this._isPlaying, frame = this._currentFrame, wasAtPoster = this._atPoster;
@@ -771,6 +819,7 @@ export class Movie {
         commitReuse(sequence, reusePool);                                     // a layer that took over an old layer's state owns it now
         this.timeline = timeline;
         this._timeFilters = collectTimeFilters(sequence);
+        this._planImages(sequence);                                           // the new tree's photos: when each is on screen, what it keeps loaded
         const loud = quietUnbind();
         try { safeRun(() => old?.destroy()); } finally { loud(); }
         safeRun(() => oldTimeline?.kill());
@@ -778,7 +827,8 @@ export class Movie {
         this._composition = composition;
         this.stops = normalizeStops(this._stopsOf(composition, vars), this._duration, this._frameRate);
         sequence = null;
-      } finally { this._silent--; }
+        swapped = true;
+      } finally { this._silent--; release(); }
 
       // put the movie back where it was; the swap has happened, so a picture that cannot be drawn is a playback error, not a failed rebuild
       try {
@@ -791,6 +841,9 @@ export class Movie {
       return report;
     } catch (err) {
       if (sequence) safeRun(() => sequence!.destroy());
+      // the tree that failed may have pinned photos (a luma map, a scene2d texture), or been planned beside the one on stage: that one's plan again
+      const onStage = this._rootSequence;
+      if (!swapped && onStage) safeRun(() => this._planImages(onStage));
       this._emitError('rebuild', err);
       throw err;
     }
@@ -831,17 +884,80 @@ export class Movie {
   }
 
   private async _goto(frame: number): Promise<void> {
-    if (this._thumbRun) await this._thumbRun;
+    const turn = this._takeTurn(), release = typeof turn === 'function' ? turn : await turn;
+    if (!this.timeline) { release(); return; }                       // destroyed while it waited for its turn
     this._moving++;
     try {
+      const target = Math.max(0, Math.min(frame, this._totalFrames));
+      // the photos first, while the scene is still on the frame the canvas shows (they are kept): what PixiJS's ticker draws meanwhile is
+      // that frame, never the next one with a photo missing
+      if (this._images) await this._preparePhotos(this._timeOf(target));
+      if (!this.timeline) return;
       this._atPoster = false;
-      this._currentFrame = Math.max(0, Math.min(frame, this._totalFrames));
-      this.timeline!.time(this._timeOf(this._currentFrame));
-      await this._awaitVideoFrames();
+      this._currentFrame = target;
+      this.timeline.time(this._timeOf(this._currentFrame));
+      await this._awaitVideoFrames(undefined, true);
       this._updateSpace();
       this._renderNow();
-    } finally { this._moving--; }
+      if (this._images) await this._preparePhotos(this._timeOf(this._currentFrame));   // drawn: the frame it left need not be kept now (back under imageMemory)
+    } finally { this._moving--; release(); }
     this.emit('frame', { frame: this._currentFrame, totalFrames: this._totalFrames } satisfies FrameEvent);
+  }
+
+  /** The frame being prepared and drawn, then each one waiting for its turn, as a chain; and how many hold or wait for a turn. */
+  private _turnTail: Promise<void> = Promise.resolve();
+  private _turns = 0;
+
+  /**
+   * Waits until no other frame is being prepared or drawn (nor a thumbnail made), then holds the turn until the returned function is
+   * called. "Prepare the photos, the video frames, draw" is one turn: the streamer may release what a prepare made ready as soon as
+   * another one starts, so a frame made ready is drawn before the next is prepared (two seeks not awaited draw one after the other).
+   */
+  private _takeTurn(): (() => void) | Promise<() => void> {
+    const before = this._turnTail, free = this._turns === 0 && !this._thumbRun;
+    let done!: () => void;
+    this._turnTail = new Promise<void>(r => { done = r; });
+    this._turns++;
+    let released = false;
+    const release = () => { if (released) return; released = true; this._turns--; done(); };
+    if (free) return release;                                      // nothing to wait for: taken at once, as a seek started before turns existed
+    return (async () => {
+      await before;
+      while (this._thumbRun) await this._thumbRun;                // a thumbnail started before this turn was asked for (none starts while one is asked)
+      return release;
+    })();
+  }
+
+  /**
+   * Makes the photos on screen at `t` (and every pinned one) resident. Nothing on screen at the moment the canvas shows, or goes back to
+   * (`_home`), is released meanwhile. Call it within a turn: the frame it made ready is drawn before the next one is prepared.
+   */
+  private async _preparePhotos(t: number): Promise<void> {
+    await this._images?.prepare(t, this._home ?? this._shownTime());
+  }
+
+  /** The moment the canvas shows: the playhead's frame, or the poster while it is shown. */
+  private _shownTime(): number {
+    return this._atPoster && this._posterFrame !== null ? this._timeOf(this._posterFrame) : this._timeOf(this._currentFrame);
+  }
+
+  /** While a call draws other frames and then puts the canvas back (peek, review, contactSheet, onionSkin): the moment it goes back to. */
+  private _home: number | null = null;
+
+  /** Runs `fn` with the moment on the canvas as `_home`: the photos on screen then are not released while `fn` draws other frames, so going back needs no load. */
+  private async _awayFromHome<T>(fn: () => Promise<T>): Promise<T> {
+    if (this._home !== null) return fn();                          // inside another such call: its moment is the one to go back to
+    this._home = this._shownTime();
+    try { return await fn(); } finally { this._home = null; }
+  }
+
+  /** The photos' plan for a tree on stage (init, a rebuild's swap): when each photo is on screen, and what the tree keeps loaded for its own reasons. */
+  private _planImages(tree: Sequence): void {
+    const images = this._images;
+    if (!images) return;
+    const pins = collectImagePins(tree);
+    images.retainPins(pins.keys());                                // a pin the tree before made and this one does not: that photo streams again
+    images.setPlan(planImages(collectImageUses(tree), pins));
   }
 
   /**
@@ -853,7 +969,11 @@ export class Movie {
     return Math.min(frame / this._frameRate, Math.max(0, this._duration - END_MARGIN));
   }
 
-  private async _awaitVideoFrames(t: number = this._timeOf(this._currentFrame)): Promise<void> {
+  /** `photosReady`: the caller prepared the photos of `t` in this turn, before the scene moved (a seek, the poster), keeping the frame it left. */
+  private async _awaitVideoFrames(t: number = this._timeOf(this._currentFrame), photosReady = false): Promise<void> {
+    if (!this._rootSequence) return;
+    // the photos first: every one on screen at t (and every pinned one) is resident when the layers draw
+    if (!photosReady && this._images) await this._preparePhotos(t);
     if (!this._rootSequence) return;
     const collected: VideoLike[] = [];
     const clocks = new Map<VideoLike, () => number>();
@@ -946,12 +1066,21 @@ export class Movie {
     this._requireReady('thumbnail');
     if (opts.width !== undefined && !(opts.width > 0 && opts.width <= this._width * 4)) throw new Error(`pixi-effects: movie.thumbnail(): width must be above 0 and at most ${this._width * 4} px, got ${opts.width}`);
     if (opts.scale !== undefined && !(opts.scale > 0 && opts.scale <= 4)) throw new Error(`pixi-effects: movie.thumbnail(): scale must be above 0 and at most 4, got ${opts.scale}`);
-    if (this.thumbnailsOff || this._moving > 0 || this._busy > 0 || this._thumbRun) return null;
+    if (this.thumbnailsOff || this._moving > 0 || this._busy > 0 || this._thumbRun || this._turns > 0) return null;
+    const target = clampFrame(frame, this._totalFrames);
+    const images = this._images;
+    if (images) {
+      // a thumbnail does not wait for a load (it is drawn and put back within one task): a photo not resident starts loading, and the
+      // next thumbnail of that moment has it. Nothing on the canvas is released for it.
+      for (const t of [this._timeOf(target), this.timeline!.time()]) {
+        if (!images.residentAt(t)) { images.startAhead(t, this._shownTime()); return null; }
+      }
+    }
     const w = Math.max(1, Math.round(opts.width ?? (opts.scale !== undefined ? this._width * opts.scale : 160)));
     const h = Math.max(1, Math.round(w * this._height / this._width));
     let done!: () => void;
     this._thumbRun = new Promise<void>(r => { done = r; });
-    try { return await this._drawThumbnail(clampFrame(frame, this._totalFrames), w, h); }
+    try { return await this._drawThumbnail(target, w, h); }
     finally { this._thumbRun = null; done(); }
   }
 
@@ -1003,19 +1132,21 @@ export class Movie {
     const alphas = onionAlphas(count);
     const frames = onionTimes(from, to, count).map(t => clampFrame(t * this._frameRate, this._totalFrames));
     const back = this._currentFrame, wasAtPoster = this._atPoster;
-    try {
-      for (let i = 0; i < frames.length; i++) {
-        const f = frames[i]!;
-        if (mb && blurred) await this._quietly(() => this._exposeFrame(f, mb, blurred, true));
-        else await this._quietly(() => this.gotoFrame(f, true));
-        g.globalAlpha = alphas[i]!;
-        this._copyCanvas(g, blurred ?? (this.app!.canvas as HTMLCanvasElement), 0, 0, out.width, out.height);
+    await this._awayFromHome(async () => {
+      try {
+        for (let i = 0; i < frames.length; i++) {
+          const f = frames[i]!;
+          if (mb && blurred) await this._quietly(() => this._exposeFrame(f, mb, blurred, true));
+          else await this._quietly(() => this.gotoFrame(f, true));
+          g.globalAlpha = alphas[i]!;
+          this._copyCanvas(g, blurred ?? (this.app!.canvas as HTMLCanvasElement), 0, 0, out.width, out.height);
+        }
+      } finally {
+        g.globalAlpha = 1;
+        if (wasAtPoster) await this._showPoster();                   // the movie is left as it was: still showing its poster
+        else await this._quietly(() => this.gotoFrame(back, true));
       }
-    } finally {
-      g.globalAlpha = 1;
-      if (wasAtPoster) await this._showPoster();                     // the movie is left as it was: still showing its poster
-      else await this._quietly(() => this.gotoFrame(back, true));
-    }
+    });
     return encodeCanvas(out, 'image/png', opts.as ?? 'blob');
   }
 
@@ -1042,22 +1173,24 @@ export class Movie {
     g.fillStyle = '#10131c';
     g.fillRect(0, 0, L.width, L.height);
     const back = this._currentFrame, wasAtPoster = this._atPoster;
-    try {
-      for (let i = 0; i < frames.length; i++) {
-        const f = frames[i]!;
-        if (mb && blurred) await this._quietly(() => this._exposeFrame(f, mb, blurred, true));
-        else await this._quietly(() => this.gotoFrame(f, true));
-        const { x, y } = L.positions[i]!;
-        this._copyCanvas(g, blurred ?? (this.app!.canvas as HTMLCanvasElement), x, y + LABEL_H, L.cellW, L.cellH);
-        g.fillStyle = '#e8ecf8';
-        g.font = '600 15px system-ui, sans-serif';
-        g.textBaseline = 'middle';
-        g.fillText(`frame ${f}  ·  ${(f / this._frameRate).toFixed(2)}s`, x + 8, y + LABEL_H / 2);
+    await this._awayFromHome(async () => {
+      try {
+        for (let i = 0; i < frames.length; i++) {
+          const f = frames[i]!;
+          if (mb && blurred) await this._quietly(() => this._exposeFrame(f, mb, blurred, true));
+          else await this._quietly(() => this.gotoFrame(f, true));
+          const { x, y } = L.positions[i]!;
+          this._copyCanvas(g, blurred ?? (this.app!.canvas as HTMLCanvasElement), x, y + LABEL_H, L.cellW, L.cellH);
+          g.fillStyle = '#e8ecf8';
+          g.font = '600 15px system-ui, sans-serif';
+          g.textBaseline = 'middle';
+          g.fillText(`frame ${f}  ·  ${(f / this._frameRate).toFixed(2)}s`, x + 8, y + LABEL_H / 2);
+        }
+      } finally {
+        if (wasAtPoster) await this._showPoster();                   // the movie is left as it was: still showing its poster
+        else await this._quietly(() => this.gotoFrame(back, true));
       }
-    } finally {
-      if (wasAtPoster) await this._showPoster();                     // the movie is left as it was: still showing its poster
-      else await this._quietly(() => this.gotoFrame(back, true));
-    }
+    });
     return encodeCanvas(sheet, 'image/png', opts.as ?? 'blob');
   }
 
@@ -1180,13 +1313,15 @@ export class Movie {
     warnUnknownOptions('movie.review()', opts, ['at', 'strict']);
     this._requireReady('review');
     const back = this._currentFrame, wasAtPoster = this._atPoster;
-    try {
-      return await reviewMovie(this, opts);
-    } finally {                                                    // the movie is left as it was: still showing its poster, or back at its frame
-      this._currentFrame = back;
-      if (wasAtPoster) await this._showPoster();
-      else await this._quietly(() => this.gotoFrame(back, true));
-    }
+    return this._awayFromHome(async () => {
+      try {
+        return await reviewMovie(this, opts);
+      } finally {                                                  // the movie is left as it was: still showing its poster, or back at its frame
+        this._currentFrame = back;
+        if (wasAtPoster) await this._showPoster();
+        else await this._quietly(() => this.gotoFrame(back, true));
+      }
+    });
   }
 
   /**
@@ -1257,9 +1392,11 @@ export class Movie {
   async _exposeFrame(frame: number, mb: ResolvedMotionBlur, target: HTMLCanvasElement, settle: boolean): Promise<void> {
     const g = target.getContext('2d')!;
     const stage = this.app!.canvas as HTMLCanvasElement;
-    if (this._thumbRun) await this._thumbRun;                          // (before the nominal time is set: a thumbnail has its own and clears it when done)
-    this._atPoster = false;
     const times = blurTimes(frame, this._frameRate, mb, Math.max(0, this._duration - END_MARGIN));
+    // (the turn before the nominal time is set: a thumbnail has its own and clears it when done)
+    const turn = this._takeTurn(), release = typeof turn === 'function' ? turn : await turn;
+    if (!this.timeline) { release(); return; }                         // destroyed while it waited for its turn
+    this._atPoster = false;
     this._nominalTime = this._timeOf(Math.max(0, Math.min(frame, this._totalFrames)));
     this._moving++;
     try {
@@ -1273,7 +1410,7 @@ export class Movie {
         g.globalAlpha = 1 / (k + 1);                                     // a running mean: sample k weighs 1/(k + 1)
         g.drawImage(stage, 0, 0, target.width, target.height);
       }
-    } finally { this._nominalTime = null; this._moving--; }
+    } finally { this._nominalTime = null; this._moving--; release(); }
     g.globalAlpha = 1;
     if (settle) await this._goto(frame);
     else {
@@ -1314,7 +1451,7 @@ export class Movie {
    */
   async peek<T>(fn: () => Promise<T>): Promise<T> {
     this._requireReady('peek');
-    return this._exclusive(async () => {
+    return this._exclusive(() => this._awayFromHome(async () => {
       this.pause();
       const back = this._currentFrame, wasAtPoster = this._atPoster;
       try { return await this._quietly(fn); }
@@ -1322,7 +1459,7 @@ export class Movie {
         if (wasAtPoster) await this._showPoster();
         else await this._quietly(() => this.gotoFrame(back, true));
       }
-    });
+    }));
   }
 
   /** Run `fn` as the only thing that moves the composition: waits for a rebuild in flight, and holds the next one's swap until `fn` is done. */
@@ -1501,45 +1638,12 @@ export class Movie {
 /** How far before the end of the movie its last frame is drawn (seconds): inside every layer's lifespan, far below a frame. */
 const END_MARGIN = 1e-4;
 
-/**
- * PixiJS warns "a <resource> was destroyed while still bound to a shader" when a texture, sampler or buffer that a bind group still holds is
- * destroyed. Tearing down a movie does exactly that: a rebuild to the composition it replaces (the renderer builds its bind groups again on the
- * next draw), `destroy()` to the whole movie (it never draws again; PixiJS's own renderer teardown warns too, for a filter's buffers). The warning
- * says nothing there. Hiding the console line is not enough: PixiJS's `warn()` counts every warning before it prints and stops for good at 500,
- * so a page that closed a few movies lost its real PixiJS warnings.
- *
- * So while a teardown runs (`quietUnbind()` … the function it returns), a bind group unbinds a destroyed resource as PixiJS does
- * (`resources[i] = null`, dirty) without calling `warn()`; at any other time, and for any other change, PixiJS's own handler runs. The handler is
- * put on `BindGroup.prototype` once, before the first renderer exists: a bind group registers the function it finds there as its listener and
- * removes that same function in its `destroy()`, so swapping it only for the teardown would miss the listeners and leave them behind.
- */
-let quietDepth = 0;
-let quietInstalled = false;
 /** The events a movie emits (`movie.on`). */
 const MOVIE_EVENTS: readonly string[] = ['ready', 'frame', 'seeking', 'seeked', 'play', 'pause', 'ended', 'volumechange', 'loopchange', 'error', 'renderprogress', 'loadprogress', 'rebuilt'];
 
 /** A write to the read-only state of a movie: said, and nothing changes. */
 function readOnly(key: string, instead: string): void {
   console.warn(`pixi-effects: movie.${key} is read-only: ${instead}`);
-}
-
-function installQuietUnbind(): void {
-  if (quietInstalled) return;
-  quietInstalled = true;
-  const proto = BindGroup.prototype as unknown as { onResourceChange: (resource: { destroyed?: boolean }) => void };
-  const original = proto.onResourceChange;
-  if (typeof original !== 'function') return;
-  proto.onResourceChange = function (this: { resources: Record<string, unknown> | null; _dirty: boolean }, resource: { destroyed?: boolean }): void {
-    if (!quietDepth || !resource?.destroyed) { original.call(this, resource); return; }
-    this._dirty = true;
-    const resources = this.resources;
-    if (resources) for (const i in resources) if (resources[i] === resource) resources[i] = null;
-  };
-}
-function quietUnbind(): () => void {
-  quietDepth++;
-  let done = false;
-  return () => { if (!done) { done = true; quietDepth--; } };
 }
 
 const clampFrame = (f: number, last: number): number => Math.max(0, Math.min(Math.round(f), last));

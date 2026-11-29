@@ -513,4 +513,35 @@ describe('ImageStreamer', () => {
     const { s } = setup(['a']);
     expect(() => s.texture('nope')).toThrow('pixi-effects: image asset "nope" is not in movie.init({ assets })');
   });
+
+  it('does not release the photo of the frame shown before to load one ahead: going back and forth across a boundary loads nothing again', async () => {
+    // a budget of three; b and c meet at 2 s; d, e start within the lead
+    const { s, loads } = setup(['a', 'b', 'c', 'd', 'e'], { auto: true, budget: 120_000 });
+    s.setPlan(planImages([use('a', 0, 1), use('b', 1, 2), use('c', 2, 3), use('d', 3, 4), use('e', 4, 5)]));
+    await s.prepare(1.9);
+    await settle();
+    await s.prepare(2.1);
+    await settle();
+    const before = loads.length;
+    for (let i = 0; i < 6; i++) { await s.prepare(i % 2 ? 2.1 : 1.9); await settle(); }
+    expect(loads.slice(before), 'nothing loaded again').toEqual([]);
+  });
+
+  it('forgets the pins of the names a rebuild no longer reads', async () => {
+    const { s } = setup(['a', 'b'], { auto: true });
+    s.pin('a', 'a luma map');
+    s.pin('b', 'read by scene2d');
+    s.retainPins(['b']);
+    expect([...s.pins]).toEqual([['b', 'read by scene2d']]);
+  });
+
+  it('tells its placeholder from a photo, and names what it holds', async () => {
+    const { s, placeholder } = setup(['a', 'b'], { auto: true });
+    expect(s.isPlaceholder(placeholder)).toBe(true);
+    expect(s.isPlaceholder(s.texture('a').source)).toBe(true);
+    s.setPlan(planImages([use('a', 0, 1)]));
+    await s.prepare(0.5);
+    expect(s.isPlaceholder(s.texture('a').source)).toBe(false);
+    expect(s.names()).toEqual(['a', 'b']);
+  });
 });

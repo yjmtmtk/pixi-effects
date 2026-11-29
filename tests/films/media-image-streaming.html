@@ -12,11 +12,20 @@
        one task later); reloadAfterDestroy(name) destroys the first movie, then unloads and loads that name; sameSprites() says whether both show the same texture for every photo. ?addthrows=p5 makes Assets.add throw for that name (a failure half way
        through putting the photos in Assets). ?svgs=1 puts two SVGs given as blob: URLs ('sa', 'sb') before the photos. ?json=1 adds tests/films/media/data.json as 'data'. ?dup=1 adds p0's file again as 'again'. ?other=1 adds an SVG ('logo') and
        tests/films/assets/green.mp4 ('clip'), both as Blobs, that no layer shows.
+       For the frame paths over the budget: ?sizes=1 gives photo 0 the keyframe width 200 -> 100 (no cover); ?shared=1 shows p0 again at the end
+       (a 100 x 100 square) and as the mask of photo 5 (200 x 180); ?vars=1 tints photo 2 with the film var {tint} (#ffffff); ?lost=1 makes
+       p8 tests/films/media/photo8.png, answered 404 once window.__fail404 is set; ?pins=1 adds a composition with speed 0.5 holding p1, a luma
+       transition with the map p2 between two rects, and a scene2d layer that draws ctx.texture('p3'); ?atonce=1 puts photos 0 to 5 on screen
+       for the whole movie; ?noduration=1 gives no layer a duration; ?nearest=1 makes p5 a checkerboard drawn with scaleMode 'nearest'
+       (?nearest=linear: the same picture without it); ?twin=1 is ?two=1 with the first's imageMemory for the second movie too.
        The page gives the test colourAt(frame) (the centre pixel of the snapshot, [r, g, b]), colours() (colourAt of every frame), stats()
        (movie.imageStats), hasAsset(name) (Assets.get would give a texture), toneSeconds (the length of the sound asset), clipSeconds (the video's), jsonValue (what Assets holds for 'data'), loadAndUnload(name), sameTexture ('again' and 'p0' are one texture in Assets), afterDestroy() (with ?other=1), __assetTicks (`loaded` of each loadprogress event of the
        assets stage), residents() (with streaming: the streamer's photos in order, and which are resident), __error (what init threw) and __afterFailure (after a failed init: the SVG's object URL, whether
        it still answers, movie.imageMemory, each asset in Assets: 'alive', 'destroyed' or 'none', and with
-       ?addthrows, whether the object URL made for each Blob still answers). -->
+       ?addthrows, whether the object URL made for each Blob still answers); frameAt(frame, m?) / framesAt(list) / allFrames() (a snapshot as a
+       hash h of every pixel and its centre c), stageNow() (the canvas as the viewer sees it, read inside PixiJS's ticker), canvasPicture(canvas)
+       (its centre), startRecording() / stopRecording() / recorded() (each 'frame' event with the canvas right then), __errors (each 'error'
+       event), fetches(name) (how often the page fetched that photo's URL), sleep(ms). -->
   <canvas id="stage" width="320" height="180"></canvas>
   <canvas id="second" width="320" height="180"></canvas>
   <script>
@@ -24,16 +33,31 @@
     for (const k of ['warn', 'error']) { const o = console[k].bind(console); console[k] = (...a) => { window.__logs.push(k + ': ' + a.map(x => (x && x.message) || String(x)).join(' ')); o(...a); }; }
     window.addEventListener('error', e => window.__logs.push('uncaught: ' + e.message));
     window.addEventListener('unhandledrejection', e => window.__logs.push('unhandled: ' + ((e.reason && e.reason.message) || String(e.reason))));
+    // every fetch the page makes, counted by URL (a photo given as a data URI or a URL is fetched each time it is decoded); with
+    // window.__fail404 set, a URL that names photo8 is answered 404 (?lost=1: the file goes missing after init)
+    window.__fetched = new Map();
+    const realFetch = window.fetch.bind(window);
+    window.fetch = (url, opts) => {
+      const key = typeof url === 'string' ? url : url.url;
+      window.__fetched.set(key, (window.__fetched.get(key) ?? 0) + 1);
+      if (window.__fail404 && /photo8/.test(key)) return Promise.resolve(new Response('', { status: 404, statusText: 'Not Found' }));
+      return realFetch(url, opts);
+    };
   </script>
   <script type="importmap">{ "imports": {
     "pixi.js": "https://esm.sh/pixi.js@8.23.0?bundle-deps", "mediabunny": "https://esm.sh/mediabunny@1.61.3" } }</script>
   <script type="module">
     import { Movie } from '../../dist/index.js';
-    import { Assets, Cache, Texture } from 'pixi.js';
+    import { Assets, Cache, Sprite, Texture } from 'pixi.js';
     const q = new URLSearchParams(location.search);
     const n = Number(q.get('n') ?? 12);
     const how = q.get('src') ?? 'data';
-    const photo = (i) => { const c = document.createElement('canvas'); c.width = 64; c.height = 64; const g = c.getContext('2d'); g.fillStyle = `hsl(${i * 30}, 80%, 50%)`; g.fillRect(0, 0, 64, 64); return c; };
+    const photo = (i) => {
+      const c = document.createElement('canvas'); c.width = 64; c.height = 64; const g = c.getContext('2d'); g.fillStyle = `hsl(${i * 30}, 80%, 50%)`; g.fillRect(0, 0, 64, 64);
+      // ?nearest=: p5 is a checkerboard of 1-pixel squares, so drawing it scaled up nearest and linear give different pictures
+      if (q.has('nearest') && i === 5) { g.fillStyle = '#ffffff'; for (let y = 0; y < 64; y++) for (let x = y % 2; x < 64; x += 2) g.fillRect(x, y, 1, 1); }
+      return c;
+    };
     const blobOf = (c) => new Promise(r => c.toBlob(r, 'image/png'));
     const assets = [];
     for (let i = 0; i < n; i++) {
@@ -44,9 +68,35 @@
       if (how === 'file') src = new File([await blobOf(c)], 'photo', { type: 'image/png' });
       if (how === 'junk' && i === 0) src = new Blob(['x'], { type: 'application/octet-stream' });
       if (q.has('missing') && i === 0) src = 'media/no-such-photo.png';   // the film server answers 404
+      if (q.has('lost') && i === 8) src = 'media/photo8.png';             // a file that is there at init and answers 404 once window.__fail404 is set
       assets.push({ name: `p${i}`, src });
     }
-    const layers = assets.map((a, i) => ({ type: 'image', name: `photo ${i}`, asset: a.name, at: i * 0.5, duration: 0.5, initial: { scale: 'cover' } }));
+    const end = n * 0.5;
+    const layers = assets.map((a, i) => ({ type: 'image', name: `photo ${i}`, asset: a.name, at: i * 0.5, ...(q.has('noduration') ? {} : { duration: 0.5 }), initial: { scale: 'cover' } }));
+    // ?atonce=1: photos 0 to 5 are all on screen for the whole movie (six of 16 KB at once, over 0.05 MB)
+    if (q.has('atonce')) for (let i = 0; i < 6; i++) Object.assign(layers[i], { at: 0, duration: end });
+    if (q.has('sizes')) {
+      // the box of a photo that was released and loaded again: photo 0's width keyframed 200 -> 100, photo 1 covering the canvas
+      layers[0].initial = { width: 200, x: 20, y: 10 };
+      layers[0].keyframes = [{ at: 0, to: { width: 100 }, duration: 0.5 }];
+    }
+    if (q.has('shared')) {
+      // p0 again at the end (a small square over photo 11), and as the mask of photo 5 (photo 5 is seen only on the left 200 x 180)
+      layers.push({ type: 'image', name: 'p0 again', asset: 'p0', at: end - 0.5, duration: 0.5, initial: { x: 200, y: 40, width: 100, height: 100 } });
+      layers[5].mask = { type: 'image', asset: 'p0', initial: { width: 200, height: 180 } };
+    }
+    if (q.has('vars')) layers[2].initial = { scale: 'cover', tint: '{tint}' };   // a film var: photo 2 is tinted
+    if (q.has('nearest')) { if (q.get('nearest') !== 'linear') layers[5].scaleMode = 'nearest'; }
+    if (q.has('pins')) {
+      // three photos kept loaded for the whole movie: p1 inside a composition with speed 0.5, p2 as a luma map, p3 read by a scene2d layer
+      layers.push({ type: 'composition', name: 'slow', speed: 0.5, at: 0, duration: end, layers: [
+        { type: 'image', name: 'slow p1', asset: 'p1', at: 0, duration: end, initial: { x: 10, y: 110, width: 60, height: 60 } }] });
+      layers.push({ type: 'shape', shape: 'rect', name: 'wa', width: 60, height: 60, at: 0, duration: 2, initial: { x: 90, y: 110, fill: '#ffffff' } });
+      layers.push({ type: 'shape', shape: 'rect', name: 'wb', width: 60, height: 60, at: 1, duration: end - 1, initial: { x: 90, y: 110, fill: '#000000' } });
+      layers.push({ type: 'scene2d', name: 'reader', width: 60, height: 60, at: 0, duration: end, initial: { x: 250, y: 110 },
+        setup: (ctx) => { const s = new Sprite(ctx.texture('p3')); s.width = 60; s.height = 60; ctx.root.addChild(s); return { objects: { s } }; } });
+    }
+    const transitions = q.has('pins') ? [{ kind: 'luma', from: 'wa', to: 'wb', at: 1, duration: 1, map: 'p2' }] : undefined;
     if (q.get('sound') === 'bloburl') {
       const tone = await (await fetch('media/tone.wav')).blob();
       assets.push({ name: 'tone', src: URL.createObjectURL(tone) });
@@ -82,12 +132,15 @@
         canvas: document.getElementById('stage'), width: 320, height: 180, duration: n * 0.5, frameRate: 30, background: '#000000',
         ...(q.has('mem') ? { imageMemory: Number(q.get('mem')) } : {}),
         ...(q.has('typo') ? { imageMemroy: 0.05 } : {}),
-        assets, composition: { layers },
+        ...(q.has('vars') ? { vars: { tint: '#ffffff' } } : {}),
+        assets, composition: { layers, ...(transitions ? { transitions } : {}) },
       });
-      // ?two=1: a second movie on the page with the same assets and layers, its init after the first's (&together=1: started in the same task)
-      const second = q.has('two') ? new Movie() : null;
+      // ?two=1: a second movie on the page with the same assets and layers, its init after the first's (&together=1: started in the same task);
+      // ?twin=1: the same, with the first's imageMemory too (both stream)
+      const second = q.has('two') || q.has('twin') ? new Movie() : null;
       window.movie2 = second;
-      const secondInit = () => second.init({ canvas: document.getElementById('second'), width: 320, height: 180, duration: n * 0.5, frameRate: 30, background: '#000000', assets, composition: { layers } });
+      const secondInit = () => second.init({ canvas: document.getElementById('second'), width: 320, height: 180, duration: n * 0.5, frameRate: 30, background: '#000000',
+        ...(q.has('twin') && q.has('mem') ? { imageMemory: Number(q.get('mem')) } : {}), assets, composition: { layers } });
       if (second && q.has('together')) await Promise.all([first, q.has('later') ? new Promise(r => setTimeout(r, 0)).then(secondInit) : secondInit()]);
       else { await first; if (second) await secondInit(); }
       // whether the two movies' image layers show one texture each photo (the cache won) or textures of their own
@@ -98,6 +151,28 @@
       if (second) window.colour2At = async (frame) => { const img = await second.snapshot(frame, { as: 'imageData' }); const i = (90 * img.width + 160) * 4; return [img.data[i], img.data[i + 1], img.data[i + 2]]; };
       window.colourAt = async (frame) => { const img = await movie.snapshot(frame, { as: 'imageData' }); const i = (90 * img.width + 160) * 4; return [img.data[i], img.data[i + 1], img.data[i + 2]]; };
       window.colours = async () => { const out = []; for (let f = 0; f < movie.totalFrames; f++) out.push(await colourAt(f)); return out; };
+      // a whole picture as a hash (h) and its centre pixel (c): of a snapshot, of the canvas as it is now (no seek), of each 'frame' event
+      const fnv = (d) => { let h = 0x811c9dc5; for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 16777619); } return (h >>> 0).toString(16); };
+      const picture = (d, w) => { const i = (90 * w + 160) * 4; return { h: fnv(d), c: [d[i], d[i + 1], d[i + 2]] }; };
+      window.frameAt = async (f, m = movie) => { const img = await m.snapshot(f, { as: 'imageData' }); return picture(img.data, img.width); };
+      window.framesAt = async (list, m = movie) => { const out = []; for (const f of list) out.push(await frameAt(f, m)); return out; };
+      window.allFrames = () => framesAt(Array.from({ length: movie.totalFrames + 1 }, (_, f) => f));
+      // through a VideoFrame, as snapshot() reads the canvas
+      const readStage = (m) => { const src = m.app.canvas; const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+        const g = c.getContext('2d'); const vf = new VideoFrame(src, { timestamp: 0 }); g.drawImage(vf, 0, 0); vf.close(); return picture(g.getImageData(0, 0, c.width, c.height).data, c.width); };
+      // what the viewer sees now: the canvas read inside PixiJS's ticker, after its own render of the scene (a canvas read between frames is empty on WebGPU)
+      window.stageNow = () => new Promise((resolve) => { const t = movie.app.ticker; const once = () => { t.remove(once); resolve(readStage(movie)); }; t.add(once, null, -50); });
+      window.canvasPicture = (c) => { const g = c.getContext('2d'); const d = g.getImageData(0, 0, c.width, c.height).data; const i = (Math.floor(c.height / 2) * c.width + Math.floor(c.width / 2)) * 4; return [d[i], d[i + 1], d[i + 2]]; };
+      let recording = null;
+      movie.on('frame', ({ frame }) => { if (recording) recording.push({ frame, playing: movie.isPlaying, ...readStage(movie) }); });
+      window.startRecording = () => { recording = []; };
+      window.stopRecording = () => { const r = recording; recording = null; return r; };
+      window.recorded = () => (recording ? recording.length : 0);
+      window.__errors = [];
+      movie.on('error', e => window.__errors.push({ where: e.where, message: e.message }));
+      // how many times a photo given as a URL or a data URI was fetched (each decode fetches it)
+      window.fetches = (name) => { const a = assets.find(x => x.name === name); return typeof a.src === 'string' ? (window.__fetched.get(a.src) ?? 0) : null; };
+      window.sleep = (ms) => new Promise(r => setTimeout(r, ms));
       window.stats = () => movie.imageStats;
       // a peek into the streamer for the order test (private in TypeScript, plain fields here)
       window.residents = () => { const e = [...movie._images.entries.values()]; return { names: e.map(x => x.name), resident: e.filter(x => x.source).map(x => x.name) }; };
@@ -107,7 +182,7 @@
       // what page code does with an asset it loads by name: the same texture back from Assets.load, then Assets.unload releases it
       window.loadAndUnload = async (name) => { const before = Cache.get(name); const same = (await Assets.load(name)) === before;
         await Assets.unload(name); return { same, cached: Cache.has(name), destroyed: before.destroyed, logs: window.__logs }; };
-      window.sameTexture = Cache.has('again') && Cache.get('again') === Cache.get('p0');
+      window.sameTexture = Cache.has('again') && Cache.has('p0') && Cache.get('again') === Cache.get('p0');
       window.clipSeconds = Cache.has('clip') ? Cache.get('clip').videoDuration : null;
       // the object URL made for the SVG's Blob, then destroy(): whether that URL still answers, and what the movie says of its photos then
       window.afterDestroy = async () => { const url = Assets.resolver.resolve('logo').src;

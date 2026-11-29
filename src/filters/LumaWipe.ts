@@ -3,6 +3,8 @@
 // position on screen (no canvas, no texture, nothing to load); any other name is a grayscale image asset.
 import { Assets, Filter, GlProgram, GpuProgram, Texture, UniformGroup, defaultFilterVert } from 'pixi.js';
 import { suggestName } from '../core/options';
+import type { ImageStreamer } from '../core/ImageStreamer';
+import type { PinReason } from '../core/imagePlan';
 
 /** The maps that need no image: left to right, corner to corner, and from the middle out to the corners (a circle on screen). */
 export const LUMA_MAPS = ['linear', 'diagonal', 'radial'] as const;
@@ -107,6 +109,8 @@ export class LumaWipeFilter extends Filter {
   private readonly _builtIn: boolean;
   private _resolved = false;
   private _warned = false;
+  /** The map's texture when the movie streams its photos: kept loaded (pinned) for the movie, its picture read at every draw. */
+  private _pinned: Texture | null = null;
   constructor({ map, softness = 0.1, progress = 0, invert = false, flip = false }: LumaWipeOptions) {
     const t = Texture.WHITE;
     const mode = (LUMA_MAPS as readonly string[]).indexOf(map) + 1;           // 0 = a texture
@@ -125,11 +129,25 @@ export class LumaWipeFilter extends Filter {
     this._mapName = map;
     this._builtIn = mode > 0;
   }
+  /**
+   * The movie's streamer, when its photos stream (a streamed photo is not in Assets): a map that is one of them is pinned there now, at
+   * the build, so it is loaded before the first frame and never released.
+   */
+  useImages(images: ImageStreamer | undefined): void {
+    if (this._builtIn || !images?.has(this._mapName)) return;
+    this._pinned = images.pin(this._mapName, 'a luma map');
+  }
+  /** What this filter keeps loaded, for the movie's plan of the photos (`collectImagePins`). */
+  get imagePin(): { name: string; reason: PinReason } | null { return this._pinned ? { name: this._mapName, reason: 'a luma map' } : null; }
   get uProgress(): number { return this.resources.lumaUniforms.uniforms.uProgress as number; }
   set uProgress(v: number) { this.resources.lumaUniforms.uniforms.uProgress = v; }
 
   override apply(fm: any, input: any, output: any, clear: any): void {
-    if (!this._builtIn && !this._resolved) {
+    if (this._pinned) {
+      // the pinned texture's source is the photo once it is loaded (every frame waits for that): read it each time, never kept
+      const source = this._pinned.source;
+      if (this.resources.uMap !== source) { this.resources.uMap = source; this.resources.uMapSampler = source.style; }
+    } else if (!this._builtIn && !this._resolved) {
       const t = Assets.get<Texture>(this._mapName) as Texture | undefined;
       if (t) { this.resources.uMap = t.source; this.resources.uMapSampler = t.source.style; this._resolved = true; }
       else if (!this._warned) {

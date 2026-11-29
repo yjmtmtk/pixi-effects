@@ -20,7 +20,7 @@ export interface ImageUse {
 }
 
 /** Why an asset is kept for the whole movie instead of loaded near its turn. */
-export type PinReason = 'inside a composition with its own time' | 'a luma map' | 'read by scene2d' | 'not a photo format' | 'not placed in time';
+export type PinReason = 'inside a composition with its own time' | 'a luma map' | 'read by scene2d' | 'not a photo format' | 'not placed in time' | 'shown by no image layer';
 
 export interface ImagePlan {
   /** Where each unpinned asset is on screen, as [start, end] seconds, sorted. */
@@ -95,4 +95,21 @@ export function planImages(uses: ImageUse[], extraPins: Map<string, PinReason> =
     return set;
   };
   return { intervals, pinned, noDuration, neededAt, aheadOf };
+}
+
+type Pinning = Sequence & { _children?: Sequence[]; imagePins?: () => Iterable<[string, PinReason]> };
+
+/**
+ * The assets the built tree keeps loaded for its own reasons, beside what the plan sees in the image layers: a luma map (a filter with
+ * `imagePin`), a scene2d layer's `ctx.texture` (a layer with `imagePins()`). The same walk as `collectImageUses`.
+ */
+export function collectImagePins(root: Sequence, out: Map<string, PinReason> = new Map()): Map<string, PinReason> {
+  const seq = root as Pinning;
+  for (const [name, reason] of seq.imagePins?.() ?? []) if (!out.has(name)) out.set(name, reason);
+  for (const f of (seq.filters ?? []) as Array<{ imagePin?: { name: string; reason: PinReason } | null }>) {
+    if (f.imagePin && !out.has(f.imagePin.name)) out.set(f.imagePin.name, f.imagePin.reason);
+  }
+  if (seq.maskSequence) collectImagePins(seq.maskSequence, out);
+  for (const child of seq._children ?? []) collectImagePins(child, out);
+  return out;
 }

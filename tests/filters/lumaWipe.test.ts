@@ -59,6 +59,30 @@ describe('LumaWipeFilter', () => {
     expect(said[0]).toContain('did you mean "radial"');
     expect(applied).toHaveLength(2);
   });
+  it('a map that is a streamed photo is pinned when the movie hands over its streamer, and drawn from that texture\'s source as it is at each draw', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const placeholder = { style: 'p-style' }, photo = { style: 'photo-style' };
+    const texture = { source: placeholder as object };
+    const pins: Array<[string, string]> = [];
+    const images = { has: (n: string) => n === 'wipe', pin: (n: string, r: string) => { pins.push([n, r]); return texture; } };
+    const f = new LumaWipeFilter({ map: 'wipe' });
+    f.useImages(images as never);
+    expect(pins).toEqual([['wipe', 'a luma map']]);
+    expect(f.imagePin).toEqual({ name: 'wipe', reason: 'a luma map' });
+    texture.source = photo;                                     // the photo arrived (every frame waits for the pins)
+    f.apply({ applyFilter() {} }, {}, {}, true);
+    expect(f.resources.uMap).toBe(photo);
+    expect(f.resources.uMapSampler).toBe('photo-style');
+    // a built-in map, or a name the streamer does not hold, pins nothing
+    const other = new LumaWipeFilter({ map: 'linear' });
+    other.useImages(images as never);
+    new LumaWipeFilter({ map: 'elsewhere' }).useImages(images as never);
+    expect(pins).toHaveLength(1);
+    expect(other.imagePin).toBeNull();
+    const n = warn.mock.calls.length;
+    warn.mockRestore();
+    expect(n).toBe(0);
+  });
   it('a built-in map never looks anything up and never warns', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     new LumaWipeFilter({ map: 'diagonal' }).apply({ applyFilter() {} }, {}, {}, true);

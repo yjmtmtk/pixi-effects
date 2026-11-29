@@ -6,6 +6,7 @@
 import { BufferImageSource, ImageSource, Rectangle, Texture, getResolutionOfUrl, loadImageBitmap, type Renderer, type TextureSource } from 'pixi.js';
 import { photoBytes, MB } from './imageBudget';
 import type { ImagePlan, PinReason } from './imagePlan';
+import { quietUnbind } from './quietUnbind';
 
 /** What the streamer asks of the GPU side; units pass fakes. */
 export interface TextureOps<T, S> {
@@ -31,7 +32,8 @@ export function pixiTextureOps(renderer: Renderer): TextureOps<Texture, TextureS
   const decode = (src: string | Blob): Promise<ImageBitmap> => (typeof src === 'string' ? loadImageBitmap(src) : createImageBitmap(src));
   const resolution = (src: string | Blob): number => (typeof src === 'string' ? getResolutionOfUrl(src) : 1);
   return {
-    makeTexture: (w, h, placeholder) => new Texture({ source: placeholder, frame: new Rectangle(0, 0, w, h), orig: new Rectangle(0, 0, w, h) }),
+    // dynamic: a sprite that shows it listens to its updates, so a photo swapped in (or out) is drawn by the next render
+    makeTexture: (w, h, placeholder) => new Texture({ source: placeholder, frame: new Rectangle(0, 0, w, h), orig: new Rectangle(0, 0, w, h), dynamic: true }),
     setSource(tex, src) {
       tex.source = src;
       tex.update();   // the frame stays w×h (it was given, so update() keeps it); the UVs follow the new source's size
@@ -51,7 +53,8 @@ export function pixiTextureOps(renderer: Renderer): TextureOps<Texture, TextureS
     },
     // WebGPU makes the GPU texture and copies the picture; WebGL binds it once, which uploads it
     upload: src => { renderer.texture.initSource(src); },
-    destroySource: src => { src.destroy(); },
+    // a released photo is off screen, but the bind group of its last draw still holds it: the next draw makes a new one, so PixiJS need not warn
+    destroySource: src => { const loud = quietUnbind(); try { src.destroy(); } finally { loud(); } },
     destroyTexture: tex => { tex.destroy(false); },
     placeholder: () => new BufferImageSource({ resource: new Uint8Array(4), width: 1, height: 1, label: 'pixi-effects image placeholder' }),
   };
@@ -103,6 +106,12 @@ function shortUrl(url: string | Blob): string {
   return url.startsWith('data:') ? `${url.slice(0, url.indexOf(',') + 1)}…` : url;
 }
 
+function sameNames(a: Set<string>, b: Set<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const name of a) if (!b.has(name)) return false;
+  return true;
+}
+
 /** The sentence a photo that could not be loaded stops with: the same at init and during playback. */
 export function photoLoadError(name: string, src: string | Blob, err: unknown): Error {
   const reason = err instanceof Error ? err.message : String(err);
@@ -128,6 +137,11 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   private ready: Array<{ names: Set<string>; upTo: number }> = [];
   /** The photos of the last `prepare` that resolved (the frame on the canvas): `startAhead` does not release them. */
   private lastReady = new Set<string>();
+  /**
+   * The photos on screen before the ones of `lastReady` (the frame shown before): an ahead load does not release them, so going back
+   * and forth across a boundary (a seek bar dragged to and fro) loads nothing again. A load that is needed still may.
+   */
+  private before = new Set<string>();
   /** Textures of dropped or replaced assets: a layer may still hold one, so they are destroyed with the streamer. */
   private readonly orphans: T[] = [];
   private seq = 0;
@@ -165,6 +179,9 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
 
   has(name: string): boolean { return this.entries.has(name); }
 
+  /** The names of every asset it holds. */
+  names(): string[] { return [...this.entries.keys()]; }
+
   size(name: string): { width: number; height: number } {
     const e = this.entry(name);
     return { width: e.width, height: e.height };
@@ -191,6 +208,15 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
 
   /** Every asset kept loaded through `pin()`, with its reason (the next plan takes them as its extra pins). */
   get pins(): Map<string, PinReason> { return new Map(this.ownPins); }
+
+  /** Forgets the `pin()`s of every asset not in `names` (a rebuild's tree no longer reads them): they stream like the others again. */
+  retainPins(names: Iterable<string>): void {
+    const keep = new Set(names);
+    for (const name of [...this.ownPins.keys()]) if (!keep.has(name)) this.ownPins.delete(name);
+  }
+
+  /** Whether `source` is the transparent picture a texture shows while its photo is not resident. */
+  isPlaceholder(source: unknown): boolean { return source === this.placeholderSource; }
 
   /** The plan's pinned assets are kept loaded until a later plan lets them go. */
   setPlan(plan: ImagePlan): void {
@@ -247,10 +273,11 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       }
       const ahead = this.aheadOf(t);
       this.makeRoom(0, keep, ahead, true, id);
+      const stay = new Set([...keep, ...this.recentAt(t)]);
       for (const name of ahead) {
         const e = this.entries.get(name);
         if (!e || e.source || e.loading) continue;
-        if (!this.makeRoom(e.bytes, keep, ahead, false, id)) continue;   // does not fit: the frame that needs it waits for it
+        if (!this.makeRoom(e.bytes, stay, ahead, false, id)) continue;   // does not fit: the frame that needs it waits for it
         e.lastUsed = ++this.clock;
         this.loadQuietly(e);
       }
@@ -259,7 +286,9 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       this.active.delete(id);
       this.ready = this.ready.filter(r => this.olderRunning(r.upTo));
       if (ok) {
-        this.lastReady = this.neededAt(t);
+        const now = this.neededAt(t);
+        if (!sameNames(now, this.lastReady)) this.before = this.lastReady;
+        this.lastReady = now;
         if (this.olderRunning(this.seq)) this.ready.push({ names: this.lastReady, upTo: this.seq });
       }
     }
@@ -279,7 +308,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
    */
   startAhead(t: number, protectAt?: number): void {
     if (this.destroyed) return;
-    const keep = new Set([...this.neededAt(t), ...(protectAt === undefined ? [] : this.neededAt(protectAt))]);
+    const keep = new Set([...this.neededAt(t), ...(protectAt === undefined ? [] : this.neededAt(protectAt)), ...this.recentAt(t)]);
     for (const e of this.live(this.neededAt(t))) {
       if (e.source || e.loading) continue;
       if (!this.makeRoom(e.bytes, keep, [], false)) continue;
@@ -360,6 +389,11 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   private olderRunning(upTo: number): boolean {
     for (const id of this.active.keys()) if (id <= upTo) return true;
     return false;
+  }
+
+  /** The photos of the frame shown before, unless a prepare at `t` would show the same ones again (then they are its own). */
+  private recentAt(t: number): Set<string> {
+    return sameNames(this.neededAt(t), this.lastReady) ? this.before : this.lastReady;
   }
 
   /** The plan's photos on screen at `t` that this streamer holds. */

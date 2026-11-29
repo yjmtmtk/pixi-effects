@@ -17,17 +17,33 @@ const ORIGINAL_SCALE_MODE = new WeakMap<object, string | undefined>();
 export class ImageSequence extends Sequence {
   declare spec: ImageLayerSpec;
 
+  /** Stops applying this layer's scaleMode to the photos swapped into a streamed texture. */
+  private _offSwap: (() => void) | null = null;
+
   async build(): Promise<void> {
-    // a streamed photo's texture is the movie's streamer's (it is not in Assets); every other picture is Assets'
+    // a streamed photo's texture is the movie's streamer's (it is not in Assets), the same one for every build; every other picture is Assets'
     const images = this.root.images;
-    const texture = images?.has(this.spec.asset) ? images.texture(this.spec.asset) : await Assets.get<Texture>(this.spec.asset);
-    // The filter belongs to the asset's texture (shared by every layer that shows it, and by a later build of the same page), so the asset's own mode is remembered the
-    // first time and put back when a layer does not ask: the same spec draws the same picture whatever was built before it.
-    const source = (texture as unknown as { source: { scaleMode?: string } }).source;
-    if (source && !ORIGINAL_SCALE_MODE.has(source)) ORIGINAL_SCALE_MODE.set(source, source.scaleMode);
+    const streamed = images?.has(this.spec.asset) === true;
+    const texture = streamed ? images!.texture(this.spec.asset) : await Assets.get<Texture>(this.spec.asset);
     const mode = this.spec.scaleMode as unknown;
     if (mode !== undefined && mode !== 'nearest' && mode !== 'linear') console.warn(`pixi-effects: ${describeLayer(this.spec)}: scaleMode "${String(mode)}" is not "nearest" or "linear": ignored`);
-    if (source) source.scaleMode = (mode === 'nearest' || mode === 'linear' ? mode : ORIGINAL_SCALE_MODE.get(source)) as string;
+    // The filter belongs to the asset's texture (shared by every layer that shows it, and by a later build of the same page), so the asset's own mode is remembered the
+    // first time and put back when a layer does not ask: the same spec draws the same picture whatever was built before it.
+    const applyMode = (source: { scaleMode?: string; style?: { update?(): void } } | null | undefined) => {
+      if (!source) return;
+      if (!ORIGINAL_SCALE_MODE.has(source)) ORIGINAL_SCALE_MODE.set(source, source.scaleMode);
+      const want = (mode === 'nearest' || mode === 'linear' ? mode : ORIGINAL_SCALE_MODE.get(source)) as string;
+      if (source.scaleMode === want) return;
+      source.scaleMode = want;
+      source.style?.update?.();   // a source already on the GPU (a photo loaded again, a texture an earlier build showed) takes the new filter
+    };
+    if (streamed) {
+      // a streamed photo is a new source each time it is loaded again: each one gets the mode; the placeholder, shared by every photo, never does
+      const onSwap = () => { if (!images!.isPlaceholder(texture.source)) applyMode(texture.source); };
+      onSwap();
+      texture.on('update', onSwap);
+      this._offSwap = () => texture.off('update', onSwap);
+    } else applyMode((texture as unknown as { source: { scaleMode?: string } }).source);
     const sprite = new Sprite({ texture, label: this.spec.name });
     sprite.cullable = true;
     this.target = sprite;
@@ -95,6 +111,12 @@ export class ImageSequence extends Sequence {
     this.target.renderable = startTime <= 0;
     timeline.set(this.target, { renderable: true }, startTime);
     timeline.set(this.target, { renderable: false }, endTime);
+  }
+
+  override destroy(): void {
+    this._offSwap?.();
+    this._offSwap = null;
+    super.destroy();
   }
 }
 

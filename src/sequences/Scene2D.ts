@@ -7,6 +7,8 @@ import type { PathRouters } from '../core/Timeline';
 import { NOT_PURE } from '../core/purity';
 import { SetupValues } from '../core/setupValues';
 import type { Scene2DContext, Scene2DLayerSpec } from '../types';
+import type { ImageStreamer } from '../core/ImageStreamer';
+import type { PinReason } from '../core/imagePlan';
 
 /**
  * The layer's display object: a container whose `anchor` (the point of its box the layer's x / y name, 0..1 like a sprite's) is its pivot in the box's pixels, so
@@ -68,6 +70,10 @@ export class Scene2DSequence extends Sequence {
   private _donated = false;
   /** What setup left on the objects the keyframes reach, shared with a layer that takes the scene over (core/setupValues.ts). */
   private _setupValues = new SetupValues();
+  /** The streamed photos `ctx.texture` gave this scene: kept loaded for the movie (shared with the layer a reused scene goes to). */
+  private _imagePins = new Map<string, PinReason>();
+  /** @internal What this layer keeps loaded, for the movie's plan of the photos (`collectImagePins`). */
+  imagePins(): Iterable<[string, PinReason]> { return this._imagePins; }
 
   private get _spec(): Scene2DLayerSpec { return this.spec as unknown as Scene2DLayerSpec; }
 
@@ -114,6 +120,7 @@ export class Scene2DSequence extends Sequence {
       this._objects = donor._objects;
       this._flipbooks = donor._flipbooks;
       this._setupValues = donor._setupValues;
+      this._imagePins = donor._imagePins;
       this._ctx = { ...donor._ctx!, width, height };
       this.buildFilters();
       return;
@@ -123,7 +130,15 @@ export class Scene2DSequence extends Sequence {
     box.addChild(root);
     const renderer = this.root.renderer as Renderer;
     const objects: Record<string, object> = {};
-    const ctx: Scene2DContext = { root, renderer, width, height, objects, texture: (name) => textureOf(name) };
+    const images = this.root.images;
+    const pins = this._imagePins;
+    const texture = (name: string): Texture => {
+      if (!images?.has(name)) return textureOf(name, images);
+      // a streamed photo: its texture at once, pinned, so it is loaded before the first frame (every frame waits for the pins) and never released
+      pins.set(name, 'read by scene2d');
+      return images.pin(name, 'read by scene2d');
+    };
+    const ctx: Scene2DContext = { root, renderer, width, height, objects, texture };
     let result: Awaited<ReturnType<Scene2DLayerSpec['setup']>>;
     try {
       result = await spec.setup(ctx);
@@ -378,14 +393,15 @@ export class Scene2DSequence extends Sequence {
   }
 }
 
-/** A movie asset's texture by name; an unknown name says which names there are. */
-function textureOf(name: string): Texture {
+/** A movie asset's texture by name; an unknown name says which names there are (the streamed photos among them). */
+function textureOf(name: string, images: ImageStreamer | undefined): Texture {
   if (Assets.cache.has(name)) {
     const t = Assets.get<Texture>(name);
     if (t && typeof (t as { source?: unknown }).source === 'object') return t;
     throw new Error(`asset "${name}" is not a picture (ctx.texture gives the texture of an image asset)`);
   }
-  const known = [...((Assets.cache as unknown as { _cache?: Map<string, unknown> })._cache?.keys() ?? [])].filter(k => !/[/:.]/.test(k) && !k.startsWith('pixi-effects-'));
+  const cached = [...((Assets.cache as unknown as { _cache?: Map<string, unknown> })._cache?.keys() ?? [])].filter(k => !/[/:.]/.test(k) && !k.startsWith('pixi-effects-'));
+  const known = [...new Set([...cached, ...(images?.names() ?? [])])];
   throw new Error(`no asset named "${name}"${known.length ? ` (assets: ${known.join(', ')})` : ''}: list it in movie.init({ assets: [{ name, src }] })`);
 }
 

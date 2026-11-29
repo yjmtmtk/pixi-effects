@@ -55,7 +55,7 @@ export abstract class Sequence {
 
   buildFilters(): void {
     const specs = (this.spec.filters ?? []).map(f => grainLoop(f, this.root.duration));
-    this.filters = specs.map(createFilter);
+    this.filters = specs.map(f => createFilter(f, { images: this.root.images }));
     if (this.target && 'filters' in this.target) {
       (this.target as unknown as { filters: NamedFilter[] }).filters = this.filters;
     }
