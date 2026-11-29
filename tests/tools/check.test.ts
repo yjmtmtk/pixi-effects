@@ -76,6 +76,48 @@ describe('check.mjs — pure helpers', () => {
     expect(tool.exportLine({ format: 'webm', error: 'no encoder' })).toBe('  export    webm: FAILED — no encoder');
     expect(tool.exportLine({ format: 'mp4', bytes: 5000, video: { error: 'no readable video' }, audio: null })).toContain('video: no readable video');
   });
+
+  // movie.imageStats as the page gives it: photos stream over imageMemory (docs/superpowers/specs/2026-11-29-image-streaming-design.md §1, §5)
+  const KB = 1024, MB = 1024 * KB;
+  const stats = (o: Record<string, unknown>) => ({ budgetMB: 1024, from: 'desktop', streaming: false, totalBytes: 0, streamed: 0, pinned: [], peakBytes: 0, peakAt: null, ...o });
+
+  it('formatImages: streaming — the photos, their total, the budget and where it came from, how many stream, the most at once and when', () => {
+    expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 0.05, totalBytes: 192 * KB, streamed: 12, peakBytes: 48 * KB, peakAt: 2.5 })))
+      .toBe('12 photos, 192 KB if all loaded · imageMemory 0.05 MB (written): 12 stream, at most 48 KB at once (at 2.5 s)');
+    // the peak reached at init, before any frame was prepared: no time; sizes from a megabyte on as the warnings write them
+    expect(tool.formatImages(stats({ streaming: true, totalBytes: 2.3 * 1024 * MB, streamed: 200, peakBytes: 600 * MB })))
+      .toBe('200 photos, 2.3 GB if all loaded · imageMemory 1024 MB (desktop default): 200 stream, at most 600 MB at once');
+    expect(tool.formatImages(stats({ streaming: true, from: 'mobile', budgetMB: 384, totalBytes: 400 * MB, streamed: 1, peakBytes: 4.2 * MB, peakAt: 1 / 3 })))
+      .toBe('1 photo, 400 MB if all loaded · imageMemory 384 MB (phone default): 1 stream, at most 4.2 MB at once (at 0.33 s)');
+  });
+
+  it('formatImages: the kept-loaded ones with their reason (a photo of them counts among the photos; a picture that is not a photo does not)', () => {
+    const pinned = [
+      { name: 'p1', reason: 'inside a composition with its own time' }, { name: 'p2', reason: 'a luma map' },
+      { name: 'p3', reason: 'read by scene2d' }, { name: 'p4', reason: 'a luma map' }, { name: 'logo', reason: 'not a photo format' },
+    ];
+    expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 0.1, totalBytes: 192 * KB, streamed: 8, pinned, peakBytes: 96 * KB, peakAt: 4 })))
+      .toBe('12 photos, 192 KB if all loaded · imageMemory 0.1 MB (written): 8 stream, at most 96 KB at once (at 4 s) · '
+        + 'kept loaded: p1 (inside a composition with its own time), p2, p4 (a luma map), p3 (read by scene2d), logo (not a photo format)');
+    const many = Array.from({ length: 9 }, (_, i) => ({ name: `m${i}`, reason: 'a luma map' }));
+    expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 1, totalBytes: 2 * MB, streamed: 3, pinned: many, peakBytes: MB })))
+      .toMatch(/kept loaded: m0, m1, m2, m3, m4, m5 and 3 more \(a luma map\)$/);
+  });
+
+  it('formatImages: no streaming — one line only when this desktop default holds them and the phone default would not', () => {
+    expect(tool.formatImages(stats({ totalBytes: 600 * MB })))
+      .toBe("600 MB of photos: under this desktop's 1024 MB; on a phone (384 MB) they load near their turn");
+    expect(tool.formatImages(stats({ totalBytes: 384 * MB })), 'at the phone default: under it').toBeNull();
+    expect(tool.formatImages(stats({ totalBytes: 192 * KB }))).toBeNull();
+    expect(tool.formatImages(stats({ from: 'written', budgetMB: 2048, totalBytes: 600 * MB })), 'a written budget is used on every device').toBeNull();
+    expect(tool.formatImages(stats({ from: 'mobile', budgetMB: 384, totalBytes: 300 * MB }))).toBeNull();
+    expect(tool.formatImages(null)).toBeNull();
+  });
+
+  it('formatImages: the phone default it names is the library\'s', async () => {
+    const { DEFAULT_IMAGE_MEMORY } = await import('../../src/core/imageBudget');
+    expect(tool.PHONE_IMAGE_MEMORY).toBe(DEFAULT_IMAGE_MEMORY.mobile);
+  });
 });
 
 const chrome = tool.findChrome();

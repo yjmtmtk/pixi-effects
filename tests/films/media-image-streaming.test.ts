@@ -1,5 +1,10 @@
 // @vitest-environment node
 import { it, expect } from 'vitest';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { runFilms, withFilm, pictureFrames } from './support/withFilm';
 
 // Media: photos streamed under imageMemory. n photos of 64 x 64 (16 KB decoded each), one flat colour each, one image layer per photo,
@@ -1307,4 +1312,51 @@ runFilms('Media: rebuild({ assets }), the review round', () => {
     expect(r.stats).toBeNull();
     expect(r.logs.filter((l: string) => /^(unhandled|uncaught)/.test(l))).toEqual([]);
   }, 120_000);
+});
+
+// `check` prints one images line (docs/superpowers/specs/2026-11-29-image-streaming-design.md §1 and §5): when the photos stream, how many,
+// their total if all were loaded, the budget and where it came from, how many stream, the most loaded at once and when, and the kept-loaded
+// ones with their reason; under the budget nothing (the 192 KB of this film would not stream on a phone either).
+const checkRoot = resolve(__dirname, '../..');
+async function check(query: string): Promise<{ code: number; stdout: string; report: any }> {
+  const out = mkdtempSync(join(tmpdir(), 'streaming-check-'));
+  let stdout = '';
+  const args = [join(checkRoot, 'ai/tools/check.mjs'), join(checkRoot, 'tests/films/media-image-streaming.html'), '--no-export', '--frames', '4', '--out', out, '--timeout', '120', ...(query ? ['--query', query] : [])];
+  const code = await promisify(execFile)('node', args, { timeout: 150_000 })
+    .then((r) => { stdout = r.stdout; return 0; }, (e: any) => { stdout = e.stdout ?? ''; return e.code as number; });
+  return { code, stdout, report: JSON.parse(readFileSync(join(out, 'report.json'), 'utf8')) };
+}
+
+runFilms('check: the images line', () => {
+  it('imageMemory 0.05 (3 of the 12 photos): the line says the 12 photos, the written budget, that 12 stream and the most at once', async () => {
+    const r = await check('mem=0.05');
+    expect(r.code, r.stdout).toBe(0);
+    // the three photos decoded at init are the most ever loaded (the budget holds three), reached before any frame was prepared: no time
+    expect(r.stdout).toContain('\n  images    12 photos, 192 KB if all loaded · imageMemory 0.05 MB (written): 12 stream, at most 48 KB at once\n');
+    expect(r.report.images).toMatchObject({ streaming: true, from: 'written', streamed: 12 });
+  }, 200_000);
+
+  it('six photos on screen at once over the budget: the most at once is over it, with its time, and the warning is a problem', async () => {
+    const r = await check('atonce=1&mem=0.05');
+    expect(r.code).toBe(1);
+    const m = /\n {2}images {4}12 photos, 192 KB if all loaded · imageMemory 0\.05 MB \(written\): 12 stream, at most (\d+) KB at once \(at ([\d.]+) s\)\n/.exec(r.stdout);
+    expect(m, r.stdout).not.toBeNull();
+    expect(Number(m![1])).toBeGreaterThanOrEqual(6 * 16);                       // the six on screen together, at least
+    expect(r.report.images.peakBytes).toBe(Number(m![1]) * 1024);
+    expect(r.report.logs.some((l: string) => /6 images are on screen at once/.test(l))).toBe(true);
+  }, 200_000);
+
+  it('three photos kept loaded: the line names each with its reason', async () => {
+    const r = await check('pins=1&mem=0.1');
+    expect(r.stdout).toMatch(/\n {2}images {4}12 photos, 192 KB if all loaded · imageMemory 0\.1 MB \(written\): 9 stream, at most [\d.]+ KB at once[^\n]* · kept loaded: [^\n]*\n/);
+    const kept = /kept loaded: ([^\n]*)/.exec(r.stdout)![1];
+    expect(kept.split(/, (?=p\d)/).sort()).toEqual(['p1 (inside a composition with its own time)', 'p2 (a luma map)', 'p3 (read by scene2d)']);
+  }, 200_000);
+
+  it('without imageMemory (the desktop default) the 192 KB do not stream, here or on a phone: no images line', async () => {
+    const r = await check('');
+    expect(r.code, r.stdout).toBe(0);
+    expect(r.stdout).toContain('  loading   ');
+    expect(r.stdout).not.toMatch(/\n {2}images /);
+  }, 200_000);
 });

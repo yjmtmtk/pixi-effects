@@ -65,6 +65,44 @@ export function formatLoadStages(stages) {
   return names.map(k => `${k} ${sec(stages[k])}${k === slowest ? ' (slowest)' : ''}`).join(' · ');
 }
 
+/** Megabytes of photos a phone or a tablet keeps loaded when `imageMemory` is not written (the library's DEFAULT_IMAGE_MEMORY.mobile). */
+export const PHONE_IMAGE_MEMORY = 384;
+
+/** A size of decoded photos: KB below a megabyte, then as the library's warnings write it (two figures below 10 MB, GB with one decimal). */
+function photoSize(bytes) {
+  const MB = 1024 * 1024;
+  if (bytes < MB) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (bytes >= 1024 * MB) return `${(bytes / (1024 * MB)).toFixed(1)} GB`;
+  const mb = bytes / MB;
+  return `${mb < 10 ? Number(mb.toPrecision(2)) : Math.round(mb)} MB`;
+}
+
+/**
+ * The images line from `movie.imageStats`, or null when there is nothing to say. When the photos stream: how many, their total if all were
+ * loaded, the budget and where it came from, how many stream, the most loaded at once and when, and the kept-loaded ones with their reason.
+ * When they do not stream under this desktop's default but would on a phone, that; otherwise null.
+ */
+export function formatImages(stats) {
+  if (!stats) return null;
+  if (!stats.streaming) {
+    if (stats.from !== 'desktop' || stats.totalBytes <= PHONE_IMAGE_MEMORY * 1024 * 1024) return null;
+    return `${photoSize(stats.totalBytes)} of photos: under this desktop's ${stats.budgetMB} MB; on a phone (${PHONE_IMAGE_MEMORY} MB) they load near their turn`;
+  }
+  const pinned = stats.pinned ?? [];
+  const photos = stats.streamed + pinned.filter(p => p.reason !== 'not a photo format').length;
+  const from = stats.from === 'written' ? 'written' : stats.from === 'mobile' ? 'phone default' : 'desktop default';
+  const when = stats.peakAt == null ? '' : ` (at ${Number(stats.peakAt.toFixed(2))} s)`;
+  let line = `${photos} photo${photos === 1 ? '' : 's'}, ${photoSize(stats.totalBytes)} if all loaded · imageMemory ${stats.budgetMB} MB (${from}): `
+    + `${stats.streamed} stream, at most ${photoSize(stats.peakBytes)} at once${when}`;
+  if (pinned.length) {
+    const byReason = new Map();
+    for (const p of pinned) byReason.set(p.reason, [...(byReason.get(p.reason) ?? []), p.name]);
+    const names = list => list.length > 6 ? `${list.slice(0, 6).join(', ')} and ${list.length - 6} more` : list.join(', ');
+    line += ` · kept loaded: ${[...byReason].map(([reason, list]) => `${names(list)} (${reason})`).join(', ')}`;
+  }
+  return line;
+}
+
 /**
  * Chrome / Chromium executable: $CHROME_PATH (the name chrome-launcher and Lighthouse read), then the usual install paths. Null if none is found.
  * The old name CHROME is not read: when it is set without CHROME_PATH, `say` gets one line with the new name.
@@ -751,6 +789,8 @@ export async function runCheck(opts, log = console.log) {
       report.logs.push(...fresh);
       report.problems.push(`${fresh.length} more console warning(s) / error(s) while the page was built at the other size(s) — each says what to change`);
     }
+    // the photos over imageMemory: read after the reviews, the sheets and the export walked the timeline, so the most loaded at once is known
+    report.images = await cdp.eval('(window.movie && window.movie.imageStats) || null').catch(() => null);
     // --do: real clicks, hovers, drags and keys on the page, last (they change what the page shows and remembers)
     if (opts.do.length) {
       report.steps = await runSteps(cdp, opts.do, outDir, { width: info.width, height: info.height }, consoleLines, report.logs);
@@ -970,6 +1010,8 @@ function finish(report, outDir, log) {
   if (report.ready) L.push(`  page      ready in ${report.readySeconds} s · ${report.width}×${report.height} · ${report.frameRate} fps · ${report.totalFrames} frames (${report.duration} s)${report.hasAudio ? ' · audio' : ''}${report.backend ? ` · ${report.backend}` : ''}`);
   else L.push('  page      NOT READY');
   if (report.loadStages) L.push(`  loading   ${formatLoadStages(report.loadStages)}`);
+  const images = formatImages(report.images);
+  if (images) L.push(`  images    ${images}`);
   if (report.vars && Object.keys(report.vars).length) L.push(`  vars      ${Object.entries(report.vars).map(([k, v]) => `${k}=${typeof v === 'string' && v.length > 40 ? v.slice(0, 37) + '…' : v}`).join(', ')}${report.rebuilt ? ' (after --var / --size: the page was built again)' : ''}`);
   L.push(`  warnings  ${report.logs?.length ? report.logs.length + ' — ' + report.logs.slice(0, 5).map(l => l.length > 220 ? l.slice(0, 217) + '…' : l).join('\n            ') + (report.logs.length > 5 ? `\n            … ${report.logs.length - 5} more (report.json)` : '') : 'none'}`);
   if (report.inspect) {
