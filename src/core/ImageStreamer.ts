@@ -195,6 +195,10 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
    * Makes every pinned photo and every photo on screen at `t` resident, then releases the least recently needed
    * until the budget holds, then starts the photos of the next `lead` seconds that fit. Nothing needed at
    * `protectAt` is released.
+   *
+   * The caller's part: draw the frame of a resolved prepare before it starts another prepare (or a `startAhead`),
+   * or do not draw that frame at all. A prepare started later may release its photos (Movie keeps
+   * "prepare, video frames, draw" in that order).
    */
   async prepare(t: number, protectAt?: number): Promise<void> {
     if (this.destroyed) return;
@@ -259,6 +263,8 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
    * Starts the loads of the photos on screen at `t` without waiting for them, as ahead loads: each may release the
    * least recently needed photos, never those on screen at `protectAt` (the playhead) or the last frame made ready,
    * and is skipped when it still does not fit.
+   *
+   * It may release photos, like a prepare: call it only once the frame of the last resolved prepare is drawn (or will not be).
    */
   startAhead(t: number, protectAt?: number): void {
     if (this.destroyed) return;
