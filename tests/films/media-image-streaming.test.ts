@@ -166,7 +166,7 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
     expect(r.ticks.at(-1)).toBe(13);
   }, 120_000);
 
-  it('two inits at once (the second a task later), the first over its budget (it caches nothing): the second decodes its own photos and draws them, no warning', async () => {
+  it('the second init one task after the first, the first over its budget (it caches nothing): the second decodes its own photos and draws them, no warning', async () => {
     for (const src of ['', '&src=blob']) {
       const r = await withFilm('media-image-streaming', async f => f.eval<any>(`(async () => {
         const two = [];
@@ -181,6 +181,13 @@ runFilms('Media: photos load whole under imageMemory, and are measured and strea
       expect(r.cached, src).toBe(true);
       expect(r.same, src).toBe(false);
       expect(new Set(r.two.map((c: Rgb) => c.join(','))).size, `${src}: the second movie shows its 12 photos`).toBe(12);
+    }
+  }, 120_000);
+
+  it('a photo a second movie took from the first stays loadable by name after the first is destroyed (Assets.unload, then Assets.load)', async () => {
+    for (const src of ['', '&src=blob']) {
+      const r = await withFilm('media-image-streaming', f => f.eval<any>(`reloadAfterDestroy('p3')`), { query: `two=1${src}` });
+      expect(r, src).toEqual({ texture: true, width: 64, logs: [] });
     }
   }, 120_000);
 

@@ -9,7 +9,7 @@
        junk (as data, but p0 is a Blob of type application/octet-stream: init fails). ?sound=bloburl adds tests/films/media/tone.wav (1 s) as a
        blob URL and an audio layer that plays it. ?typo=1 writes imageMemroy (misspelt). ?missing=1 makes p0 a URL the film server answers 404. ?two=1 inits a second movie with the same assets on #second
        (colour2At(frame)), after the first; &together=1 starts both inits in the same task (&later=1: the second
-       one task later); sameSprites() says whether both show the same texture for every photo. ?addthrows=p5 makes Assets.add throw for that name (a failure half way
+       one task later); reloadAfterDestroy(name) destroys the first movie, then unloads and loads that name; sameSprites() says whether both show the same texture for every photo. ?addthrows=p5 makes Assets.add throw for that name (a failure half way
        through putting the photos in Assets). ?svgs=1 puts two SVGs given as blob: URLs ('sa', 'sb') before the photos. ?json=1 adds tests/films/media/data.json as 'data'. ?dup=1 adds p0's file again as 'again'. ?other=1 adds an SVG ('logo') and
        tests/films/assets/green.mp4 ('clip'), both as Blobs, that no layer shows.
        The page gives the test colourAt(frame) (the centre pixel of the snapshot, [r, g, b]), colours() (colourAt of every frame), stats()
@@ -87,6 +87,9 @@
       else { await first; if (second) await secondInit(); }
       // whether the two movies' image layers show one texture each photo (the cache won) or textures of their own
       if (second) window.sameSprites = () => movie._rootSequence._children.every((c, i) => c.target.texture === second._rootSequence._children[i].target.texture);
+      // destroy the first movie, then what page code may do with a name: unload it and load it again (a Blob photo: from its object URL)
+      if (second) window.reloadAfterDestroy = async (name) => { await movie.destroy(); await Assets.unload(name);
+        const t = await Assets.load(name); return { texture: t instanceof Texture && !t.destroyed, width: t?.width, logs: window.__logs }; };
       if (second) window.colour2At = async (frame) => { const img = await second.snapshot(frame, { as: 'imageData' }); const i = (90 * img.width + 160) * 4; return [img.data[i], img.data[i + 1], img.data[i + 2]]; };
       window.colourAt = async (frame) => { const img = await movie.snapshot(frame, { as: 'imageData' }); const i = (90 * img.width + 160) * 4; return [img.data[i], img.data[i + 1], img.data[i + 2]]; };
       window.colours = async () => { const out = []; for (let f = 0; f < movie.totalFrames; f++) out.push(await colourAt(f)); return out; };
