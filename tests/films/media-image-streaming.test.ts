@@ -1168,23 +1168,49 @@ runFilms('Media: rebuild({ assets }), the review round', () => {
     expect(r.logs).toEqual([]);
   }, 120_000);
 
-  it('switching between two compositions of the same list (photos 0 to 5, then 6 to 11, and back) holds no photo in Assets and stays within imageMemory', async () => {
+  it('switching between two compositions of the same list (photos 0 to 5, then 6 to 11, and back) draws each, holds no photo in Assets and stays within imageMemory', async () => {
+    // A is photos 0 to 5 at their times; B is photos 6 to 11 at the times of 0 to 5: the film of 6 photos with the hues of 6 to 11
+    const wantA = await reference('n=6&dur=6');
+    const wantB = await reference(`n=6&dur=6&${[0, 1, 2, 3, 4, 5].map(i => `hue=${i}:${(i + 6) * 30}`).join('&')}`);
+    const frames = [0, 7, 22, 37, 52, 67, 82, 100, 150];
     const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
       const a = { layers: __composition.layers.slice(0, 6) }, b = { layers: __composition.layers.slice(6, 12).map((l, i) => ({ ...l, at: i * 0.5 })) };
       const out = [];
-      for (const c of [b, a, b, a]) {
+      for (const [which, c] of [['B', b], ['A', a], ['B', b], ['A', a]]) {
         await movie.rebuild({ assets: __assets, composition: c });
-        for (const fr of [0, 20, 40, 60, 80]) await movie.gotoFrame(fr);
+        const pics = await framesAt(${JSON.stringify(frames)});
         const s = stats();
-        out.push({ inAssets: __assets.filter(x => hasAsset(x.name)).length, held: s.residentBytes + s.reservedBytes, pinned: s.pinned.length });
+        out.push({ which, pics, inAssets: __assets.filter(x => hasAsset(x.name)).length, held: s.residentBytes + s.reservedBytes, pinned: s.pinned.length });
       }
       return { out, logs: window.__logs };
     })()`), { query: 'mem=0.05' });
-    for (const o of r.out) {
+    for (const [i, o] of r.out.entries()) {
+      expectFrames(o.pics, frames, o.which === 'A' ? wantA : wantB, `switch ${i + 1} (${o.which})`);
       expect(o.inAssets).toBe(0);
       expect(o.pinned).toBe(0);
       expect(o.held).toBeLessThanOrEqual(MEM);
     }
+    expect(r.logs).toEqual([]);
+  }, 300_000);
+
+  it('a rebuild whose photos start to stream keeps the decoded pictures of the photos the new tree shows first: they are not loaded again at their turn', async () => {
+    // init: photos 0 to 3 under 0.09 MB (5 photos); the rebuild adds 4 and 5 (over it, both decoded and resident) and shows 4, 5 at 0 s and
+    // 2, 3 at 4 s; 0 and 1 come before them in the list and no layer shows them. Room is left for three of the four kept pictures.
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const cover = { scale: 'cover' };
+      const layers = [['p4', 0], ['p5', 0.5], ['p2', 4], ['p3', 4.5]].map(([asset, at]) => ({ type: 'image', asset, at, duration: 0.5, initial: cover }));
+      const r = await rebuildWith(6, { composition: { layers } });
+      const resident = residents().resident, before = ['p2', 'p3'].map(fetches);
+      await movie.gotoFrame(125);
+      await movie.gotoFrame(140);
+      const after = ['p2', 'p3'].map(fetches);
+      return { r, streaming: stats().streaming, resident, fetched: after.map((n, i) => n - before[i]), logs: window.__logs };
+    })()`), { query: 'n=4&dur=6&mem=0.09' });
+    expect(r.r.error).toBeNull();
+    expect(r.streaming).toBe(true);
+    expect(r.resident).toEqual(expect.arrayContaining(['p2', 'p3', 'p4', 'p5']));
+    expect(r.resident, 'the photo no layer shows that came last has no room').not.toContain('p1');
+    expect(r.fetched, 'p2 and p3 are not loaded again at their turn').toEqual([0, 0]);
     expect(r.logs).toEqual([]);
   }, 120_000);
 

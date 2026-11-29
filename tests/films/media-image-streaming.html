@@ -221,7 +221,7 @@
       window.fetches = (name) => { const a = assets.find(x => x.name === name); return typeof a.src === 'string' ? (window.__fetched.get(a.src) ?? 0) : null; };
       window.sleep = (ms) => new Promise(r => setTimeout(r, ms));
       // movie.rebuild({ assets, composition }) with the first k photos (the assets that are not photos kept, as init has them), and the
-      // composition of opts.layers photos (default k). opts.replace: { p0: hue } gives that photo a new source of that colour; opts.extras
+      // composition of opts.layers photos (default k; opts.composition: that composition instead). opts.replace: { p0: hue } gives that photo a new source of that colour; opts.extras
       // false: the photos alone; opts.sound: adds 'tone' (tests/films/media/tone.wav as a blob URL) and its audio layer
       const photosAt = assets.findIndex(a => a.name === 'p0'), extrasBefore = assets.slice(0, photosAt), extrasAfter = assets.slice(photosAt + n);
       window.rebuildWith = async (k, opts = {}) => {
@@ -232,7 +232,7 @@
         if (opts.sound) after.push({ name: 'tone', src: await toneUrl() });
         const sound = after.some(a => a.name === 'tone');
         try {
-          const report = await movie.rebuild({ assets: [...(keep ? extrasBefore : []), ...photos, ...after], composition: compose(opts.layers ?? k, sound, opts.late !== false && q.has('late')) });
+          const report = await movie.rebuild({ assets: [...(keep ? extrasBefore : []), ...photos, ...after], composition: opts.composition ?? compose(opts.layers ?? k, sound, opts.late !== false && q.has('late')) });
           return { report, error: null };
         } catch (e) { return { report: null, error: String(e && e.message || e) }; }
       };

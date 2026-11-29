@@ -876,7 +876,8 @@ export class Movie {
           // the old tree is gone: what the new list does not have is let go
           const done = staged;
           staged = null;
-          safeRun(() => done.commit());
+          const shown = new Set([...collectImageUses(sequence).map(u => u.asset), ...collectImagePins(sequence).keys()]);
+          safeRun(() => done.commit(shown));
           this._reserveWhole();
         }
         this._vars = vars;

@@ -683,8 +683,11 @@ export interface AssetChange {
   retired: Map<string, string>;
   /** How the new tree finds its assets (the new list; after the commit, the movie's list as every tree finds it). */
   lookup: AssetLookup;
-  /** Once the new tree is on stage and the old one is destroyed: the state is the new list's, then what it does not have is let go. */
-  commit(): void;
+  /**
+   * Once the new tree is on stage and the old one is destroyed: the state is the new list's, then what it does not have is let go. `shown`:
+   * the photos a layer of the new tree shows or keeps loaded (when the photos start to stream, their pictures move into the streamer first).
+   */
+  commit(shown?: ReadonlySet<string>): void;
   /** The rebuild failed: every asset is as it was. */
   rollback(): void;
 }
@@ -876,7 +879,7 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
     const pending = lookupOver(() => next, () => streamer, () => null, new Set(removed)), live = lookupOf(state);
     const lookup: AssetLookup = { get: name => (committed ? live : pending).get(name), names: () => (committed ? live : pending).names(), missing: name => (committed ? live : pending).missing(name) };
 
-    const commit = () => {
+    const commit = (shown: ReadonlySet<string> = new Set()) => {
       // the state of the new list first: a release below that throws leaves the state right
       const old = state.held;
       const goneUrls = new Set(removed.flatMap(name => old.get(name)!.other?.made ?? []));
@@ -923,8 +926,10 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
       }
       if (fresh) {
         // the kept photos leave Assets for the streamer (shown by a layer or not: a streamed photo is not in Assets): the picture already
-        // decoded goes with them while it fits, when this library put it there and no other movie shows it (else the streamer loads its own)
-        for (const [name, h] of next) safely(() => {
+        // decoded goes with them while it fits, when this library put it there and no other movie shows it (else the streamer loads its own).
+        // Those the new tree shows go first, so a photo no layer shows does not take the room of one that would be loaded again at its turn.
+        const kept = [...next].filter(([name]) => shown.has(name)).concat([...next].filter(([name]) => !shown.has(name)));
+        for (const [name, h] of kept) safely(() => {
           const texture = h.photo?.texture;
           if (!texture) return;   // added: streamed already
           h.photo!.texture = null;
