@@ -1,0 +1,72 @@
+// The memory budget for photos (movie.init({ imageMemory })) and what kind of file an asset is.
+// Pure: no pixi.js here, so a unit test and the checker can import it.
+
+export type DeviceClass = 'desktop' | 'mobile';
+
+type NavigatorLike = Pick<Navigator, 'userAgent' | 'platform' | 'maxTouchPoints'> & { userAgentData?: { mobile?: boolean } };
+
+/** The sound files the library names in its sentences. */
+export const AUDIO_FORMATS = 'mp3, wav, ogg, m4a, flac or opus';
+
+export const MB = 1024 * 1024;
+
+/** Megabytes of decoded photos kept at once when `imageMemory` is not written. */
+export const DEFAULT_IMAGE_MEMORY: Record<DeviceClass, number> = { desktop: 1024, mobile: 384 };
+
+/** A phone or a tablet, from what the browser says about itself (an iPad asking for the desktop site shows as a touch Mac). */
+export function deviceClass(nav: NavigatorLike | undefined = (globalThis as { navigator?: NavigatorLike }).navigator): DeviceClass {
+  if (!nav) return 'desktop';
+  if (nav.userAgentData?.mobile === true) return 'mobile';
+  if (/iPhone|iPad|iPod|Android|Mobile/i.test(nav.userAgent ?? '')) return 'mobile';
+  if (nav.platform === 'MacIntel' && (nav.maxTouchPoints ?? 0) > 1) return 'mobile';
+  return 'desktop';
+}
+
+/** The budget in megabytes and where it came from. Anything written other than a number above 0 stops the movie. */
+export function resolveImageMemory(option: unknown, nav?: NavigatorLike): { mb: number; from: 'written' | DeviceClass } {
+  if (option === undefined) {
+    const from = deviceClass(nav);
+    return { mb: DEFAULT_IMAGE_MEMORY[from], from };
+  }
+  if (typeof option !== 'number' || !Number.isFinite(option) || option <= 0) {
+    throw new Error(`pixi-effects: movie.init(): imageMemory is megabytes, a number above 0 (imageMemory: 512), got ${JSON.stringify(option)}`);
+  }
+  return { mb: option, from: 'written' };
+}
+
+/** `photo` is a picture the budget counts; `image` is any other picture (svg, ktx2). */
+export type AssetKind = 'photo' | 'image' | 'sound' | 'video';
+
+const PHOTO_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'bmp']);
+const IMAGE_EXT = new Set(['svg', 'ktx2']);
+const SOUND_EXT = new Set(['mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac', 'opus']);
+const VIDEO_EXT = new Set(['mp4', 'webm', 'mov', 'mkv']);
+
+/** The kind a MIME type says; `null` when it says none we know. */
+export function kindFromMime(mime: string): AssetKind | null {
+  const m = mime.trim().toLowerCase();
+  if (m.startsWith('image/')) return /^image\/(png|jpeg|webp|avif|gif|bmp)$/.test(m) ? 'photo' : 'image';
+  if (m.startsWith('audio/') || m === 'application/ogg') return 'sound';
+  if (m.startsWith('video/')) return 'video';
+  return null;
+}
+
+/** The kind a name or URL says: the MIME of a data URL, else the extension (a query or a hash after it is allowed). A `blob:` URL or an unknown extension is `null`. */
+export function kindFromName(src: string): AssetKind | null {
+  if (src.startsWith('data:')) return kindFromMime(/^data:([^;,]*)/.exec(src)?.[1] ?? '');
+  if (src.startsWith('blob:')) return null;
+  const ext = /\.([a-z0-9]+)(?:[?#].*)?$/i.exec(src)?.[1].toLowerCase();
+  if (!ext) return null;
+  if (PHOTO_EXT.has(ext)) return 'photo';
+  if (IMAGE_EXT.has(ext)) return 'image';
+  if (SOUND_EXT.has(ext)) return 'sound';
+  if (VIDEO_EXT.has(ext)) return 'video';
+  return null;
+}
+
+export function unknownKindMessage(name: string, mime: string): string {
+  return `pixi-effects: asset "${name}": could not tell what kind of file it is (MIME "${mime}"); use a picture (png, jpg, webp, avif, gif, bmp, svg), a sound (${AUDIO_FORMATS}) or a video (mp4, webm, mov, mkv)`;
+}
+
+/** What a decoded photo holds in memory: 4 bytes a pixel. */
+export const photoBytes = (w: number, h: number): number => w * h * 4;
