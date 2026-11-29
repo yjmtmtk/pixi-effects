@@ -14,6 +14,12 @@ interface Fake {
 function image(asset: string, start: number, end: number, extra: Partial<Fake['spec']> = {}, more: Partial<Fake> = {}): Fake {
   return { spec: { type: 'image', asset, duration: end - start, ...extra }, absoluteStart: start, duration: end - start, ...more };
 }
+/** A built layer whose spec has no `duration`: the sequence got its parent's length at build and is bound to the timeline. */
+function imageWithoutDuration(asset: string, start: number, end: number, name?: string): Fake {
+  const seq = image(asset, start, end, name ? { name } : {});
+  delete seq.spec.duration;
+  return seq;
+}
 function group(children: Fake[], clocked = false): Fake {
   return { spec: { type: 'composition' }, absoluteStart: 0, duration: 10, _children: children, localClock: () => (clocked ? () => 0 : null) };
 }
@@ -56,9 +62,11 @@ describe('collectImageUses', () => {
   });
 
   it('marks a layer without a duration', () => {
-    const root = group([image('a', 0, 4, { duration: undefined })]);
-    expect(uses(root)[0].noDuration).toBe(true);
-    expect(uses(root)[0].end).toBe(4);
+    const root = group([imageWithoutDuration('a', 0, 4)]);
+    const use = uses(root)[0];
+    expect(use.noDuration).toBe(true);
+    expect(use.unplaced).toBe(false);
+    expect(use.end).toBe(4);
   });
 });
 
@@ -119,8 +127,10 @@ describe('planImages', () => {
   });
 
   it('lists the layers without a duration under their asset', () => {
-    const plan = planImages(uses(group([image('a', 0, 4, { duration: undefined, name: 'bg' }), image('a', 0, 4, { duration: undefined }), image('b', 0, 1)])));
+    const plan = planImages(uses(group([imageWithoutDuration('a', 0, 4, 'bg'), imageWithoutDuration('a', 0, 4), image('b', 0, 1)])));
     expect(plan.noDuration.get('a')).toEqual(['layer "bg"', 'unnamed image layer']);
+    expect(plan.pinned.has('a')).toBe(false);
+    expect(plan.intervals.get('a')).toEqual([[0, 4], [0, 4]]);
     expect(plan.noDuration.has('b')).toBe(false);
   });
 });
