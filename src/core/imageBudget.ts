@@ -66,8 +66,10 @@ export function kindFromName(src: string): AssetKind | null {
   return null;
 }
 
-export function unknownKindMessage(name: string, mime: string): string {
-  return `pixi-effects: asset "${name}": could not tell what kind of file it is (MIME "${mime}"); use a picture (png, jpg, webp, avif, gif, bmp, svg), a sound (${AUDIO_FORMATS}) or a video (mp4, webm, mov, mkv)`;
+/** The sentence an asset of a kind the library cannot use stops init with; `src`, when it is a URL, is named too (a data URL by its type only). */
+export function unknownKindMessage(name: string, mime: string, src?: string): string {
+  const file = src === undefined ? '' : ` (${src.startsWith('data:') ? `${src.slice(0, src.indexOf(',') + 1)}…` : src})`;
+  return `pixi-effects: asset "${name}"${file}: could not tell what kind of file it is (MIME "${mime}"); use a picture (png, jpg, webp, avif, gif, bmp, svg), a sound (${AUDIO_FORMATS}) or a video (mp4, webm, mov, mkv)`;
 }
 
 /** What a decoded photo holds in memory: 4 bytes a pixel. */

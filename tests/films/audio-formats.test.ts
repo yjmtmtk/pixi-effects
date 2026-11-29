@@ -4,7 +4,7 @@ import { runFilms, withFilm } from './support/withFilm';
 
 // An audio layer plays a movie asset in every format a browser decodes, not only mp3 and wav: an .ogg was taken by PixiJS's video loader and played
 // nothing, with no warning; .m4a, .flac and .opus had no loader and failed with "Cannot read properties of null". A file that is not sound is said
-// in a sentence that names the asset and the formats.
+// in a sentence that names the asset, its file, its MIME and the formats.
 const FORMATS = ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'opus'];
 
 runFilms('audio formats: an audio asset in any format the browser decodes', () => {
@@ -23,7 +23,8 @@ runFilms('audio formats: an audio asset in any format the browser decodes', () =
   it('a file that is not sound stops init with the asset, its file and the formats', async () => {
     await withFilm('audio-formats', async (film) => {
       const error = await film.eval<string | null>('window.__error ?? null');
-      expect(error).toMatch(/audio asset "tone".*media\/tone\.txt/);
+      // its name says no kind and its MIME (text/plain) is none the library takes: init stops before any layer reads it
+      expect(error).toMatch(/asset "tone" \(media\/tone\.txt\): could not tell what kind of file it is \(MIME "text\/plain/);
       expect(error).toMatch(/mp3, wav, ogg, m4a, flac/);
     }, { query: 'src=media/tone.txt' });
   }, 120_000);

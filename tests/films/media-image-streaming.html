@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8" /><title>film · photos streamed under imageMemory</title></head>
+<body style="margin:0">
+  <!-- Test film (tests/films/media-image-streaming.test.ts): n photos (?n=, default 12), each a 64 x 64 PNG of one flat colour hsl(i*30, 80%, 50%)
+       made here from a canvas, one image layer per photo at i * 0.5 s for 0.5 s, covering the 320 x 180 canvas; 30 fps, n * 0.5 s long.
+       ?mem= is movie.init({ imageMemory }) (0.05 MB holds 3 photos of 16 KB). ?src= says how each photo is given: data (a data URI, the default),
+       blob (a Blob of type image/png), bloburl (URL.createObjectURL of that Blob), file (a File named 'photo', no extension, type image/png),
+       junk (as data, but p0 is a Blob of type application/octet-stream: init fails). ?sound=bloburl adds tests/films/media/tone.wav (1 s) as a
+       blob URL and an audio layer that plays it. ?typo=1 writes imageMemroy (misspelt). ?dup=1 adds p0's file again as 'again'. ?other=1 adds an SVG ('logo') and
+       tests/films/assets/green.mp4 ('clip'), both as Blobs, that no layer shows.
+       The page gives the test colourAt(frame) (the centre pixel of the snapshot, [r, g, b]), colours() (colourAt of every frame), stats()
+       (movie.imageStats), hasAsset(name) (Assets.get would give a texture), toneSeconds (the length of the sound asset), clipSeconds (the video's), sameTexture ('again' and 'p0' are one texture in Assets), afterDestroy() (with ?other=1), __assetTicks (`loaded` of each loadprogress event of the
+       assets stage) and __error (what init threw). -->
+  <canvas id="stage" width="320" height="180"></canvas>
+  <script>
+    window.__logs = [];
+    for (const k of ['warn', 'error']) { const o = console[k].bind(console); console[k] = (...a) => { window.__logs.push(k + ': ' + a.map(x => (x && x.message) || String(x)).join(' ')); o(...a); }; }
+    window.addEventListener('error', e => window.__logs.push('uncaught: ' + e.message));
+  </script>
+  <script type="importmap">{ "imports": {
+    "pixi.js": "https://esm.sh/pixi.js@8.23.0?bundle-deps", "mediabunny": "https://esm.sh/mediabunny@1.61.3" } }</script>
+  <script type="module">
+    import { Movie } from '../../dist/index.js';
+    import { Assets, Cache, Texture } from 'pixi.js';
+    const q = new URLSearchParams(location.search);
+    const n = Number(q.get('n') ?? 12);
+    const how = q.get('src') ?? 'data';
+    const photo = (i) => { const c = document.createElement('canvas'); c.width = 64; c.height = 64; const g = c.getContext('2d'); g.fillStyle = `hsl(${i * 30}, 80%, 50%)`; g.fillRect(0, 0, 64, 64); return c; };
+    const blobOf = (c) => new Promise(r => c.toBlob(r, 'image/png'));
+    const assets = [];
+    for (let i = 0; i < n; i++) {
+      const c = photo(i);
+      let src = c.toDataURL('image/png');
+      if (how === 'blob') src = await blobOf(c);
+      if (how === 'bloburl') src = URL.createObjectURL(await blobOf(c));
+      if (how === 'file') src = new File([await blobOf(c)], 'photo', { type: 'image/png' });
+      if (how === 'junk' && i === 0) src = new Blob(['x'], { type: 'application/octet-stream' });
+      assets.push({ name: `p${i}`, src });
+    }
+    const layers = assets.map((a, i) => ({ type: 'image', name: `photo ${i}`, asset: a.name, at: i * 0.5, duration: 0.5, initial: { scale: 'cover' } }));
+    if (q.get('sound') === 'bloburl') {
+      const tone = await (await fetch('media/tone.wav')).blob();
+      assets.push({ name: 'tone', src: URL.createObjectURL(tone) });
+      layers.push({ type: 'audio', name: 'tone', asset: 'tone' });
+    }
+    if (q.has('dup')) assets.push({ name: 'again', src: assets[0].src });   // p0's file under a second name, no layer showing it
+    if (q.has('other')) {
+      // a picture that is not a photo (an SVG) and a video, both as Blobs, no layer showing them: loaded whole through Assets
+      assets.push({ name: 'logo', src: new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#fff"/></svg>'], { type: 'image/svg+xml' }) });
+      assets.push({ name: 'clip', src: await (await fetch('assets/green.mp4')).blob() });
+    }
+    const movie = new Movie();
+    window.movie = movie;
+    window.__assetTicks = [];
+    movie.on('loadprogress', e => { if (e.stage === 'assets') window.__assetTicks.push(e.loaded); });
+    try {
+      await movie.init({
+        canvas: document.getElementById('stage'), width: 320, height: 180, duration: n * 0.5, frameRate: 30, background: '#000000',
+        ...(q.has('mem') ? { imageMemory: Number(q.get('mem')) } : {}),
+        ...(q.has('typo') ? { imageMemroy: 0.05 } : {}),
+        assets, composition: { layers },
+      });
+      window.colourAt = async (frame) => { const img = await movie.snapshot(frame, { as: 'imageData' }); const i = (90 * img.width + 160) * 4; return [img.data[i], img.data[i + 1], img.data[i + 2]]; };
+      window.colours = async () => { const out = []; for (let f = 0; f < movie.totalFrames; f++) out.push(await colourAt(f)); return out; };
+      window.stats = () => movie.imageStats;
+      window.hasAsset = (name) => Cache.has(name) && Cache.get(name) instanceof Texture;   // Assets.get of a missing name warns: asked through the cache
+      window.toneSeconds = Cache.has('tone') ? Cache.get('tone').duration : null;
+      window.sameTexture = Cache.has('again') && Cache.get('again') === Cache.get('p0');
+      window.clipSeconds = Cache.has('clip') ? Cache.get('clip').videoDuration : null;
+      // the object URL made for the SVG's Blob, then destroy(): whether that URL still answers, and what the movie says of its photos then
+      window.afterDestroy = async () => { const url = Assets.resolver.resolve('logo').src;
+        const answered = await fetch(url).then(() => true, () => false); await movie.destroy();
+        const answers = await fetch(url).then(() => true, () => false); return { url, answered, answers, memory: movie.imageMemory, stats: movie.imageStats }; };
+    } catch (e) { window.__error = String(e && e.message || e); }
+    window.__ready = true;
+  </script>
+</body>
+</html>

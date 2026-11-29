@@ -238,6 +238,35 @@ describe('ImageStreamer', () => {
     await expect(p).rejects.toThrow('pixi-effects: image asset "a" (data:image/png;base64,…) could not be loaded: broken');
   });
 
+  it('loads a photo given as a Blob from that Blob, each time it is needed again, and names it in the failure sentence', async () => {
+    const f = fakeOps(true);
+    const s = new ImageStreamer<Tex, Src>(f.ops, 40_000, { warn: vi.fn(), budgetMB: 1, lead: 0 });
+    const blob = new Blob(['a'], { type: 'image/png' });
+    s.add('a', blob, { width: 100, height: 100 });
+    s.add('b', 'b.png', { width: 100, height: 100 });
+    s.setPlan(planImages([use('a', 0, 1), use('b', 2, 3)]));
+    await s.prepare(0.5);
+    await s.prepare(2.5);                                          // b takes a's place (the budget holds one)
+    await s.prepare(0.5);
+    expect(f.loads.filter(x => x === blob as unknown)).toHaveLength(2);
+    expect(f.loads).toHaveLength(3);
+
+    const g = fakeOps();
+    const t = new ImageStreamer<Tex, Src>(g.ops, 80_000, { warn: vi.fn(), budgetMB: 1 });
+    const file = new File(['x'], 'holiday.jpg', { type: 'image/jpeg' });
+    t.add('blob', blob, { width: 100, height: 100 });
+    t.add('file', file, { width: 100, height: 100 });
+    t.setPlan(planImages([use('blob', 0, 1), use('file', 0, 1)]));
+    const p = t.prepare(0.5);
+    await settle();
+    g.fail(blob as never, 'broken');
+    await expect(p).rejects.toThrow('pixi-effects: image asset "blob" (a Blob of type image/png) could not be loaded: broken');
+    const q = t.prepare(0.5);
+    await settle();
+    g.fail(file as never, 'broken');
+    await expect(q).rejects.toThrow('pixi-effects: image asset "file" (the file holiday.jpg) could not be loaded: broken');
+  });
+
   it('hands out one stable texture, the placeholder while the photo is not resident', async () => {
     const { s, placeholder, release } = setup(['a', 'b', 'c']);
     s.setPlan(planImages([use('a', 0, 1), use('b', 5, 6), use('c', 10, 11)]));

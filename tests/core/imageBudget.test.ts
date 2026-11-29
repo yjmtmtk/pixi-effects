@@ -89,6 +89,11 @@ describe('the sentence and the sizes', () => {
     expect(unknownKindMessage('pic', 'text/plain')).toBe(
       `pixi-effects: asset "pic": could not tell what kind of file it is (MIME "text/plain"); use a picture (png, jpg, webp, avif, gif, bmp, svg), a sound (${AUDIO_FORMATS}) or a video (mp4, webm, mov, mkv)`);
   });
+  it('unknownKindMessage names the file too when the asset is a URL (a data URL by its type only)', () => {
+    expect(unknownKindMessage('pic', 'text/plain', 'media/notes.txt')).toBe(
+      `pixi-effects: asset "pic" (media/notes.txt): could not tell what kind of file it is (MIME "text/plain"); use a picture (png, jpg, webp, avif, gif, bmp, svg), a sound (${AUDIO_FORMATS}) or a video (mp4, webm, mov, mkv)`);
+    expect(unknownKindMessage('pic', 'text/plain', 'data:text/plain;base64,' + 'A'.repeat(300))).toMatch(/^pixi-effects: asset "pic" \(data:text\/plain;base64,…\): could not/);
+  });
   it('AssetLoader still exports the same AUDIO_FORMATS', () => { expect(AUDIO_FORMATS_VIA_LOADER).toBe(AUDIO_FORMATS); });
   it('a photo costs 4 bytes a pixel', () => {
     expect(MB).toBe(1048576);

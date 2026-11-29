@@ -30,7 +30,7 @@ interface ArcShapeSpec extends ShapeBase
   startAngle?: PropValue
 interface AssetSpec
   name: string
-  src: string
+  src: string | Blob
 interface AudioAssetSpec extends AudioBase
   asset: string
   loop?: boolean
@@ -339,6 +339,7 @@ class Movie
   gotoFrame(frame: number): Promise<void>
   height: number
   hover(opts?: HoverOptions): () => void
+  imageMemory: number | null
   init(options?: MovieOptions): Promise<void>
   inspect(frame?: number, opts?: InspectOptions): Promise<InspectReport>
   inspectAudio(opts?: AudioInspectOptions): AudioReport
@@ -409,6 +410,7 @@ interface MovieOptions
   duration?: number
   frameRate?: number
   height?: number
+  imageMemory?: number
   loader?: LoaderOption
   loop?: boolean
   loudness?: number | false

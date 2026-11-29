@@ -18,7 +18,9 @@ export class ImageSequence extends Sequence {
   declare spec: ImageLayerSpec;
 
   async build(): Promise<void> {
-    const texture = await Assets.get<Texture>(this.spec.asset);
+    // a streamed photo's texture is the movie's streamer's (it is not in Assets); every other picture is Assets'
+    const images = this.root.images;
+    const texture = images?.has(this.spec.asset) ? images.texture(this.spec.asset) : await Assets.get<Texture>(this.spec.asset);
     // The filter belongs to the asset's texture (shared by every layer that shows it, and by a later build of the same page), so the asset's own mode is remembered the
     // first time and put back when a layer does not ask: the same spec draws the same picture whatever was built before it.
     const source = (texture as unknown as { source: { scaleMode?: string } }).source;

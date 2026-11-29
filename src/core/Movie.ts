@@ -1,7 +1,9 @@
 import { usesAdvancedBlend, enableAdvancedBlend, usesBackdropFilter, useBackBuffer } from './blend';
 import { Application, BindGroup, Container, Culler, Rectangle, extensions, CullerPlugin } from 'pixi.js';
 import { createTimeline, lengthen, type Timeline } from './timelineEngine';
-import { loadAssetBundle } from './AssetLoader';
+import { loadAssets } from './AssetLoader';
+import { pixiTextureOps, type ImageStreamer, type ImageStreamerStats } from './ImageStreamer';
+import { resolveImageMemory, type DeviceClass } from './imageBudget';
 import { CompositionSequence } from '../sequences/Composition';
 import { mixdown, limitMix, normalizeMix, cleanMix, type MixStats } from './AudioMixer';
 import { analyzeAudio, type AudioReport, type AudioInspectOptions } from './inspectAudio';
@@ -83,6 +85,13 @@ export interface MovieOptions {
    * A number of 0 or below, or `false`.
    */
   loudness?: number | false;
+  /**
+   * Megabytes of decoded photos (png, jpg, webp, avif, gif, bmp) the movie keeps at once. While all its photos fit, they all load at init as
+   * always; over it, each loads near its turn and is released after (photos on screen together all stay loaded), so a film of hundreds of
+   * photos plays on a phone. What is drawn never changes, only when memory is used. Default 1024 on a desktop, 384 on a phone or a tablet;
+   * a number written here is used on every device. `movie.imageMemory` is the number in use.
+   */
+  imageMemory?: number;
 }
 
 export type { MotionBlurSpec, MotionBlurOptions };
@@ -234,6 +243,14 @@ export class Movie {
   private _duration = 0;
   private _frameRate = 30;
   private _background = '#000000';
+  /** `imageMemory` in use and where it came from, or null before init. */
+  private _imageBudget: { mb: number; from: 'written' | DeviceClass } | null = null;
+  /** The photos' streamer when they are over `imageMemory`, else null (they are all in Assets). */
+  private _images: ImageStreamer | null = null;
+  /** What init read of the photos: their decoded bytes and the pictures that are not photos. */
+  private _imageInit: { totalBytes: number; otherImages: string[] } | null = null;
+  /** The object URLs init made for Blob sources: revoked by destroy(). */
+  private _objectUrls: string[] = [];
 
   // The state is read: writing it does not seek, play or resize, so a write says which call does (a module is strict: a bare getter would
   // throw a TypeError that names nothing). `movie.currentFrame = 90` reads like `video.currentTime = t`.
@@ -354,6 +371,25 @@ export class Movie {
   get loadStages(): Record<LoadStage, number> | null { return this._loadStages; }
   private _loadStages: Record<LoadStage, number> | null = null;
 
+  /** Megabytes of decoded photos kept at once (`movie.init({ imageMemory })`, else the device's default), or null before init and after destroy(). */
+  get imageMemory(): number | null { return this._imageBudget?.mb ?? null; }
+
+  /**
+   * @internal What the photos cost and whether they stream: `check` prints it. `from` is where `imageMemory` came from; under the budget
+   * `streaming` is false and the streamer's counts are zeros. Null before init and after destroy().
+   */
+  get imageStats(): (ImageStreamerStats & { from: 'written' | DeviceClass; streaming: boolean }) | null {
+    const budget = this._imageBudget, init = this._imageInit;
+    if (!budget || !init) return null;
+    if (!this._images) {
+      return { budgetMB: budget.mb, totalBytes: init.totalBytes, residentBytes: 0, residentCount: 0, peakBytes: 0, peakAt: null, streamed: 0, pinned: [], loads: 0, from: budget.from, streaming: false };
+    }
+    const stats = this._images.stats;
+    // the pictures that are not photos load whole through Assets: kept loaded, said beside the streamer's own pins
+    const pinned = [...stats.pinned, ...init.otherImages.map(name => ({ name, reason: 'not a photo format' as const }))];
+    return { ...stats, pinned, from: budget.from, streaming: true };
+  }
+
   /** True while the movie has sound but the browser keeps it silent until the viewer taps (iOS Safari, a page nobody has touched): a player can show "tap for sound"; the sound starts at a tap or key press that arrives while play() is pending, or at the next play() made from a tap. */
   get audioBlocked(): boolean { return audioIsBlocked(this._audioContext, !!this.audioBuffer); }
 
@@ -406,11 +442,12 @@ export class Movie {
   }
 
   async init(options: MovieOptions = {}): Promise<void> {
-    warnUnknownOptions('movie.init()', options, ['width', 'height', 'duration', 'frameRate', 'background', 'canvas', 'assets', 'composition', 'vars', 'poster', 'motionBlur', 'loader', 'loop', 'loudness']);
+    warnUnknownOptions('movie.init()', options, ['width', 'height', 'duration', 'frameRate', 'background', 'canvas', 'assets', 'composition', 'vars', 'poster', 'motionBlur', 'loader', 'loop', 'loudness', 'imageMemory']);
     if (options.loudness !== undefined && options.loudness !== false && !(typeof options.loudness === 'number' && Number.isFinite(options.loudness) && options.loudness <= 0 && options.loudness >= -70)) {
       throw new Error(`pixi-effects: movie.init({ loudness }) is the loudness of the whole mix in LUFS: a number from -70 to 0 (-16 is usual for web video: loudness: -16), or false for no change; got ${JSON.stringify(options.loudness)}`);
     }
     this._loudness = options.loudness === undefined || options.loudness === false ? null : options.loudness;
+    const imageBudget = resolveImageMemory(options.imageMemory);
     this._initState = 'pending';
     try {
       // the size and the length: init's, or the composition's when init gives none (both, and different: init's, said)
@@ -482,7 +519,11 @@ export class Movie {
       const assetCount = (options.assets ?? []).length;
       lp.begin('assets', assetCount);
       let assetsSeen = 0;
-      await loadAssetBundle(options.assets ?? [], audioContext, p => { const n = Math.round(p * assetCount); if (n > assetsSeen) { lp.tick(n - assetsSeen); assetsSeen = n; } });
+      this._imageBudget = imageBudget;
+      const loaded = await loadAssets(options.assets ?? [], audioContext, imageBudget, pixiTextureOps(this.app.renderer), p => { const n = Math.round(p * assetCount); if (n > assetsSeen) { lp.tick(n - assetsSeen); assetsSeen = n; } });
+      this._images = loaded.streamer;
+      this._objectUrls = loaded.objectUrls;
+      this._imageInit = { totalBytes: loaded.totalBytes, otherImages: loaded.otherImages };
 
       const composition = await this._construct(this._composition, this._vars, this._width, this._height, lp, this._resized || this._initSized);
       this._rootSequence = composition;
@@ -534,6 +575,7 @@ export class Movie {
     const rootShape: CompositionShape = {
       width, height, duration: this._duration, frameRate: this._frameRate, vars: numericVars(vars),
       ...(this.app?.renderer ? { renderer: this.app.renderer } : {}),
+      ...(this._images ? { images: this._images } : {}),
       ...(reuse ? { reuse } : {}),
       ...(lp ? { onLayerBuilt: async () => { lp.tick(); await lp.yieldIfDue(); } } : {}),
     };
@@ -1435,11 +1477,17 @@ export class Movie {
     try {
       safeRun(() => this._rootSequence?.destroy());
       this._rootSequence = null;
+      safeRun(() => this._images?.destroy());                                 // the photos' textures: after the layers that showed them, while the renderer still lives
+      this._images = null;
       safeRun(() => this.timeline?.kill());
       this.timeline = null;
       safeRun(() => this.app?.destroy(true, { children: true, texture: true }));
       this.app = null;
     } finally { loud(); }
+    for (const url of this._objectUrls) URL.revokeObjectURL(url);
+    this._objectUrls = [];
+    this._imageBudget = null;
+    this._imageInit = null;
     this.audioBuffer = null;
     this._audioSources = [];
     this._mixStats = null;

@@ -59,7 +59,8 @@ export function pixiTextureOps(renderer: Renderer): TextureOps<Texture, TextureS
 
 interface Entry<T, S> {
   name: string;
-  url: string;
+  /** Where the photo loads from again: a URL, or the Blob (a File) it was given as. */
+  url: string | Blob;
   width: number;
   height: number;
   bytes: number;
@@ -96,9 +97,16 @@ function formatBytes(bytes: number): string {
   return `${mb < 10 ? Number(mb.toPrecision(2)) : Math.round(mb)} MB`;
 }
 
-/** A data URL is named by its type only; its payload would fill the sentence. */
-function shortUrl(url: string): string {
+/** The source as a sentence names it: a data URL by its type only (its payload would fill the sentence), a Blob by its type, a File by its name. */
+function shortUrl(url: string | Blob): string {
+  if (typeof url !== 'string') return typeof File !== 'undefined' && url instanceof File ? `the file ${url.name}` : `a Blob of type ${url.type || 'unknown'}`;
   return url.startsWith('data:') ? `${url.slice(0, url.indexOf(',') + 1)}…` : url;
+}
+
+/** The sentence a photo that could not be loaded stops with: the same at init and during playback. */
+export function photoLoadError(name: string, src: string | Blob, err: unknown): Error {
+  const reason = err instanceof Error ? err.message : String(err);
+  return new Error(`pixi-effects: image asset "${name}" (${shortUrl(src)}) could not be loaded: ${reason}`);
 }
 
 export class ImageStreamer<T = Texture, S = TextureSource> {
@@ -140,8 +148,11 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     this.placeholderSource = ops.placeholder();
   }
 
-  /** `loaded` is a source the init pass already decoded: it is resident from now on. A name added again replaces the old asset. */
-  add(name: string, url: string, size: { width: number; height: number }, loaded?: S): void {
+  /**
+   * `url` is where the photo loads from each time: a URL, or a Blob / File (loaded again from that Blob). `loaded` is a source the init
+   * pass already decoded: it is resident from now on. A name added again replaces the old asset.
+   */
+  add(name: string, url: string | Blob, size: { width: number; height: number }, loaded?: S): void {
     this.drop(name);
     const e: Entry<T, S> = { name, url, width: size.width, height: size.height, bytes: photoBytes(size.width, size.height), texture: null, source: null, loading: null, taken: false, lastUsed: 0 };
     this.entries.set(name, e);
@@ -438,8 +449,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
   }
 
   private loadError(e: Entry<T, S>, err: unknown): Error {
-    const reason = err instanceof Error ? err.message : String(err);
-    return new Error(`pixi-effects: image asset "${e.name}" (${shortUrl(e.url)}) could not be loaded: ${reason}`);
+    return photoLoadError(e.name, e.url, err);
   }
 
   private makeResident(e: Entry<T, S>, src: S): void {

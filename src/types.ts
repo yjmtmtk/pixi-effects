@@ -53,7 +53,8 @@ export interface Keyframe {
 
 export interface AssetSpec {
   name: string;
-  src: string;
+  /** A URL (a data URL too), or the file itself: a `Blob` or a `File` (what an `<input type="file">` gives). */
+  src: string | Blob;
 }
 
 // ─── Filter specs ─────────────────────────────────────────────────────────
@@ -981,6 +982,8 @@ export interface CompositionShape {
   layerNames?: () => string[];
   /** PixiJS's renderer, on the root shape only: what draws a layer into a texture for a `scene3d` layer's `layerTexture` and a `scene2d` layer. */
   renderer?: import('pixi.js').Renderer;
+  /** The movie's photo streamer, on the root shape only, when the photos are over `imageMemory`: an image layer takes its texture from it. */
+  images?: import('./core/ImageStreamer').ImageStreamer;
 }
 
 /** The composition's camera and the lights alive at one moment (what its `camera` and `light` layers say, after their keyframes). */
