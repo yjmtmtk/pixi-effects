@@ -3,7 +3,7 @@ import type { VideoSampleSink, InputVideoTrack } from 'mediabunny';
 import { loadMediabunny } from './mediabunny';   // fetched for the first video asset, never by a movie without one
 import type { AssetSpec } from '../types';
 import { AUDIO_FORMATS, MB, SOUND_EXTENSIONS, WHOLE_COPIES, fitsWhole, kindFromMime, kindFromName, photoBytes, textureBytes, unknownKindMessage, type AssetKind } from './imageBudget';
-import { ImageStreamer, photoLoadError, type TextureOps } from './ImageStreamer';
+import { CAPPED_AT_ONCE, ImageStreamer, photoLoadError, type TextureOps } from './ImageStreamer';
 import { quietUnbind } from './quietUnbind';
 import { unknownAsset, unloadedAsset, type AssetBinding, type AssetLookup } from './assetLookup';
 
@@ -293,7 +293,8 @@ function letGoOf(state: AssetState, name: string, h: Held, replaced = false): vo
   if (h.photo) {
     const texture = h.photo.texture;
     if (!texture) return;   // streamed: the streamer lets it go
-    if (Cache.has(name) && Cache.get(name) === texture && (replaced || !namedByOthers(texture, state, name))) unbindName(name);
+    // only a name this library gave the photo: one the page bound itself (and loaded the photo under) stays the page's
+    if (ourNames.has(name) && Cache.has(name) && Cache.get(name) === texture && (replaced || !namedByOthers(texture, state, name))) { unbindName(name); ourNames.delete(name); }
     if (!unhold(texture, state, name)) letGo(texture);
     return;
   }
@@ -327,6 +328,8 @@ export function releaseAssets(state: AssetState): void {
  * and the Blob it was given as (its URL is then an object URL: one this library made when `madeUrls` has it).
  */
 const libraryTextures = new WeakMap<Texture, { key: string; url: string; entry: unknown; blob: Blob | null }>();
+/** The photo names this library put in Assets' resolver (`addNames`): only those leave it with a movie. */
+const ourNames = new Set<string>();
 /** The object URLs this library made for photos given as Blobs, to put them in Assets by a URL. */
 const madeUrls = new Set<string>();
 
@@ -421,6 +424,7 @@ function cacheAsLoaded(names: string[], url: string, source: TextureSource, labe
 function addNames(names: string[], url: string): string[] {
   const fresh = names.filter(name => !(Assets.resolver.hasKey(name) && Assets.resolver.resolve(name)?.src === url));
   if (fresh.length > 0) Assets.add({ alias: fresh, src: url, parser: 'texture' });
+  for (const name of fresh) ourNames.add(name);
   return fresh;
 }
 
@@ -529,7 +533,7 @@ function decoder(ops: TextureOps<Texture, TextureSource>, decoded: Map<string | 
         try {
           if (measureOnly()) return { source: null, ...await ops.measure(p.from), before: null };
           const source = await ops.load(p.from);
-          return { source, width: source.width, height: source.height, before: null };
+          return { source, ...(ops.sizeOf?.(source) ?? { width: source.width, height: source.height }), before: null };
         } catch (err) { throw photoLoadError(p.name, p.again, err); }
       })();
       decoded.set(p.key, d);
@@ -658,6 +662,10 @@ export async function loadAssets(
   const own = budget.maxSize != null;
   const bytesOf = (w: number, h: number) => (ops.decodedBytes ?? photoBytes)(w, h);
   let full = false;   // (own) the photos decoded so far fill the budget: the rest are measured
+  // (own) the largest photo at its own size seen so far: two capped decodes are in flight at once, each a moment of a full photo, and
+  // what is decoded leaves room for them
+  let largestFull = 0;
+  const inFlight = () => CAPPED_AT_ONCE * largestFull;
   ensureLoadersRegistered(audioContext);
   const made: string[] = [];
   const madeBy = new Map<string, string[]>();
@@ -703,10 +711,13 @@ export async function loadAssets(
     const countPhoto = async (p: Photo) => {
       const d = await decode(p);
       totalBytes += bytesOf(d.width, d.height);
-      if (own) { if (totalBytes > budgetBytes) full = true; } else if (!fitsWhole(totalBytes, budgetBytes)) over = true;
+      if (own) {
+        largestFull = Math.max(largestFull, photoBytes(d.width, d.height));
+        if (totalBytes + inFlight() > budgetBytes) full = true;
+      } else if (!fitsWhole(totalBytes, budgetBytes)) over = true;
     };
     const work: Array<Photo | { spec: AssetSpec; index: number }> = [...unknown, ...photos];
-    await eachLimited(work, PHOTO_LOADS, async item => {
+    await eachLimited(work, own ? CAPPED_AT_ONCE : PHOTO_LOADS, async item => {
       if ('spec' in item) {
         const { spec, index } = item;
         const r = await resolveSource(spec, made);   // (a string: no object URL is made for it)
@@ -743,7 +754,7 @@ export async function loadAssets(
         const d = await decoded.get(p.key)!;
         items.push({ name: p.name, again: p.again, width: d.width, height: d.height, source: d.source });
       }
-      await fillStreamer(streamer, items, decoded, budgetBytes - WHOLE_COPIES * wholeOthers, handed, bytesOf);
+      await fillStreamer(streamer, items, decoded, budgetBytes - WHOLE_COPIES * wholeOthers - (own ? inFlight() : 0), handed, bytesOf);
     }
     const state: AssetState = { streamer, totalBytes, otherImages: others, objectUrls: made, held: new Map(), budget, ops, audioContext, retired: null };
     const photoBy = new Map(photos.map(p => [p.name, p]));
@@ -896,15 +907,31 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
     // is resident, so the first frame that shows it does not wait (an app adds photos this way); measured after that
     const own = state.budget.maxSize != null;
     const bytesOf = (w: number, h: number) => (ops.decodedBytes ?? photoBytes)(w, h);
-    let room = own && streamer0 ? budgetBytes - streamer0.stats.residentBytes - streamer0.stats.reservedBytes : 0;
-    let full = room <= 0;
+    // (what is resident, held whole, and two capped decodes in flight: each a moment of a full photo)
+    const free = own && streamer0 ? budgetBytes - streamer0.stats.residentBytes - streamer0.stats.reservedBytes : 0;
+    let largestFull = 0, decodedBytes = 0, full = free <= 0;
     const decode = decoder(ops, decoded, () => (own ? full : over), own);
-    await eachLimited(photos, PHOTO_LOADS, async p => {
+    await eachLimited(photos, own ? CAPPED_AT_ONCE : PHOTO_LOADS, async p => {
       const d = await decode(p);
       const bytes = bytesOf(d.width, d.height);
       totalBytes += bytes;
-      if (own) { if (d.source) room -= bytes; if (room <= 0) full = true; } else if (!fitsWhole(totalBytes, budgetBytes)) over = true;
+      if (own) {
+        largestFull = Math.max(largestFull, photoBytes(d.width, d.height));
+        if (d.source) decodedBytes += bytes;
+        if (decodedBytes + CAPPED_AT_ONCE * largestFull > free) full = true;
+      } else if (!fitsWhole(totalBytes, budgetBytes)) over = true;
     });
+    // (own) which decoded photos stay resident: in the order of the list, while they fit (the others are let go: they load at their turn)
+    const keep = new Set<string>();
+    if (own) {
+      let room = free - CAPPED_AT_ONCE * largestFull;
+      for (const p of photos) {
+        const d = await decoded.get(p.key)!;
+        if (!d.source) continue;
+        const bytes = bytesOf(d.width, d.height);
+        if (bytes <= room) { room -= bytes; keep.add(p.name); }
+      }
+    }
     // the pictures of the new list that are not photos (held whole) count too, as at init
     const wholeOthers = heldWholeBytes(state.otherImages.filter(same)) + others.filter(o => o.r.kind === 'image').reduce((sum, o) => sum + pictureBytes(o.value), 0);
     if (!fitsWhole(totalBytes + wholeOthers, budgetBytes)) over = true;
@@ -952,9 +979,10 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
       }
       for (const p of photos) {
         const d = sizes.get(p.name)!;
-        // (own) decoded during the rebuild: resident from now on
-        const loaded = d.source && !handed.has(d.source) ? d.source : undefined;
+        // (own) decoded during the rebuild and kept: resident from now on; one that does not fit is let go (it loads at its turn)
+        const loaded = d.source && !handed.has(d.source) && keep.has(p.name) ? d.source : undefined;
         if (loaded) handed.add(loaded);
+        else if (d.source && !handed.has(d.source)) { handed.add(d.source); d.source.destroy(); }
         streamer0.add(p.name, p.again, { width: d.width, height: d.height }, loaded);
         undo.push(() => streamer0.drop(p.name, true));
       }

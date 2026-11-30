@@ -20,7 +20,8 @@
        transition with the map p2 between two rects, and a scene2d layer that draws ctx.texture('p3'); ?atonce=1 puts photos 0 to 5 on screen
        for the whole movie; ?noduration=1 gives no layer a duration; ?nearest=1 makes p5 a checkerboard drawn with scaleMode 'nearest'
        (?nearest=linear: the same picture without it; ?nearest=var: its scaleMode is the film var {mode}, 'linear');
-       ?max= is movie.init({ imageMaxSize }) (?max2=: the second movie's, with ?two=1); ?wide=1 makes every photo 64 x 32; ?noresize=1 makes
+       ?max= is movie.init({ imageMaxSize }) (?max2=: the second movie's, with ?two=1); ?wide=1 makes every photo 64 x 32 (?ph=: 64 x that);
+       entrySize(name) is { width, height } the streamer knows the photo by (its own size, from its decode or its measuring); ?noresize=1 makes
        createImageBitmap ignore its resize options (a browser that does not resize); window.__decodesAtOnce is the most createImageBitmap calls
        on a Blob in flight at once; sourceOf(name, m?) gives { pw, ph, w, h, resolution } of the photo's resident source in the streamer (w, h: its size in points).
        ?backend=webgl draws with WebGL (navigator.gpu hidden). ?holes=1 makes photo 0's left half clear (alpha 0).
@@ -39,7 +40,7 @@
        (WebGL: the context lost and given back, then the movie's next 'frame' event or 2 s, then two ticker frames), loseDevice() (the same
        for WebGPU: the device destroyed, PixiJS makes a new one), cached(name) (what the cache holds under a name, or null), holdNextConstruct() / holdNextLoad() (the next
        build of a composition / decode of a photo waits; each gives release()), __assets / __composition (what init was given), loaderHas(url)
-       (whether Assets' loader holds a load of that file), pageAssets (PixiJS's Assets, as page code calls it). ?pagejson=1: the page loads media/data.json through Assets itself before init. -->
+       (whether Assets' loader holds a load of that file), pageAssets (PixiJS's Assets, as page code calls it). ?pagejson=1: the page loads media/data.json through Assets itself before init. ?pagep0=1: the page adds and loads 'p0' (photo 0's src) itself before init (window.__pageP0). -->
   <canvas id="stage" width="320" height="180"></canvas>
   <canvas id="second" width="320" height="180"></canvas>
   <script>
@@ -79,7 +80,7 @@
     const n = Number(q.get('n') ?? 12);
     const how = q.get('src') ?? 'data';
     const photo = (i, hue = i * 30) => {
-      const c = document.createElement('canvas'); c.width = 64; c.height = q.has('wide') ? 32 : 64; const g = c.getContext('2d'); g.fillStyle = `hsl(${hue}, 80%, 50%)`; g.fillRect(0, 0, 64, 64);
+      const c = document.createElement('canvas'); c.width = 64; c.height = q.has('ph') ? Number(q.get('ph')) : q.has('wide') ? 32 : 64; const g = c.getContext('2d'); g.fillStyle = `hsl(${hue}, 80%, 50%)`; g.fillRect(0, 0, 64, 64);
       // ?nearest=: p5 is a checkerboard of 1-pixel squares, so drawing it scaled up nearest and linear give different pictures
       if (q.has('holes') && i === 0) g.clearRect(0, 0, 32, 64);
       if (q.has('nearest') && i === 5) { g.fillStyle = '#ffffff'; for (let y = 0; y < 64; y++) for (let x = y % 2; x < 64; x += 2) g.fillRect(x, y, 1, 1); }
@@ -152,6 +153,7 @@
     if (q.has('json')) assets.push({ name: 'data', src: 'media/data.json' });   // not a picture, a sound or a video: PixiJS's JSON loader takes it
     if (q.has('gif2x')) assets.push({ name: 'dot', src: 'media/dot@2x.gif' });   // a 1 x 1 white gif at resolution 2: loaded whole through Assets
     if (q.has('pagejson')) await Assets.load('media/data.json');               // ?pagejson=1: the page loaded that file itself before init
+    if (q.has('pagep0')) { Assets.add({ alias: 'p0', src: await srcOf(0) }); window.__pageP0 = await Assets.load('p0'); }   // ?pagep0=1: the page named and loaded photo 0 itself
     if (q.has('dup')) assets.push({ name: 'again', src: assets[0].src });   // p0's file under a second name, no layer showing it
     if (q.has('other')) {
       // a picture that is not a photo (an SVG) and a video, both as Blobs, no layer showing them: loaded whole through Assets
@@ -287,6 +289,7 @@
       // (the source the photo is resident with; w / h are its size in points, what its texture is drawn at)
       window.sourceOf = (name, m = movie) => { const e = m._images?.entries.get(name); const src = e?.source;
         return src ? { pw: src.pixelWidth, ph: src.pixelHeight, w: src.width, h: src.height, resolution: src.resolution } : null; };
+      window.entrySize = (name, m = movie) => { const e = m._images?.entries.get(name); return e ? { width: e.width, height: e.height } : null; };
       window.openBitmaps = () => ({
         streamed: movie._images ? [...movie._images.entries.values()].filter(x => x.source && isOpen(x.source.resource)).map(x => x.name) : [],
         whole: photoNames.filter(name => Cache.has(name) && Cache.get(name) instanceof Texture && isOpen(Cache.get(name).source.resource)),

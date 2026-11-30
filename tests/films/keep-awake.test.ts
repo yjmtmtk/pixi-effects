@@ -37,6 +37,23 @@ runFilms('keepAwake: the screen stays on while the movie plays or exports', () =
     expect(r.lock).toEqual(['request:screen', 'release', 'request:screen', 'release']);
   }, 120_000);
 
+  it('two exports at once: held until the last one is done', async () => {
+    const r = await run<any>('', `
+      const a = movie.render({ format: 'webm' }), b = movie.render({ format: 'webm' });
+      await Promise.race([a, b]); const between = __held();
+      await Promise.all([a, b]); await sleep(50);
+      return { between, after: __held(), lock: window.__lock, logs: window.__logs };`);
+    expect(r).toMatchObject({ between: true, after: false, logs: [] });
+    expect(r.lock).toEqual(['request:screen', 'release']);
+  }, 120_000);
+
+  it('destroy(null) and destroy used as a click handler (it gets the Event) tear the movie down as destroy() does, and say nothing', async () => {
+    const nul = await run<any>('', `let threw = null; try { await movie.destroy(null); } catch (e) { threw = e.message; } return { threw, app: movie.app, logs: window.__logs };`);
+    expect(nul).toEqual({ threw: null, app: null, logs: [] });
+    const click = await run<any>('', `await movie.destroy(new Event('click')); return { app: movie.app, logs: window.__logs };`);
+    expect(click).toEqual({ app: null, logs: [] });
+  }, 60_000);
+
   it('keepAwake: false never asks; a value that is not a boolean stops init with a sentence', async () => {
     const off = await run<any>('off=1', `movie.play(); await sleep(150); movie.pause(); return { lock: window.__lock, logs: window.__logs };`);
     expect(off).toEqual({ lock: [], logs: [] });

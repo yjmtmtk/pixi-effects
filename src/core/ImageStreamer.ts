@@ -20,6 +20,8 @@ export interface TextureOps<T, S> {
   measure(src: string | Blob): Promise<{ width: number; height: number }>;
   /** Puts a source on the GPU now, so the upload does not land on a playback frame, and lets go of its decoded picture (drawn from the GPU copy from then on). */
   upload(src: S): void;
+  /** The photo's own size of a source `load` made (a capped decode is smaller in pixels than the photo); a fake may leave it out (the source's size). */
+  sizeOf?(src: S): { width: number; height: number };
   /** What a photo of `w` x `h` holds once decoded (`imageMaxSize` makes it smaller); a fake may leave it out (4 bytes a pixel). */
   decodedBytes?(w: number, h: number): number;
   /** Tells `streamer.gpuLost()` when the GPU loses its textures, until the returned function is called (a fake may leave it out). */
@@ -31,6 +33,9 @@ export interface TextureOps<T, S> {
   placeholder(): S;
 }
 
+/** Capped decodes at once on the page (`imageMaxSize`): each is a moment of the full photo in memory; the loader leaves room for them. */
+export const CAPPED_AT_ONCE = 2;
+
 /** Runs at most `n` of the given tasks at once, the others in the order they came. */
 function limitTo(n: number): <R>(task: () => Promise<R>) => Promise<R> {
   let running = 0;
@@ -40,6 +45,16 @@ function limitTo(n: number): <R>(task: () => Promise<R>) => Promise<R> {
     running++;
     try { return await task(); } finally { running--; waiting.shift()?.(); }
   };
+}
+
+const cappedDecodes = limitTo(CAPPED_AT_ONCE);
+
+/** A photo's bytes: a Blob as it is, a URL fetched (a failed answer says so, as PixiJS's `loadImageBitmap` does: not "could not be decoded"). */
+async function blobOf(src: string | Blob): Promise<Blob> {
+  if (typeof src !== 'string') return src;
+  const res = await fetch(src);
+  if (!res.ok) throw new Error(`[loadImageBitmap] Failed to fetch ${src}: ${res.status} ${res.statusText}`);
+  return res.blob();
 }
 
 /**
@@ -132,12 +147,12 @@ export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = ()
   const bindGroups = bindGroupSweeper(renderer);
   renderer.runners.contextChange.add({ contextChange: () => { for (const s of streamers) s.gpuLost(); afterGpuLost(); } });
   const decode = (src: string | Blob): Promise<ImageBitmap> => (typeof src === 'string' ? loadImageBitmap(src) : createImageBitmap(src));
-  // imageMaxSize: the photo decoded at its own size (its orientation applied), then made smaller; two at a time, as each is a moment of
-  // the full photo in memory
-  const capped = limitTo(2);
+  // imageMaxSize: the photo decoded at its own size (its orientation applied), then made smaller; two at a time on the page (every
+  // movie's together: a player and an export), as each is a moment of the full photo in memory
+  const capped = cappedDecodes;
+  const ownSizes = new WeakMap<TextureSource, { width: number; height: number }>();
   const decodeOwn = (src: string | Blob): Promise<{ bitmap: ImageBitmap; width: number; height: number }> => capped(async () => {
-    const blob = typeof src === 'string' ? await (await fetch(src)).blob() : src;
-    const full = await createImageBitmap(blob);
+    const full = await createImageBitmap(await blobOf(src));
     const own = { width: full.width, height: full.height };
     const to = cappedSize(own.width, own.height, maxSize);
     if (to.width === own.width && to.height === own.height) return { bitmap: full, ...own };
@@ -152,11 +167,19 @@ export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = ()
       tex.update();   // the frame stays w×h (it was given, so update() keeps it); the UVs follow the new source's size
     },
     async load(src) {
-      let resource: ImageBitmap, scale = 1;
+      let resource: ImageBitmap, scale = 1, own: { width: number; height: number } | null = null;
       if (maxSize === null) resource = await decode(src);
-      else { const d = await decodeOwn(src); resource = d.bitmap; scale = d.bitmap.width / d.width; }
-      // under a cap the source keeps the photo's own size in points: its resolution is decoded / own, so every box is as without it
+      else {
+        const d = await decodeOwn(src);
+        resource = d.bitmap;
+        // by the long side: the short one was rounded to whole pixels
+        scale = Math.max(d.bitmap.width, d.bitmap.height) / Math.max(d.width, d.height);
+        own = { width: d.width / resolution(src), height: d.height / resolution(src) };
+      }
+      // under a cap the source is about the photo's own size in points (its resolution is decoded / own); the photo's exact size is
+      // kept beside it (`sizeOf`), and every box is made from that, as without a cap
       const source = new ImageSource({ resource, alphaMode: 'premultiply-alpha-on-upload', resolution: resolution(src) * scale });
+      if (own) ownSizes.set(source, own);
       if (typeof src === 'string') source.label = src;   // as Assets labels it
       // PixiJS's destroy() only lets go of the bitmap, whose pixels then wait for the garbage collector beside the GPU copy (on a phone, in
       // the same memory): closed as the source is destroyed, wherever that is (a release, a rebuild letting it go, Assets.unload). The
@@ -166,7 +189,7 @@ export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = ()
       return source;
     },
     async measure(src) {
-      const bitmap = maxSize === null ? await decode(src) : await capped(async () => createImageBitmap(typeof src === 'string' ? await (await fetch(src)).blob() : src));
+      const bitmap = maxSize === null ? await decode(src) : await capped(async () => createImageBitmap(await blobOf(src)));
       const r = resolution(src);
       const size = { width: bitmap.width / r, height: bitmap.height / r };
       bitmap.close();
@@ -192,6 +215,7 @@ export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = ()
     },
     destroyTexture: tex => { tex.destroy(false); },
     track: s => { streamers.add(s); return () => { streamers.delete(s); }; },
+    sizeOf: src => ownSizes.get(src) ?? { width: src.width, height: src.height },
     decodedBytes: (w, h) => { const d = cappedSize(w, h, maxSize); return photoBytes(d.width, d.height); },
     placeholder: () => new BufferImageSource({ resource: new Uint8Array(4), width: 1, height: 1, label: 'pixi-effects image placeholder' }),
   };

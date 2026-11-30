@@ -94,6 +94,12 @@ export function formatImages(stats) {
   }
   const pinned = stats.pinned ?? [];
   const photos = stats.streamed + pinned.filter(p => p.reason !== 'not a photo format').length;
+  // a capped movie (imageMaxSize) holds its photos in a streamer whatever the budget: none, nothing to say; all of them fitting, all loaded
+  if (stats.maxSize && photos === 0) return null;
+  if (stats.maxSize && stats.totalBytes + (stats.reservedBytes ?? 0) <= stats.budgetMB * 1024 * 1024) {
+    const from = stats.from === 'written' ? 'written' : stats.from === 'mobile' ? 'phone default' : 'desktop default';
+    return `${photos} photo${photos === 1 ? '' : 's'}, ${photoSize(stats.totalBytes)} · imageMemory ${stats.budgetMB} MB (${from}): all loaded · photos at most ${stats.maxSize} px`;
+  }
   const from = stats.from === 'written' ? 'written' : stats.from === 'mobile' ? 'phone default' : 'desktop default';
   const needed = stats.neededPeakBytes ?? 0;
   const when = stats.neededPeakAt == null ? '' : ` (at ${Number(stats.neededPeakAt.toFixed(2))} s)`;

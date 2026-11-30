@@ -1746,9 +1746,79 @@ runFilms('Media: destroy({ releaseAssets }) lets go of what only this movie held
     expect(other).toEqual({ logo: null, clip: null, logs: [] });
   }, 120_000);
 
+  it('a photo the page named and loaded itself keeps its name and its texture (the movie used it as it was)', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => { const same = window.__pageP0 === cached('p0');
+      await movie.destroy({ releaseAssets: true });
+      return { same, named: pageAssets.resolver.hasKey('p0'), texture: cached('p0') === window.__pageP0, alive: !window.__pageP0.destroyed, logs: window.__logs }; })()`), { query: 'pagep0=1' });
+    expect(r).toEqual({ same: true, named: true, texture: true, alive: true, logs: [] });
+  }, 120_000);
+
   it('a misspelt option says what was meant', async () => {
     const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => { await movie.destroy({ releaseAsset: true }); return window.__logs; })()`), { query: '' });
     expect(r).toHaveLength(1);
     expect(r[0]).toMatch(/movie\.destroy\(\).*releaseAsset.*did you mean "releaseAssets"/);
   }, 120_000);
+});
+
+// The final review of 1.6: what the capped path must keep exactly, and the memory it must not overshoot.
+runFilms('Media: imageMaxSize, the review round', () => {
+  // 12 photos of 64 x 64 at max=16: 1 KB decoded, 16 KB at their own size. Two capped decodes are in flight at once, each a moment of 16 KB.
+  it('init stops decoding once the decoded photos and the two full-size decodes in flight would pass the budget; every frame still draws', async () => {
+    const tight = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => ({ count: stats().residentCount, colours: await colours(), logs: window.__logs }))()`), { query: 'max=16&mem=0.02' });
+    const roomy = await withFilm('media-image-streaming', f => f.eval<any>(`stats().residentCount`), { query: 'max=16&mem=0.05' });
+    const want = await withFilm('media-image-streaming', f => f.eval<any>('colours()'), { query: '' });
+    expect(tight.count, '0.02 MB: one or two decoded, the rest measured').toBeLessThanOrEqual(2);
+    expect(roomy, '0.05 MB: 12 KB + 32 KB fit').toBe(12);
+    expect(tight.colours).toEqual(want);
+    expect(tight.logs).toEqual([]);
+  }, 180_000);
+
+  it('a rebuild makes an added photo resident only while it fits beside what is resident and two decodes in flight', async () => {
+    // 0.04395 MB = 46085 B: the 12 photos (12 288 B) and two moments of 16 KB (32 768 B) leave 1029 B: one added photo of 1 KB
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => { const before = stats().residentCount; const r = await rebuildWith(15, { layers: 12 });
+      return { before, error: r.error, added: ['p12', 'p13', 'p14'].filter(n => residents().resident.includes(n)), bytes: stats().residentBytes, logs: window.__logs }; })()`), { query: 'max=16&mem=0.04395' });
+    expect(r.before).toBe(12);
+    expect(r.error).toBeNull();
+    expect(r.added).toEqual(['p12']);
+    expect(r.bytes).toBe(13 * 1024);
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('an SVG under a cap is left as it is (in Assets, its own pixels); a photo loaded at its turn in a browser that ignores the resize is still made smaller', async () => {
+    const svg = await withFilm('media-image-streaming', f => f.eval<any>(`(() => { const t = cached('sa'); return { px: t && t.source.pixelWidth, inAssets: hasAsset('sa'), pinned: stats().pinned, logs: window.__logs }; })()`), { query: 'max=16&src=bloburl&svgs=1' });
+    expect(svg.px).toBe(4);
+    expect(svg.pinned).toContainEqual({ name: 'sa', reason: 'not a photo format' });
+    expect(svg.logs).toEqual([]);
+    const late = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => { const before = sourceOf('p6'); await movie.gotoFrame(100); return { before, after: sourceOf('p6'), logs: window.__logs }; })()`), { query: 'max=16&noresize=1&mem=0.0001' });
+    expect(late.before, 'measured at init, not resident').toBeNull();
+    expect(late.after).toEqual({ pw: 16, ph: 16, w: 64, h: 64, resolution: 0.25 });
+  }, 120_000);
+
+  it('two capped movies loading at once still run two full-size decodes at a time on the page, not two each', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>('({ most: window.__decodesAtOnce, a: sourceOf("p0"), b: sourceOf("p0", movie2), logs: window.__logs })'), { query: 'two=1&together=1&max=16&max2=16&src=blob' });
+    expect(r.most).toBeLessThanOrEqual(2);
+    expect(r.a).toMatchObject({ pw: 16 });
+    expect(r.b).toMatchObject({ pw: 16 });
+    expect(r.logs).toEqual([]);
+  }, 120_000);
+
+  it('a capped photo whose URL answers 404 says so, as an uncapped one does (not "could not be decoded")', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>('window.__error ?? null'), { query: 'max=16&missing=1' });
+    expect(r).toMatch(/^pixi-effects: image asset "p0" \(media\/no-such-photo\.png\) could not be loaded: .*404/);
+  }, 120_000);
+
+  it('a cap that does not divide the sides (64 x 42 at 48: decoded 48 x 32): the photo is 64 x 42 whether it was decoded at init or measured, and its boxes are the uncapped ones', async () => {
+    const sizes = `(async () => { const out = {}; for (const n of ['p0', 'p5', 'p11']) out[n] = entrySize(n); return out; })()`;
+    const boxes = `(async () => { const out = []; for (const f of [0, 60, 170]) { const r = await movie.inspect(f, { layers: 'all' });
+      out.push(r.layers.filter(l => /^photo /.test(l.name ?? '')).map(l => ({ name: l.name, bounds: l.bounds }))); } return out; })()`;
+    const own = { width: 64, height: 42 };
+    const decoded = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => ({ sizes: await ${sizes}, boxes: await ${boxes}, source: sourceOf('p0') }))()`), { query: 'max=48&ph=42' });
+    const measured = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => ({ sizes: await ${sizes}, boxes: await ${boxes} }))()`), { query: 'max=48&ph=42&mem=0.0001' });
+    const plain = await withFilm('media-image-streaming', f => f.eval<any>(boxes), { query: 'ph=42' });
+    expect(decoded.sizes).toEqual({ p0: own, p5: own, p11: own });
+    expect(measured.sizes).toEqual({ p0: own, p5: own, p11: own });
+    expect(decoded.source).toMatchObject({ pw: 48, ph: 32 });
+    expect(decoded.boxes).toEqual(plain);
+    expect(measured.boxes).toEqual(plain);
+  }, 180_000);
 });

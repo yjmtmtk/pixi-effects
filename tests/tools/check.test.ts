@@ -130,6 +130,12 @@ describe('check.mjs — pure helpers', () => {
       .toBe('12 photos, 192 KB if all loaded · imageMemory 0.05 MB (written): 12 stream, at most 32 KB needed at once (at 0.5 s) · photos at most 2048 px');
   });
 
+  it('formatImages: a capped movie (always in its streamer) with no photos says nothing; one whose photos all fit says "all loaded"', () => {
+    expect(tool.formatImages(stats({ streaming: true, from: 'desktop', budgetMB: 1024, totalBytes: 0, streamed: 0, maxSize: 2048 }))).toBeNull();
+    expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 0.05, totalBytes: 12 * KB, streamed: 12, residentCount: 12, residentBytes: 12 * KB, neededPeakBytes: 2 * KB, neededPeakAt: 0.5, maxSize: 16 })))
+      .toBe('12 photos, 12 KB · imageMemory 0.05 MB (written): all loaded · photos at most 16 px');
+  });
+
   it('formatImages: the phone default it names is the library\'s', async () => {
     const { DEFAULT_IMAGE_MEMORY } = await import('../../src/core/imageBudget');
     expect(tool.PHONE_IMAGE_MEMORY).toBe(DEFAULT_IMAGE_MEMORY.mobile);

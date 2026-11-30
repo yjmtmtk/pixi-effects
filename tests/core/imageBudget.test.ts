@@ -139,8 +139,8 @@ describe('imageMaxSize: the most pixels on a photo\'s long side', () => {
     expect(resolveImageMaxSize(undefined)).toBeNull();
     expect(resolveImageMaxSize(2048)).toBe(2048);
     expect(resolveImageMaxSize(16)).toBe(16);
-    for (const bad of [15, '2048', Number.NaN, Infinity, 0, -1]) {
-      expect(() => resolveImageMaxSize(bad), String(bad)).toThrow(/imageMaxSize is the most pixels on a photo's long side, a number of 16 or more \(imageMaxSize: 2048\)/);
+    for (const bad of [15, '2048', Number.NaN, Infinity, 0, -1, 2048.5]) {
+      expect(() => resolveImageMaxSize(bad), String(bad)).toThrow(/imageMaxSize is the most pixels on a photo's long side, a whole number of 16 or more \(imageMaxSize: 2048\)/);
     }
   });
 

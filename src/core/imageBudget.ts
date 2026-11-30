@@ -34,11 +34,11 @@ export function resolveImageMemory(option: unknown, nav?: NavigatorLike): { mb: 
   return { mb: option, from: 'written' };
 }
 
-/** `movie.init({ imageMaxSize })`: the most pixels on a photo's long side, or null (full size). Anything else than a number of 16 or more stops the movie. */
+/** `movie.init({ imageMaxSize })`: the most pixels on a photo's long side, or null (full size). Anything else than a whole number of 16 or more stops the movie. */
 export function resolveImageMaxSize(option: unknown): number | null {
   if (option === undefined) return null;
-  if (typeof option !== 'number' || !Number.isFinite(option) || option < 16) {
-    throw new Error(`pixi-effects: movie.init(): imageMaxSize is the most pixels on a photo's long side, a number of 16 or more (imageMaxSize: 2048), got ${JSON.stringify(option)}`);
+  if (typeof option !== 'number' || !Number.isInteger(option) || option < 16) {
+    throw new Error(`pixi-effects: movie.init(): imageMaxSize is the most pixels on a photo's long side, a whole number of 16 or more (imageMaxSize: 2048), got ${JSON.stringify(option)}`);
   }
   return option;
 }

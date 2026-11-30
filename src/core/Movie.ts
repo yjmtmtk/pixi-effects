@@ -104,7 +104,7 @@ export interface MovieOptions {
   /**
    * The most pixels on a photo's long side: a larger photo is decoded smaller, its aspect kept, and drawn at its own size (only sharpness
    * changes; `imageMemory` counts the decoded pixels). With it the photos are the movie's own: never in PixiJS's `Assets` (reach them with an
-   * image layer, a luma map, `ctx.texture`), each decoded at this movie's cap. A number of 16 or more; default none (full size).
+   * image layer, a luma map, `ctx.texture`), each decoded at this movie's cap. A whole number of 16 or more; default none (full size).
    */
   imageMaxSize?: number;
 }
@@ -265,6 +265,8 @@ export class Movie {
   private _isPlaying = false;
   /** The screen wake lock (`init({ keepAwake })`): held while it plays or exports; null with `keepAwake: false`. */
   private _awake: ScreenAwake | null = null;
+  /** The exports (`render()`) running now. */
+  private _exports = 0;
   private _currentFrame = 0;
   private _totalFrames = 0;
   private _width = 0;
@@ -1861,6 +1863,7 @@ export class Movie {
 
   async render(options?: RenderOptions): Promise<Blob> {
     warnUnknownOptions('movie.render()', options, ['format', 'video', 'audio', 'motionBlur', 'range', 'scene', 'scale', 'draft']);
+    this._exports++;                                           // two exports at once: the screen stays on until the last is done
     this._awake?.want('export', true);
     try {
       return await this._exclusive(() => this._quietly(() => exportFrames(this, options)));
@@ -1868,12 +1871,15 @@ export class Movie {
       this._emitError('render', err);
       throw err;
     } finally {
-      this._awake?.want('export', false);
+      this._exports--;
+      this._awake?.want('export', this._exports > 0);
     }
   }
 
-  async destroy(opts: { releaseAssets?: boolean } = {}): Promise<void> {
-    warnUnknownOptions('movie.destroy()', opts, ['releaseAssets']);
+  async destroy(options?: { releaseAssets?: boolean } | null): Promise<void> {
+    // only a plain object is options: destroy(null), or destroy as a click handler (an Event), is destroy()
+    const opts: { releaseAssets?: boolean } = options !== null && typeof options === 'object' && Object.getPrototypeOf(options) === Object.prototype ? options : {};
+    if (opts === options) warnUnknownOptions('movie.destroy()', opts, ['releaseAssets']);
     safeRun(() => this.pause());
     safeRun(() => this._awake?.destroy());
     this._awake = null;
