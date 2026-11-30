@@ -64,12 +64,21 @@ keeps the screen on).
   its cap and held by its streamer, never taken from `Assets` nor put there, whatever the budget. Under the budget they all stay
   resident (loaded at init, as now); over it they stream as in 1.5. As for streamed photos, `Assets.get(name)` of a photo gives nothing
   (an image layer, a luma map, `ctx.texture` reach it), its decoded picture is closed once it is on the GPU, and it counts once.
+  Under the budget, a photo added by a rebuild is decoded during the rebuild (at its turn only when it does not fit), so the first frame
+  that shows it does not wait: pixi-express adds photos this way.
+  The rule holds as soon as a cap is written, even when no photo is larger than it (one rule, not "when a photo was made smaller"): a
+  canvas or shader layer's setup code cannot read the photos through `Assets` then, as while they stream (documented).
   Why: `Assets` holds one texture per URL, so a photo shared between two movies with different caps would come out at the other
   movie's size (a 4K export after a capped player would reuse the small decodes and be soft; the reverse brings full-size photos back to
   the phone). Two movies of the same photos with caps decode them twice; without a cap nothing changes (the cache wins, as in 1.5).
-- How: `createImageBitmap(blob, { resizeWidth, resizeHeight, resizeQuality: 'high' })`; where the browser ignores the resize (the
-  bitmap comes back full size), the full bitmap is drawn into a canvas of the smaller size (`imageSmoothingQuality: 'high'`) and a
-  bitmap is made of that, the full one closed at once. A URL is fetched to a Blob first (as `loadImageBitmap` does).
+- How: the photo is decoded at full size first (its own size, orientation applied, as today's measuring does: no header parsing, which
+  would have to know HEIC, AVIF, JXL and EXIF), then `createImageBitmap(full, { resizeWidth, resizeHeight, resizeQuality: 'high' })`,
+  and the full bitmap is closed at once. Where the browser ignores the resize (the bitmap comes back full size), the full bitmap is drawn
+  into a canvas of the smaller size (`imageSmoothingQuality: 'high'`) and a bitmap is made of that. A URL is fetched to a Blob first (as
+  `loadImageBitmap` does).
+- The full decode is a moment of the photo's full size (46.5 MB for 12 MP): capped decodes run at most two at a time, and a load in
+  flight counts its full size against the budget until it is capped, so the cap does not bring back the phone's reload in another place
+  (1.5's measuring decoded six at once: WebKit reached about 650 MB during init).
 - `movie.imageMaxSize` reads it (`null` when not set). `check` names it in its `images` line when it is set. The same browser draws the
   same picture every time (deterministic); two browsers may resample a hair differently (documented).
 - `rebuild` keeps the movie's `imageMaxSize` (not a rebuild option: non-goal).
@@ -100,8 +109,12 @@ unloads what only this movie held, revokes the URLs it made (a fetch of one fail
 
 ## Calls made after the builder check
 
-- A movie with `imageMaxSize` holds its photos itself (above). Whether pixi-express's player and export are alive at once no longer
-  matters for the picture: each decodes at its own cap.
+- A movie with `imageMaxSize` holds its photos itself (above). Weighed against: sharing decodes by URL and cap in a cache of the
+  library's own (only movies of the same cap would gain, and `Assets` names are one per page, so two caps would still collide on
+  `Assets.get(name)`; it can be added later without an API change), and using what `Assets` already holds (rejected: a 4K export after a
+  capped player would be soft, a picture changed by an option the export did not write).
+- Whether pixi-express's player and export are alive at once no longer matters for the picture (each decodes at its own cap); it
+  matters for memory (both hold their photos): the docs advise destroying the player, or `releaseAssets`, before a large export.
 
 ## Left to the builder
 
