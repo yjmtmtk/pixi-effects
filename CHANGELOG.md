@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **A scene3d layer's `setup` has `ctx.texture(name)`, as scene2d's: a movie photo on a mesh** (`new FlatMaterial({ baseColorTexture: ctx.texture('p1') })`). A streamed photo is kept loaded for the whole movie (`'read by scene3d'` in `imageStats.pinned` and `check`'s images line, counted against `imageMemory`, its decoded picture closed once it is on the GPU); first asked for in `update` it is said once and that frame waits for it; an unknown name says which there are. A 3D gallery no longer needs an `imageMemory` above every photo (which held each one twice). A reused scene (scene2d or scene3d, across `setVars`) looks a name up in the new tree's assets.
 - **The screen stays on while a movie plays or exports: `movie.init({ keepAwake })`, default true.** A canvas is not a `<video>`, so a phone dimmed and locked the screen in the middle of a movie (an iPhone did during a 100 s photo movie). The movie holds the browser's Screen Wake Lock while it plays (a loop keeps it) and while `render()` exports, lets go when it pauses, ends or is destroyed, and asks again when the page is visible again (the browser lets go when the tab is hidden). A browser without the API, or one that refuses (low battery), plays as before and says nothing. `keepAwake: false` never asks.
 
 ## 1.5.0

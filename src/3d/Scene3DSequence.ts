@@ -15,6 +15,8 @@ import { HOST, type LayerTextureHost, type ShownLayer } from './layerTexture';
 import { blendFilterFor, isAdvancedBlend, type BlendFilterLike } from '../core/blend';
 import type { PropValue } from '../types';
 import type { Scene3DContext, Scene3DLayerSpec } from './types';
+import { awaitLatePhotos, newScenePhotos, sceneTexture } from '../core/sceneTexture';
+import type { PinReason } from '../core/imagePlan';
 
 /** The keys a scene3d layer has besides the common ones. */
 const OWN_KEYS = ['width', 'height', 'view', 'resolution', 'setup', 'update', 'destroy', 'followCamera', 'followLights', 'followFog', 'reuse'] as const;
@@ -45,6 +47,10 @@ export class Scene3DSequence extends Sequence implements RayPickable {
   private _owned: Array<() => void> = [];
   /** What a rebuild matches this layer by (core/reuse.ts); null: never kept (`reuse: false`, no `name`, view options that are not plain data). */
   private _key: string | null = null;
+  /** The streamed photos `ctx.texture` gave this scene (core/sceneTexture.ts), shared with the layer a reused scene goes to. */
+  private _photos = newScenePhotos();
+  /** @internal What this layer keeps loaded, for the movie's plan of the photos (`collectImagePins`). */
+  imagePins(): Iterable<[string, PinReason]> { return this._photos.pins; }
   /** The layer of the tree being replaced whose scene this one takes over at the swap (`commitReuse`): until then it is not this layer's. */
   private _borrowed: Scene3DSequence | null = null;
   /** True once another layer took this layer's scene: destroying this one must not let it go. */
@@ -123,11 +129,14 @@ export class Scene3DSequence extends Sequence implements RayPickable {
     }
 
     const objects: Record<string, object> = {};
-    const ctx: Scene3DContext = { view, root: view.root, camera: view.camera, renderer: renderer as Renderer, width, height, objects };
+    let inSetup = true;
+    const texture = (name: string) => sceneTexture(this.root, this._photos, name, { inSetup: () => inSetup, layer: 'scene3d', say: (k, m) => this._say(k, m) });
+    const ctx: Scene3DContext = { view, root: view.root, camera: view.camera, renderer: renderer as Renderer, width, height, objects, texture };
     Object.defineProperty(ctx, HOST, { value: this._makeHost(), enumerable: false });
     let result: Awaited<ReturnType<Scene3DLayerSpec['setup']>>;
     try {
       result = await spec.setup(ctx);
+      inSetup = false;
     } catch (err) {
       this._destroyView();
       throw new Error(`${this._who()}: setup failed: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
@@ -158,7 +167,10 @@ export class Scene3DSequence extends Sequence implements RayPickable {
     this._objects = objects;
     this._players = d._players;
     this._setupValues = d._setupValues;
-    const ctx: Scene3DContext = { view, root: view.root, camera: d._view!.camera, renderer: renderer as Renderer, width, height, objects };
+    this._photos = d._photos;
+    const ctx: Scene3DContext = { view, root: view.root, camera: d._view!.camera, renderer: renderer as Renderer, width, height, objects,
+      // by this tree's own list (a rebuild may have replaced an asset); setup ran before, so a name asked now is asked late
+      texture: (name: string) => sceneTexture(this.root, this._photos, name, { inSetup: () => false, layer: 'scene3d', say: (k, m) => this._say(k, m) }) };
     const host = this._makeHost();
     Object.defineProperty(ctx, HOST, { value: host, enumerable: false });
     this._ctx = ctx;
@@ -346,6 +358,7 @@ export class Scene3DSequence extends Sequence implements RayPickable {
     }
     this._poseClips(t);
     for (const hook of this._drawHooks) hook();                          // the 2D layers shown on meshes, drawn into their textures at this frame
+    await awaitLatePhotos(this.root, this._photos);                      // a photo update() asked for first: this frame shows it
   }
 
   /**

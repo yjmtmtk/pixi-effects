@@ -9,7 +9,7 @@ import { SetupValues } from '../core/setupValues';
 import type { Scene2DContext, Scene2DLayerSpec } from '../types';
 import type { ImageStreamer } from '../core/ImageStreamer';
 import type { PinReason } from '../core/imagePlan';
-import { assetBinding, missingAsset } from '../core/assetLookup';
+import { awaitLatePhotos, newScenePhotos, sceneTexture } from '../core/sceneTexture';
 
 /**
  * The layer's display object: a container whose `anchor` (the point of its box the layer's x / y name, 0..1 like a sprite's) is its pivot in the box's pixels, so
@@ -71,11 +71,8 @@ export class Scene2DSequence extends Sequence {
   private _donated = false;
   /** What setup left on the objects the keyframes reach, shared with a layer that takes the scene over (core/setupValues.ts). */
   private _setupValues = new SetupValues();
-  /**
-   * The streamed photos `ctx.texture` gave this scene, kept loaded for the movie, and those first asked for after setup (by their key in the
-   * streamer), whose frame waits for them (shared with the layer a reused scene goes to: its ctx is this one's).
-   */
-  private _photos = { pins: new Map<string, PinReason>(), late: [] as string[] };
+  /** The streamed photos `ctx.texture` gave this scene (core/sceneTexture.ts), shared with the layer a reused scene goes to. */
+  private _photos = newScenePhotos();
   /** @internal What this layer keeps loaded, for the movie's plan of the photos (`collectImagePins`). */
   imagePins(): Iterable<[string, PinReason]> { return this._photos.pins; }
 
@@ -125,7 +122,8 @@ export class Scene2DSequence extends Sequence {
       this._flipbooks = donor._flipbooks;
       this._setupValues = donor._setupValues;
       this._photos = donor._photos;
-      this._ctx = { ...donor._ctx!, width, height };
+      // ctx.texture by this tree's own list (a rebuild may have replaced an asset); setup ran before, so a name asked now is asked late
+      this._ctx = { ...donor._ctx!, width, height, texture: (name: string) => sceneTexture(this.root, this._photos, name, { inSetup: () => false, layer: 'scene2d', say: (k, m) => this._say(k, m) }) };
       this.buildFilters();
       return;
     }
@@ -134,25 +132,8 @@ export class Scene2DSequence extends Sequence {
     box.addChild(root);
     const renderer = this.root.renderer as Renderer;
     const objects: Record<string, object> = {};
-    const images = this.root.images;
-    const photos = this._photos;
     let inSetup = true;
-    const texture = (name: string): Texture => {
-      // by the tree's own list: while a rebuild loads a new one, the tree on stage still finds what it was built with
-      const found = assetBinding(this.root, name);
-      if (!found) throw new Error(missingAsset(this.root, name));
-      if (!('key' in found)) return pictureOf(name, found.value);
-      // a streamed photo: its texture at once, pinned, so it is loaded before the first frame (every frame waits for the pins) and never released
-      if (!photos.pins.has(name)) {
-        photos.pins.set(name, 'read by scene2d');
-        if (!inSetup) {
-          // first asked for while a frame is drawn: that frame waits for it (awaitFrameAt), and the author is told where to ask
-          photos.late.push(found.key);
-          this._say(`late:${name}`, `ctx.texture("${name}") was first called in update(); call it in setup() so the picture is ready before the first frame`);
-        }
-      }
-      return images!.pin(found.key, 'read by scene2d');
-    };
+    const texture = (name: string): Texture => sceneTexture(this.root, this._photos, name, { inSetup: () => inSetup, layer: 'scene2d', say: (k, m) => this._say(k, m) });
     const ctx: Scene2DContext = { root, renderer, width, height, objects, texture };
     let result: Awaited<ReturnType<Scene2DLayerSpec['setup']>>;
     try {
@@ -242,9 +223,7 @@ export class Scene2DSequence extends Sequence {
     this._frame(Math.max(0, Math.min(local, this.duration ?? local)));
     // a photo update() asked for first: this frame shows it (kept on the list until it is loaded: a failure is said by the frame, and the
     // next frame tries again). A thumbnail does not wait: it sees the photo is not resident and gives null.
-    const late = this._photos.late, images = this.root.images;
-    if (late.length === 0 || !images || this.root.drawingThumbnail) return;
-    await Promise.all([...late].map(name => images.loaded(name).then(() => { const i = late.indexOf(name); if (i >= 0) late.splice(i, 1); })));
+    await awaitLatePhotos(this.root, this._photos);
   }
 
   private _frame(t: number): void {
@@ -412,12 +391,6 @@ export class Scene2DSequence extends Sequence {
     this._borrowed = null;
     super.destroy();
   }
-}
-
-/** A movie asset's texture: a picture, else a sentence. */
-function pictureOf(name: string, t: unknown): Texture {
-  if (t && typeof (t as { source?: unknown }).source === 'object') return t as Texture;
-  throw new Error(`asset "${name}" is not a picture (ctx.texture gives the texture of an image asset)`);
 }
 
 function dim(v: number | string | undefined, scope: Record<string, number>): number | undefined {

@@ -1,4 +1,4 @@
-import type { Renderer } from 'pixi.js';
+import type { Renderer, Texture } from 'pixi.js';
 import type { Camera3D, Container3D, View3D, View3DOptions } from '@pixi/3d';
 import type { LayerCommon, PropValue, SpaceNow } from '../types';
 
@@ -17,6 +17,12 @@ export interface Scene3DContext {
   height: number;
   /** What setup returned in `objects`, plus `camera` and `view`: the names keyframes reach as `scene3d.<name>.<path>`. */
   objects: Record<string, object>;
+  /**
+   * The texture of the movie asset `name` (`init({ assets })`), for a material (`new FlatMaterial({ baseColorTexture: ctx.texture('p1') })`).
+   * A streamed photo is kept loaded for the whole movie (`imageMemory` counts it); ask in `setup` (first asked in `update`, that frame waits
+   * for it and it is said once). An unknown name says which there are.
+   */
+  texture(name: string): Texture;
   /** With `followCamera`: the composition's camera (and lights, fog) at this moment, as plain numbers, set before every `update`; undefined otherwise. */
   space?: SpaceNow;
 }

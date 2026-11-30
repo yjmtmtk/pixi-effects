@@ -1015,6 +1015,7 @@ interface Scene3DContext
   renderer: Renderer
   root: Container3D
   space?: SpaceNow
+  texture(name: string): Texture<TextureSource<any>>
   view: View3D<Container3D>
   width: number
 interface Scene3DLayerSpec extends LayerCommon

@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8" /><title>film · scene3d ctx.texture</title></head>
+<body style="margin:0">
+  <!-- Test film (tests/films/scene3d-texture.test.ts): 6 photos of 64 x 64, each one flat colour hsl(i * 30, 80%, 50%) (16 KB decoded), a 2 s movie
+       whose one layer is a scene3d layer: a plane facing the camera, covering the view, with an unlit FlatMaterial whose baseColorTexture is
+       ctx.texture('p1') (?late=1: none in setup; update asks ctx.texture('p2') at 1 s and puts it on the plane). ?mem= is imageMemory (0.05 MB:
+       the photos stream). ?backend=webgl: navigator.gpu hidden. ?nope=1: setup asks ctx.texture('nope'). ?reuse=1: the layer has a name and the
+       movie a var {shift} (setVars rebuilds; the layer is reused). The page gives centre(frame) ([r, g, b] of the snapshot's centre),
+       stats() (movie.imageStats), window.__setups (how often setup ran), window.__logs, window.__error. -->
+  <canvas id="stage" width="160" height="90"></canvas>
+  <script>
+    window.__logs = [];
+    for (const k of ['warn', 'error']) { const o = console[k].bind(console); console[k] = (...a) => { window.__logs.push(k + ': ' + a.map(x => (x && x.message) || String(x)).join(' ')); o(...a); }; }
+    if (new URLSearchParams(location.search).get('backend') === 'webgl') Object.defineProperty(navigator, 'gpu', { value: undefined });
+  </script>
+  <script type="importmap">{ "imports": {
+    "pixi.js": "https://esm.sh/pixi.js@8.23.0?bundle-deps", "mediabunny": "https://esm.sh/mediabunny@1.61.3",
+    "@pixi/3d": "../../node_modules/@pixi/3d/dist/pixijs-3d.mjs", "@pixi/3d/extras": "../../node_modules/@pixi/3d/dist/pixijs-3d-extras.mjs" } }</script>
+  <script type="module">
+    import { Movie } from '../../dist/index.js';
+    import { register3D } from '../../dist/3d.js';
+    import { Mesh3D, PlaneGeometry, FlatMaterial } from '@pixi/3d';
+    register3D();
+    const q = new URLSearchParams(location.search);
+    const photo = (i) => { const c = document.createElement('canvas'); c.width = 64; c.height = 64; const g = c.getContext('2d'); g.fillStyle = `hsl(${i * 30}, 80%, 50%)`; g.fillRect(0, 0, 64, 64); return c.toDataURL('image/png'); };
+    const assets = Array.from({ length: 6 }, (_, i) => ({ name: `p${i}`, src: photo(i) }));
+    window.__setups = 0;
+    const layer = {
+      type: 'scene3d', ...(q.has('reuse') ? { name: 'gallery' } : {}), width: 160, height: 90, initial: { x: 80, y: 45, anchorX: 0.5, anchorY: 0.5 },
+      setup: ({ root, camera, texture }) => {
+        window.__setups++;
+        if (q.has('nope')) texture('nope');
+        const material = new FlatMaterial(q.has('late') ? { baseColor: 0x000000 } : { baseColorTexture: texture('p1') });
+        const plane = new Mesh3D({ geometry: new PlaneGeometry({ width: 8, height: 8 }), material });
+        root.addChild(plane);
+        camera.position.set(0, 0, 3); camera.lookAt({ x: 0, y: 0, z: 0 });
+        return { objects: { plane } };
+      },
+      ...(q.has('late') ? { update: (t, ctx) => { if (t >= 1 && !ctx.objects.plane.__late) { ctx.objects.plane.__late = true; ctx.objects.plane.material = new FlatMaterial({ baseColorTexture: ctx.texture('p2') }); } } } : {}),
+    };
+    const composition = { layers: [layer, ...(q.has('reuse') ? [{ type: 'shape', shape: 'rect', width: 10, height: 10, initial: { x: '5 + shift', y: 5, fill: '#ffffff' } }] : [])] };
+    const movie = new Movie();
+    window.movie = movie;
+    try {
+      await movie.init({
+        canvas: document.getElementById('stage'), width: 160, height: 90, duration: 2, frameRate: 30, background: '#000000',
+        ...(q.has('mem') ? { imageMemory: Number(q.get('mem')) } : {}), ...(q.has('reuse') ? { vars: { shift: 0 } } : {}), assets, composition,
+      });
+    } catch (e) { window.__error = String(e && e.message || e); }
+    window.centre = async (frame) => { const img = await movie.snapshot(frame, { as: 'imageData' }); const i = (45 * img.width + 80) * 4; return [img.data[i], img.data[i + 1], img.data[i + 2]]; };
+    window.stats = () => movie.imageStats;
+    window.__ready = true;
+  </script>
+</body>
+</html>
