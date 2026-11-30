@@ -7,6 +7,7 @@ import { gpuAlphaReader, pixiTextureOps, type ImageStreamer, type ImageStreamerS
 import { WHOLE_COPIES, resolveImageMemory, textureBytes, type DeviceClass } from './imageBudget';
 import { collectImagePins, collectImageUses, planImages, type ImageUse, type PinReason } from './imagePlan';
 import { installQuietUnbind, quietUnbind } from './quietUnbind';
+import { ScreenAwake } from './keepAwake';
 import { CompositionSequence } from '../sequences/Composition';
 import { mixdown, limitMix, normalizeMix, cleanMix, type MixStats } from './AudioMixer';
 import { analyzeAudio, type AudioReport, type AudioInspectOptions } from './inspectAudio';
@@ -95,6 +96,11 @@ export interface MovieOptions {
    * a number written here is used on every device. `movie.imageMemory` is the number in use.
    */
   imageMemory?: number;
+  /**
+   * Keep the screen on while the movie plays or exports (the browser's Screen Wake Lock; a canvas is not a `<video>`, so a phone dims and
+   * locks the screen otherwise). Default true; nothing happens where the browser has no Screen Wake Lock. `false` never asks.
+   */
+  keepAwake?: boolean;
 }
 
 export type { MotionBlurSpec, MotionBlurOptions };
@@ -251,6 +257,8 @@ export class Movie {
   private _muted = false;
   private _loop = false;
   private _isPlaying = false;
+  /** The screen wake lock (`init({ keepAwake })`): held while it plays or exports; null with `keepAwake: false`. */
+  private _awake: ScreenAwake | null = null;
   private _currentFrame = 0;
   private _totalFrames = 0;
   private _width = 0;
@@ -497,7 +505,11 @@ export class Movie {
   }
 
   async init(options: MovieOptions = {}): Promise<void> {
-    warnUnknownOptions('movie.init()', options, ['width', 'height', 'duration', 'frameRate', 'background', 'canvas', 'assets', 'composition', 'vars', 'poster', 'motionBlur', 'loader', 'loop', 'loudness', 'imageMemory']);
+    warnUnknownOptions('movie.init()', options, ['width', 'height', 'duration', 'frameRate', 'background', 'canvas', 'assets', 'composition', 'vars', 'poster', 'motionBlur', 'loader', 'loop', 'loudness', 'imageMemory', 'keepAwake']);
+    if (options.keepAwake !== undefined && typeof options.keepAwake !== 'boolean') {
+      throw new Error(`pixi-effects: movie.init({ keepAwake }) is true or false (keepAwake: false leaves the screen to the browser), got ${JSON.stringify(options.keepAwake)}`);
+    }
+    this._awake = options.keepAwake === false ? null : new ScreenAwake();
     if (options.loudness !== undefined && options.loudness !== false && !(typeof options.loudness === 'number' && Number.isFinite(options.loudness) && options.loudness <= 0 && options.loudness >= -70)) {
       throw new Error(`pixi-effects: movie.init({ loudness }) is the loudness of the whole mix in LUFS: a number from -70 to 0 (-16 is usual for web video: loudness: -16), or false for no change; got ${JSON.stringify(options.loudness)}`);
     }
@@ -1730,6 +1742,7 @@ export class Movie {
     if (this._currentFrame >= this._totalFrames) this._currentFrame = 0;
     const wasPlaying = this._isPlaying;
     this._isPlaying = true;
+    this._awake?.want('play', true);
     const startFrame = this._currentFrame;
     const startTime = performance.now() - (this._currentFrame / this._frameRate * 1000);
     let inFlight = false;
@@ -1788,6 +1801,7 @@ export class Movie {
   pause(): void {
     const wasPlaying = this._isPlaying;
     this._isPlaying = false;
+    this._awake?.want('play', false);
     this._cancelAudioStart?.();
     this._cancelAudioStart = null;
     if (this._raf) {
@@ -1838,16 +1852,21 @@ export class Movie {
 
   async render(options?: RenderOptions): Promise<Blob> {
     warnUnknownOptions('movie.render()', options, ['format', 'video', 'audio', 'motionBlur', 'range', 'scene', 'scale', 'draft']);
+    this._awake?.want('export', true);
     try {
       return await this._exclusive(() => this._quietly(() => exportFrames(this, options)));
     } catch (err) {
       this._emitError('render', err);
       throw err;
+    } finally {
+      this._awake?.want('export', false);
     }
   }
 
   async destroy(): Promise<void> {
     safeRun(() => this.pause());
+    safeRun(() => this._awake?.destroy());
+    this._awake = null;
     this._timeFilters = [];
     const loud = quietUnbind();                                               // the textures it drew with a moment ago go; it never draws again
     try {

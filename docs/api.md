@@ -49,6 +49,7 @@ interface MovieOptions {
   motionBlur?: boolean | number | { samples?: number; shutter?: number };   // blur for render() / snapshot() / contactSheet(), not live playback; see Motion blur
   loader?:     HTMLElement | string | false;   // the page's loader (see pixi-effects/loader.css): shows how far init is (a bar, "BUILDING LAYERS 62%"), faded out when ready, stopped if init fails; default: a .pe-loader next to the canvas
   imageMemory?: number;             // MB of decoded photos kept at once (default 1024 on a desktop, 384 on a phone or tablet); when twice the photos are over it (held whole they count twice), photos load near their turn (see DSL reference: Assets)
+  keepAwake?:  boolean;             // keep the screen on while the movie plays or exports (default true: the browser's Screen Wake Lock; a phone dims and locks the screen for a canvas otherwise); false never asks; nothing happens where the browser has no Screen Wake Lock
 }
 ```
 

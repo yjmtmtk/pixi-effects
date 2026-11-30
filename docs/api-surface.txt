@@ -411,6 +411,7 @@ interface MovieOptions
   frameRate?: number
   height?: number
   imageMemory?: number
+  keepAwake?: boolean
   loader?: LoaderOption
   loop?: boolean
   loudness?: number | false
