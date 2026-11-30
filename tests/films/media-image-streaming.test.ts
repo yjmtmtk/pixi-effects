@@ -1519,6 +1519,29 @@ runFilms('Media: a streamed photo is on the GPU only; a photo held whole counts 
     expect(r).toMatchObject({ logs: [], errors: [] });
   }, 120_000);
 
+  it('WebGPU: a rebuild that removes the photo on screen leaves no cached bind group that holds it once the next frame is drawn', async () => {
+    const r = await withFilm('media-image-streaming', (film) => film.eval<any>(`(async () => {
+      const r = movie.app.renderer;
+      if (r.name !== 'webgpu') return { renderer: r.name };
+      const made = new Map();
+      const create = r.bindGroup._createBindGroup.bind(r.bindGroup);
+      r.bindGroup._createBindGroup = (group, ...a) => { const g = create(group, ...a); made.set(g, Object.values(group.resources).filter(x => x && x._resourceType === 'textureSource')); return g; };
+      await movie.gotoFrame(80);   // photo 5, first drawn after the wrap
+      const source = movie._images.entries.get('p5').source;
+      const holding = () => Object.values(r.bindGroup._hash).filter(e => e && e.gpuBindGroup && (made.get(e.gpuBindGroup) ?? []).includes(source)).length;
+      const before = holding();
+      const rebuilt = await rebuildWith(5);   // photos 0 to 4: photo 5, on screen, goes at the swap
+      await stageNow(); await stageNow();
+      return { renderer: r.name, error: rebuilt.error, destroyed: source.destroyed, before, after: holding(), logs: window.__logs, errors: window.__errors };
+    })()`), { query: 'mem=0.05' });
+    expect(r.renderer).toBe('webgpu');
+    expect(r.error).toBeNull();
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.destroyed, 'photo 5 was let go').toBe(true);
+    expect(r.after).toBe(0);
+    expect(r).toMatchObject({ logs: [], errors: [] });
+  }, 120_000);
+
   it('a photo released between the prepare and the draw (the GPU lost its textures then) is prepared again before the frame is drawn', async () => {
     const r = await withFilm('media-image-streaming', (film) => film.eval<any>(`(async () => {
       const want = await frameAt(40);

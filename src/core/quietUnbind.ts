@@ -10,7 +10,7 @@ import { BindGroup } from 'pixi.js';
  * real PixiJS warnings.
  *
  * So while a teardown runs (`quietUnbind()` … the function it returns), a bind group unbinds a destroyed resource as PixiJS does
- * (`resources[i] = null`, dirty) without calling `warn()`; at any other time, and for any other change, PixiJS's own handler runs. The handler is
+ * (8.23: the slot emptied and the group keyed again, `_rekey(index, -1)`; an older PixiJS: the slot emptied, dirty) without calling `warn()`; at any other time, and for any other change, PixiJS's own handler runs. The handler is
  * put on `BindGroup.prototype` once, before the first renderer exists: a bind group registers the function it finds there as its listener and
  * removes that same function in its `destroy()`, so swapping it only for the teardown would miss the listeners and leave them behind.
  */

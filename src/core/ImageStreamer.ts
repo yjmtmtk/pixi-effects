@@ -29,23 +29,68 @@ export interface TextureOps<T, S> {
   placeholder(): S;
 }
 
+/** A cached native bind group of PixiJS 8.23 (WebGPU): what `getBindGroup` stamps with `renderer.gc.now` at every render call that uses it. */
+interface BindGroupEntry { _gcLastUsed: number; unload(): void }
+
+/**
+ * Takes out of PixiJS's cache of native bind groups (WebGPU, `renderer.bindGroup._hash`) every entry no render call used since `before`,
+ * unloading it as PixiJS's GC would later; a draw that needs one makes it again. An entry of another shape (an older PixiJS kept the
+ * native group itself there) and a renderer without the cache (WebGL) are left alone.
+ */
+export function dropIdleBindGroups(renderer: Renderer, before: number): void {
+  const hash = (renderer as unknown as { bindGroup?: { _hash?: Record<string, unknown> | null } }).bindGroup?._hash;
+  if (!hash) return;
+  for (const slot in hash) {
+    const e = hash[slot] as Partial<BindGroupEntry> | null | undefined;
+    if (!e || typeof e.unload !== 'function' || typeof e._gcLastUsed !== 'number' || e._gcLastUsed >= before) continue;
+    e.unload();
+    delete hash[slot];
+  }
+}
+
 /**
  * WebGPU: PixiJS caches each native bind group (the textures and samplers a draw binds) and keeps it until its GC finds it unused for 60 s
  * (checked every 30 s). A bind group holds the textures it was made over, and WebKit on iOS keeps a destroyed texture's memory while one
  * does: photos streamed every half second piled up behind them (an iPhone 15 Plus reloaded the tab after 25 to 90 photos at any
- * imageMemory, and played 200 with the GC run every second). So once a photo is released, the cached bind groups the last render did not
- * use go at once, as the GC would let them go later; a draw that needs one makes it again. WebGL has no such cache.
+ * imageMemory, and played 200 with the GC run every second). So once a photo is released, `sweep()` drops the cached bind groups the frame
+ * on screen did not use: at the end of the task (several releases, one pass), and again after the next frame (a photo destroyed while
+ * the frame on screen still showed it, as a rebuild's swap does). The frame on screen began at its first render call (a matte, a 3D layer
+ * or a scene drawn to a texture before the canvas); a render that is not a frame (a pick readback, a thumbnail's copy) does not move it.
  */
-function dropIdleBindGroups(renderer: Renderer): void {
-  const hash = (renderer as unknown as { bindGroup?: { _hash?: Record<string, { _gcLastUsed: number; unload(): void } | undefined> } }).bindGroup?._hash;
-  if (!hash) return;
-  const now = renderer.gc.now;   // the latest render's moment: what it drew was stamped with it
-  for (const slot in hash) {
-    const entry = hash[slot];
-    if (!entry || entry._gcLastUsed >= now) continue;
-    entry.unload();
-    delete hash[slot];
-  }
+export function bindGroupSweeper(renderer: Renderer): { sweep(): void } {
+  const r = renderer as unknown as {
+    gc?: { now?: number };
+    view?: { renderTarget?: unknown };
+    runners?: { prerender?: { add(o: object): void }; postrender?: { add(o: object): void } };
+  };
+  let frameStart = -Infinity;            // where the frame on screen began
+  let begun: number | null = null;       // the first render call since that frame
+  let screen = false, again = false, queued = false;
+  r.runners?.prerender?.add({
+    prerender: (o?: { target?: unknown }) => {
+      const now = r.gc?.now;
+      if (typeof now !== 'number') return;
+      if (begun === null) begun = now;
+      screen = o?.target !== undefined && o.target === r.view?.renderTarget;
+    },
+  });
+  r.runners?.postrender?.add({
+    postrender: () => {
+      if (!screen) return;
+      screen = false;
+      frameStart = begun ?? frameStart;
+      begun = null;
+      if (again) { again = false; dropIdleBindGroups(renderer, frameStart); }
+    },
+  });
+  return {
+    sweep() {
+      again = true;
+      if (queued) return;
+      queued = true;
+      queueMicrotask(() => { queued = false; dropIdleBindGroups(renderer, frameStart); });
+    },
+  };
 }
 
 /** The ops over PixiJS: the loader mirrors `loadTextures` (Assets), the upload is the renderer's own. */
@@ -54,6 +99,8 @@ export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = ()
   // added before this): every streamer made with these ops lets its photos go (the movie's, and one a rebuild is filling), then the movie
   // draws again
   const streamers = new Set<{ gpuLost(): void }>();
+  const uploaded = new WeakSet<TextureSource>();
+  const bindGroups = bindGroupSweeper(renderer);
   renderer.runners.contextChange.add({ contextChange: () => { for (const s of streamers) s.gpuLost(); afterGpuLost(); } });
   const decode = (src: string | Blob): Promise<ImageBitmap> => (typeof src === 'string' ? loadImageBitmap(src) : createImageBitmap(src));
   const resolution = (src: string | Blob): number => (typeof src === 'string' ? getResolutionOfUrl(src) : 1);
@@ -90,11 +137,16 @@ export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = ()
     upload: src => {
       src.autoGarbageCollect = false;
       renderer.texture.initSource(src);
+      uploaded.add(src);
       if (typeof ImageBitmap !== 'undefined' && src.resource instanceof ImageBitmap) src.resource.close();
     },
     // a released photo is off screen, but the bind group of its last draw still holds it: the next draw makes a new one, so PixiJS need not
-    // warn. Then the native bind groups no draw used since the last render go (`dropIdleBindGroups`)
-    destroySource: src => { const loud = quietUnbind(); try { src.destroy(); } finally { loud(); } dropIdleBindGroups(renderer); },
+    // warn. Then the native bind groups the frame on screen did not use go (`bindGroupSweeper`)
+    destroySource: src => {
+      const loud = quietUnbind();
+      try { src.destroy(); } finally { loud(); }
+      if (uploaded.has(src)) bindGroups.sweep();   // one never on the GPU is in no bind group
+    },
     destroyTexture: tex => { tex.destroy(false); },
     track: s => { streamers.add(s); return () => { streamers.delete(s); }; },
     placeholder: () => new BufferImageSource({ resource: new Uint8Array(4), width: 1, height: 1, label: 'pixi-effects image placeholder' }),
