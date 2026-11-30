@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **A streamed photo given to a PixiJS 3D material by scene3d's `ctx.texture` is drawn once it loads.** A photo not yet loaded when `setup` asked for it (an `imageMemory` far below one photo) stayed the placeholder in the material for good: the photo comes in by its texture's source being swapped, which a 2D sprite follows and a PixiJS 3D material does not (it binds a texture's source when the texture is put in its slot). The layer now puts such a texture in its slots again when its source changes.
+- **Destroying one movie no longer breaks another movie on the page (WebGL, scene3d).** `destroy()` released PixiJS's global resources (pools every renderer of the page shares, PixiJS 3D's geometry atlas among them), so another movie with a scene3d layer threw "Cannot read properties of null (reading 'aNormal')" at its next frame. A movie now tears down its own renderer only.
+
 ## 1.6.0
 
 - **`movie.destroy({ releaseAssets: true })` lets go of what only this movie held.** Every asset of its list that no other live movie holds leaves PixiJS's `Assets` and is destroyed, and the object URLs the library made for its Blobs and Files are revoked, so a Blob (tens to 200 MB after a 4K export) can be collected; an app no longer calls `Assets.unload` itself. What the page loaded through `Assets` itself stays, and so does what another movie shows. Without the option `destroy()` is as before (what the movie loaded stays in `Assets`).

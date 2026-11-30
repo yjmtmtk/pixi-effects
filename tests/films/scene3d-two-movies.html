@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8" /><title>film · two scene3d movies on one page</title></head>
+<body style="margin:0">
+  <!-- Test film (tests/films/scene3d-two-movies.test.ts): make() builds a movie (its own canvas, 160 x 90, 3 s) whose one scene3d layer is a red
+       plane (Mesh3D + PlaneGeometry + FlatMaterial; ?lit=1: Material3D and a DirectionalLight) facing the camera. centre(m, frame) is the
+       snapshot's centre pixel. ?backend=webgl: navigator.gpu hidden. window.__logs, window.__errors. -->
+  <script>
+    window.__logs = [];
+    for (const k of ['warn', 'error']) { const o = console[k].bind(console); console[k] = (...a) => { window.__logs.push(k + ': ' + a.map(x => (x && x.message) || String(x)).join(' ')); o(...a); }; }
+    window.addEventListener('error', e => window.__logs.push('uncaught: ' + e.message));
+    window.addEventListener('unhandledrejection', e => window.__logs.push('unhandled: ' + ((e.reason && e.reason.message) || String(e.reason))));
+    if (new URLSearchParams(location.search).get('backend') === 'webgl') Object.defineProperty(navigator, 'gpu', { value: undefined });
+  </script>
+  <script type="importmap">{ "imports": {
+    "pixi.js": "https://esm.sh/pixi.js@8.23.0?bundle-deps", "mediabunny": "https://esm.sh/mediabunny@1.61.3",
+    "@pixi/3d": "../../node_modules/@pixi/3d/dist/pixijs-3d.mjs", "@pixi/3d/extras": "../../node_modules/@pixi/3d/dist/pixijs-3d-extras.mjs" } }</script>
+  <script type="module">
+    import { Movie } from '../../dist/index.js';
+    import { register3D } from '../../dist/3d.js';
+    import { Mesh3D, PlaneGeometry, FlatMaterial, Material3D, DirectionalLight } from '@pixi/3d';
+    register3D();
+    const lit = new URLSearchParams(location.search).has('lit');
+    const composition = { layers: [{ type: 'scene3d', name: 'room', width: 160, height: 90, initial: { x: 80, y: 45, anchorX: 0.5, anchorY: 0.5 },
+      setup: ({ root, camera }) => {
+        const mesh = new Mesh3D({ geometry: new PlaneGeometry({ width: 8, height: 8 }), material: lit ? new Material3D({ baseColor: 0xff0000 }) : new FlatMaterial({ baseColor: 0xff0000 }) });
+        root.addChild(mesh);
+        if (lit) root.addChild(new DirectionalLight({ intensity: 3 }));
+        camera.position.set(0, 0, 3); camera.lookAt({ x: 0, y: 0, z: 0 });
+        return { objects: { mesh } };
+      } }] };
+    window.make = async () => {
+      const canvas = document.createElement('canvas'); canvas.width = 160; canvas.height = 90; document.body.appendChild(canvas);
+      const m = new Movie(); m.on('error', e => window.__errors.push(e.where + ': ' + e.message));
+      await m.init({ canvas, width: 160, height: 90, frameRate: 30, duration: 3, background: '#000000', composition });
+      return m;
+    };
+    window.__errors = [];
+    window.centre = async (m, frame) => { const img = await m.snapshot(frame, { as: 'imageData' }); const i = (45 * img.width + 80) * 4; return [img.data[i], img.data[i + 1], img.data[i + 2]]; };
+    window.__ready = true;
+  </script>
+</body>
+</html>

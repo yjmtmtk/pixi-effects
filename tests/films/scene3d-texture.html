@@ -50,6 +50,10 @@
     } catch (e) { window.__error = String(e && e.message || e); }
     window.centre = async (frame) => { const img = await movie.snapshot(frame, { as: 'imageData' }); const i = (45 * img.width + 80) * 4; return [img.data[i], img.data[i + 1], img.data[i + 2]]; };
     window.stats = () => movie.imageStats;
+    // the canvas as the viewer sees it now (no seek): read inside PixiJS's ticker, after its own render
+    window.stageCentre = () => new Promise((resolve) => { const t = movie.app.ticker; const once = () => { t.remove(once);
+      const src = movie.app.canvas, c = document.createElement('canvas'); c.width = src.width; c.height = src.height; const g = c.getContext('2d');
+      const vf = new VideoFrame(src, { timestamp: 0 }); g.drawImage(vf, 0, 0); vf.close(); const d = g.getImageData(80, 45, 1, 1).data; resolve([d[0], d[1], d[2]]); }; t.add(once, null, -50); });
     window.__ready = true;
   </script>
 </body>

@@ -1,5 +1,5 @@
 import { Plane, Vector3, View3D, type Container3D } from '@pixi/3d';
-import { AlphaFilter, Matrix, RenderTexture, type Container, type Filter, type Renderer } from 'pixi.js';
+import { AlphaFilter, Matrix, RenderTexture, Texture, type Container, type Filter, type Renderer } from 'pixi.js';
 import type { CanvasCheck } from '../sequences/Canvas';
 import { Sequence } from '../sequences/Base';
 import { buildScope } from '../expr/Scope';
@@ -51,6 +51,39 @@ export class Scene3DSequence extends Sequence implements RayPickable {
   private _photos = newScenePhotos();
   /** @internal What this layer keeps loaded, for the movie's plan of the photos (`collectImagePins`). */
   imagePins(): Iterable<[string, PinReason]> { return this._photos.pins; }
+  /** The textures `ctx.texture` gave this scene, with the source each was last bound with (shared with the layer a reused scene goes to). */
+  private _handed = new Map<Texture, unknown>();
+
+  private _hand(texture: Texture): Texture {
+    if (!this._handed.has(texture)) this._handed.set(texture, texture.source);
+    return texture;
+  }
+
+  /**
+   * A streamed photo comes in (and goes, and comes back after the GPU lost its textures) by its texture's source being swapped: a 2D sprite
+   * follows, but a PixiJS 3D material binds a texture's source when the texture is put in its slot and at its first draw, and keeps it. So
+   * each frame, a material that holds a texture `ctx.texture` gave, whose source changed, has that texture put in its slot again (through
+   * a slot of another source, which is what makes the material bind anew).
+   */
+  private _rebindSwapped(): void {
+    let swapped: Set<Texture> | null = null;
+    for (const [texture, seen] of this._handed) {
+      if (texture.source === seen) continue;
+      (swapped ??= new Set()).add(texture);
+      this._handed.set(texture, texture.source);
+    }
+    if (!swapped || !this._view) return;
+    type Slots = { _textures?: Texture[]; _setTextureSlot?: (index: number, t: Texture) => void };
+    const visit = (node: { children?: unknown[]; material?: unknown; materials?: unknown[] }): void => {
+      for (const m of [node.material, ...(node.materials ?? [])] as Array<Slots | undefined>) {
+        const slots = m?._textures;
+        if (!slots || typeof m!._setTextureSlot !== 'function') continue;
+        slots.forEach((t, i) => { if (swapped!.has(t)) { m!._setTextureSlot!(i, Texture.EMPTY); m!._setTextureSlot!(i, t); } });
+      }
+      for (const c of node.children ?? []) visit(c as never);
+    };
+    visit(this._view.root as never);
+  }
   /** The layer of the tree being replaced whose scene this one takes over at the swap (`commitReuse`): until then it is not this layer's. */
   private _borrowed: Scene3DSequence | null = null;
   /** True once another layer took this layer's scene: destroying this one must not let it go. */
@@ -130,7 +163,7 @@ export class Scene3DSequence extends Sequence implements RayPickable {
 
     const objects: Record<string, object> = {};
     let inSetup = true;
-    const texture = (name: string) => sceneTexture(this.root, this._photos, name, { inSetup: () => inSetup, layer: 'scene3d', say: (k, m) => this._say(k, m) });
+    const texture = (name: string) => this._hand(sceneTexture(this.root, this._photos, name, { inSetup: () => inSetup, layer: 'scene3d', say: (k, m) => this._say(k, m) }));
     const ctx: Scene3DContext = { view, root: view.root, camera: view.camera, renderer: renderer as Renderer, width, height, objects, texture };
     Object.defineProperty(ctx, HOST, { value: this._makeHost(), enumerable: false });
     let result: Awaited<ReturnType<Scene3DLayerSpec['setup']>>;
@@ -168,9 +201,10 @@ export class Scene3DSequence extends Sequence implements RayPickable {
     this._players = d._players;
     this._setupValues = d._setupValues;
     this._photos = d._photos;
+    this._handed = d._handed;
     const ctx: Scene3DContext = { view, root: view.root, camera: d._view!.camera, renderer: renderer as Renderer, width, height, objects,
       // by this tree's own list (a rebuild may have replaced an asset); setup ran before, so a name asked now is asked late
-      texture: (name: string) => sceneTexture(this.root, this._photos, name, { inSetup: () => false, layer: 'scene3d', say: (k, m) => this._say(k, m) }) };
+      texture: (name: string) => this._hand(sceneTexture(this.root, this._photos, name, { inSetup: () => false, layer: 'scene3d', say: (k, m) => this._say(k, m) })) };
     const host = this._makeHost();
     Object.defineProperty(ctx, HOST, { value: host, enumerable: false });
     this._ctx = ctx;
@@ -359,6 +393,7 @@ export class Scene3DSequence extends Sequence implements RayPickable {
     this._poseClips(t);
     for (const hook of this._drawHooks) hook();                          // the 2D layers shown on meshes, drawn into their textures at this frame
     await awaitLatePhotos(this.root, this._photos);                      // a photo update() asked for first: this frame shows it
+    this._rebindSwapped();
   }
 
   /**

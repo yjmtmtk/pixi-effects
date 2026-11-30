@@ -1894,7 +1894,9 @@ export class Movie {
       if (opts.releaseAssets && this._assets) { const a = this._assets; safeRun(() => releaseAssets(a)); }
       safeRun(() => this.timeline?.kill());
       this.timeline = null;
-      safeRun(() => this.app?.destroy(true, { children: true, texture: true }));
+      // `{ removeView: true }`, not `true`: `true` also releases PixiJS's global resources (GlobalResourceRegistry), pools every renderer
+      // of the page shares (PixiJS 3D's geometry atlas among them): another movie on the page lost its geometry and threw at its next frame
+      safeRun(() => this.app?.destroy({ removeView: true }, { children: true, texture: true }));
       this.app = null;
     } finally { loud(); }
     if (this._assets) {

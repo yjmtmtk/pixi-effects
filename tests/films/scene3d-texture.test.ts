@@ -24,6 +24,20 @@ runFilms('scene3d ctx.texture: a movie asset in a PixiJS 3D material, streamed o
     expect(r.logs).toEqual([]);
   }, 120_000);
 
+  // pixi-express (1.6.0): with imageMemory far below one photo, nothing is resident when setup asks ctx.texture('p1'): the texture shows the
+  // placeholder then, and the photo comes in later by swapping the texture's source. A PixiJS 3D material kept the placeholder.
+  for (const backend of ['webgpu', 'webgl'])
+  it(`${backend}: a streamed photo that is not loaded yet when setup asks for it is drawn once it is (the material follows the texture)`, async () => {
+    const r = await run<any>(`mem=0.0001${backend === 'webgl' ? '&backend=webgl' : ''}`, `
+      await new Promise(r => setTimeout(r, 300)); const shown = await stageCentre();
+      return { error: window.__error ?? null, renderer: movie.app.renderer.name, shown, c0: await centre(0), c45: await centre(45) };`);
+    expect(r.error).toBeNull();
+    expect(r.renderer).toBe(backend);
+    expect(near(r.shown, P1), `the canvas after init, no seek: ${r.shown}`).toBe(true);
+    expect(near(r.c0, P1), `frame 0: ${r.c0}`).toBe(true);
+    expect(near(r.c45, P1), `frame 45: ${r.c45}`).toBe(true);
+  }, 120_000);
+
   it('a photo held whole (no imageMemory): the same picture', async () => {
     const r = await run<any>('', `return { error: window.__error ?? null, c: await centre(30), streaming: stats().streaming, logs: window.__logs };`);
     expect(r).toMatchObject({ error: null, streaming: false, logs: [] });
