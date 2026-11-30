@@ -24,13 +24,27 @@ export function installQuietUnbind(): void {
   const proto = BindGroup.prototype as unknown as { onResourceChange: (resource: { destroyed?: boolean }) => void };
   const original = proto.onResourceChange;
   if (typeof original !== 'function') return;
-  proto.onResourceChange = function (this: { resources: Record<string, unknown> | null; _dirty: boolean }, resource: { destroyed?: boolean }): void {
+  proto.onResourceChange = function (this: QuietBindGroup, resource: { destroyed?: boolean }): void {
     if (!quietDepth || !resource?.destroyed) { original.call(this, resource); return; }
-    this._dirty = true;
     const resources = this.resources;
-    if (resources) for (const i in resources) if (resources[i] === resource) resources[i] = null;
+    if (!resources) return;
+    if (Array.isArray(this._resourceKeys) && typeof this._rekey === 'function') {
+      // PixiJS 8.23's own steps without the warning: the slot is emptied and the group keyed again, so it leaves the cached native bind
+      // group that holds the destroyed resource (dropped by the streamer at once, or by PixiJS's GC later)
+      for (const index of this._resourceKeys) {
+        if (resources[index] !== resource) continue;
+        resources[index] = null;
+        this._rekey(index, -1);
+      }
+      return;
+    }
+    this._dirty = true;   // an older PixiJS: the slot is emptied and the group marked to be made again
+    for (const i in resources) if (resources[i] === resource) resources[i] = null;
   };
 }
+
+/** What the quiet handler reads of a PixiJS BindGroup (8.23: `_resourceKeys`, `_rekey`; older: `_dirty`). */
+interface QuietBindGroup { resources: Record<string, unknown> | null; _resourceKeys?: number[]; _rekey?: (index: number, id: number) => void; _dirty?: boolean }
 
 /** Until the returned function is called, a destroyed resource leaves its bind groups without a warning. */
 export function quietUnbind(): () => void {

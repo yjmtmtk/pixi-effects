@@ -1490,6 +1490,35 @@ runFilms('Media: a streamed photo is on the GPU only; a photo held whole counts 
     expect(r).toMatchObject({ logs: [], errors: [] });
   }, 120_000);
 
+  // the iPhone check (iPhone 15 Plus, WebGPU): with the bitmaps closed, the tab still reloaded after 25 to 90 photos, at any imageMemory
+  // (186 MB resident at 192); run PixiJS's GC every second and it played all 200. A native bind group PixiJS caches holds the texture it
+  // was made with, and the cache keeps it until the GC finds it unused for 60 s: a streamed photo released was still held there (WebKit
+  // on iOS keeps the texture's memory while a bind group holds it). So a release lets go of the cached bind groups no draw used since.
+  it('WebGPU: a released photo leaves no cached bind group that holds its texture', async () => {
+    const r = await withFilm('media-image-streaming', (film) => film.eval<any>(`(async () => {
+      const r = movie.app.renderer;
+      if (r.name !== 'webgpu') return { renderer: r.name };
+      // each native bind group made, with the texture sources it was made over
+      const made = new Map();
+      const create = r.bindGroup._createBindGroup.bind(r.bindGroup);
+      r.bindGroup._createBindGroup = (group, ...a) => { const g = create(group, ...a); made.set(g, Object.values(group.resources).filter(x => x && x._resourceType === 'textureSource')); return g; };
+      // photo 5 (2.5 s to 3 s) is first drawn now, after the wrap: its bind groups are recorded
+      await movie.gotoFrame(80);
+      const source = movie._images.entries.get('p5').source;
+      const before = Object.values(r.bindGroup._hash).filter(e => e.gpuBindGroup && (made.get(e.gpuBindGroup) ?? []).includes(source)).length;
+      for (const f of [120, 150, 170]) await movie.gotoFrame(f);
+      const released = !residents().resident.includes('p5');
+      const cached = Object.values(r.bindGroup._hash).filter(e => e.gpuBindGroup && (made.get(e.gpuBindGroup) ?? []).includes(source)).length;
+      return { renderer: r.name, released, before, cached, frame: (await frameAt(80)).h, logs: window.__logs, errors: window.__errors };
+    })()`), { query: 'mem=0.05' });
+    expect(r.renderer).toBe('webgpu');
+    expect(r.before, 'drawn: a cached bind group holds it').toBeGreaterThan(0);
+    expect(r.released, 'p5 was released').toBe(true);
+    expect(r.cached, 'bind groups in the cache that hold the released photo').toBe(0);
+    expect(r.frame, 'loaded again, it draws').toBe((await reference())[80]!.h);
+    expect(r).toMatchObject({ logs: [], errors: [] });
+  }, 120_000);
+
   it('a photo released between the prepare and the draw (the GPU lost its textures then) is prepared again before the frame is drawn', async () => {
     const r = await withFilm('media-image-streaming', (film) => film.eval<any>(`(async () => {
       const want = await frameAt(40);

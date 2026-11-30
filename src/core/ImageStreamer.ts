@@ -29,6 +29,25 @@ export interface TextureOps<T, S> {
   placeholder(): S;
 }
 
+/**
+ * WebGPU: PixiJS caches each native bind group (the textures and samplers a draw binds) and keeps it until its GC finds it unused for 60 s
+ * (checked every 30 s). A bind group holds the textures it was made over, and WebKit on iOS keeps a destroyed texture's memory while one
+ * does: photos streamed every half second piled up behind them (an iPhone 15 Plus reloaded the tab after 25 to 90 photos at any
+ * imageMemory, and played 200 with the GC run every second). So once a photo is released, the cached bind groups the last render did not
+ * use go at once, as the GC would let them go later; a draw that needs one makes it again. WebGL has no such cache.
+ */
+function dropIdleBindGroups(renderer: Renderer): void {
+  const hash = (renderer as unknown as { bindGroup?: { _hash?: Record<string, { _gcLastUsed: number; unload(): void } | undefined> } }).bindGroup?._hash;
+  if (!hash) return;
+  const now = renderer.gc.now;   // the latest render's moment: what it drew was stamped with it
+  for (const slot in hash) {
+    const entry = hash[slot];
+    if (!entry || entry._gcLastUsed >= now) continue;
+    entry.unload();
+    delete hash[slot];
+  }
+}
+
 /** The ops over PixiJS: the loader mirrors `loadTextures` (Assets), the upload is the renderer's own. */
 export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = () => {}): TextureOps<Texture, TextureSource> {
   // the GPU lost its textures (a WebGL context given back, a new WebGPU device: PixiJS's systems dropped their copies first, as they were
@@ -73,8 +92,9 @@ export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = ()
       renderer.texture.initSource(src);
       if (typeof ImageBitmap !== 'undefined' && src.resource instanceof ImageBitmap) src.resource.close();
     },
-    // a released photo is off screen, but the bind group of its last draw still holds it: the next draw makes a new one, so PixiJS need not warn
-    destroySource: src => { const loud = quietUnbind(); try { src.destroy(); } finally { loud(); } },
+    // a released photo is off screen, but the bind group of its last draw still holds it: the next draw makes a new one, so PixiJS need not
+    // warn. Then the native bind groups no draw used since the last render go (`dropIdleBindGroups`)
+    destroySource: src => { const loud = quietUnbind(); try { src.destroy(); } finally { loud(); } dropIdleBindGroups(renderer); },
     destroyTexture: tex => { tex.destroy(false); },
     track: s => { streamers.add(s); return () => { streamers.delete(s); }; },
     placeholder: () => new BufferImageSource({ resource: new Uint8Array(4), width: 1, height: 1, label: 'pixi-effects image placeholder' }),
