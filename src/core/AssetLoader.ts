@@ -285,6 +285,44 @@ export function forgetAssets(state: AssetState): void {
 }
 
 /**
+ * One asset of `state`'s list leaves this movie: its name leaves Assets while it still names this movie's asset and (unless `replaced`: the
+ * new list has the name again) no other movie knows it by it; what it is (a photo's texture, another asset this library loaded) is let go
+ * when no other movie holds it; the object URLs made for it are revoked. A streamed photo is the streamer's (it goes with it).
+ */
+function letGoOf(state: AssetState, name: string, h: Held, replaced = false): void {
+  if (h.photo) {
+    const texture = h.photo.texture;
+    if (!texture) return;   // streamed: the streamer lets it go
+    if (Cache.has(name) && Cache.get(name) === texture && (replaced || !namedByOthers(texture, state, name))) unbindName(name);
+    if (!unhold(texture, state, name)) letGo(texture);
+    return;
+  }
+  const o = h.other!;
+  if (Assets.resolver.hasKey(name) && Assets.resolver.resolve(name)?.src === o.url && (replaced || !namedByOthers(o.key, state, name))) unbindName(name);
+  if (!unhold(o.key, state, name) && libraryOthers.has(o.key)) {
+    libraryOthers.delete(o.key);
+    unloadOther(o.url);
+    if (o.byUrl) Assets.resolver.removeAlias(o.url);
+    const inBundle = `pixi-effects-${name}`;   // init's bundle names it so too
+    if (Assets.resolver.hasKey(inBundle) && Assets.resolver.resolve(inBundle)?.src === o.url) Assets.resolver.removeAlias(inBundle);
+  }
+  for (const url of o.made) URL.revokeObjectURL(url);
+}
+
+/**
+ * `movie.destroy({ releaseAssets: true })`: every asset of the movie's list leaves Assets and is let go unless another live movie holds it
+ * (`letGoOf`); what the page loaded through Assets itself stays (this library did not load it); the object URLs made for the list are
+ * revoked, so the Blobs they named can be collected. Then the movie holds nothing (`forgetAssets`). Call it before the renderer goes: a
+ * texture already destroyed with it is not known as this library's any more.
+ */
+export function releaseAssets(state: AssetState): void {
+  for (const [name, h] of state.held) safely(() => letGoOf(state, name, h));
+  for (const url of state.objectUrls) URL.revokeObjectURL(url);
+  state.objectUrls = [];
+  forgetAssets(state);
+}
+
+/**
  * The textures this library put in Assets (a photo cached under the budget, one loaded whole over it), with the loader cache entry it made,
  * and the Blob it was given as (its URL is then an object URL: one this library made when `madeUrls` has it).
  */
@@ -969,27 +1007,7 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
 
       if (retired.size > 0) safely(() => streamer0!.dropRetired());
       // the old list's names leave Assets: while each still names this movie's asset, and (removed, not replaced) no other movie knows it by it
-      for (const name of removed) safely(() => {
-        const h = old.get(name)!;
-        const replaced = byName.has(name);
-        if (h.photo) {
-          const texture = h.photo.texture;
-          if (!texture) return;   // streamed: dropped above
-          if (Cache.has(name) && Cache.get(name) === texture && (replaced || !namedByOthers(texture, state, name))) unbindName(name);
-          if (!unhold(texture, state, name)) letGo(texture);
-          return;
-        }
-        const o = h.other!;
-        if (Assets.resolver.hasKey(name) && Assets.resolver.resolve(name)?.src === o.url && (replaced || !namedByOthers(o.key, state, name))) unbindName(name);
-        if (!unhold(o.key, state, name) && libraryOthers.has(o.key)) {
-          libraryOthers.delete(o.key);
-          unloadOther(o.url);
-          if (o.byUrl) Assets.resolver.removeAlias(o.url);
-          const inBundle = `pixi-effects-${name}`;   // init's bundle names it so too
-          if (Assets.resolver.hasKey(inBundle) && Assets.resolver.resolve(inBundle)?.src === o.url) Assets.resolver.removeAlias(inBundle);
-        }
-        for (const url of o.made) URL.revokeObjectURL(url);
-      });
+      for (const name of removed) safely(() => letGoOf(state, name, old.get(name)!, byName.has(name)));
       // the new list's names go in, where they are free (as init has them: `Assets.get(name)` gives the asset)
       for (const [name, h] of next) {
         if (!addedNames.has(name)) continue;

@@ -361,9 +361,9 @@ const r = random(42);
 const stars = Array.from({ length: 400 }, () => ({ x: r() * 1280, y: r() * 720, speed: 40 + r() * 80 }));
 ```
 
-### `movie.destroy(): Promise<void>`
+### `movie.destroy(opts?: { releaseAssets?: boolean }): Promise<void>`
 
-Pauses playback, destroys the underlying PIXI Application, releases audio buffers and AudioContext, and marks the instance unusable.
+Pauses playback, destroys the underlying PIXI Application, releases audio buffers and AudioContext, and marks the instance unusable. What the movie loaded into PixiJS's `Assets` stays there (page code may `Assets.load(name)` it again; a photo given as a Blob keeps its object URL). With **`releaseAssets: true`** every asset of the movie that no other live movie of the page holds leaves `Assets` and is destroyed, and the object URLs the library made for its Blobs and Files are revoked, so those Blobs can be collected (an app that makes a 4K export after its player: pass it when the export is done). What the page loaded through `Assets` itself, before `init`, stays; another movie that shows the same assets keeps them.
 
 ### Events
 

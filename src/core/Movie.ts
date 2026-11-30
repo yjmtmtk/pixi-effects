@@ -1,7 +1,7 @@
 import { usesAdvancedBlend, enableAdvancedBlend, usesBackdropFilter, useBackBuffer } from './blend';
 import { Application, Assets, Container, Culler, Rectangle, extensions, CullerPlugin } from 'pixi.js';
 import { createTimeline, lengthen, type Timeline } from './timelineEngine';
-import { forgetAssets, heldWholeBytes, loadAssets, lookupOf, stageAssets, type AssetChange, type AssetState } from './AssetLoader';
+import { forgetAssets, heldWholeBytes, loadAssets, lookupOf, releaseAssets, stageAssets, type AssetChange, type AssetState } from './AssetLoader';
 import type { AssetLookup } from './assetLookup';
 import { gpuAlphaReader, pixiTextureOps, type ImageStreamer, type ImageStreamerStats } from './ImageStreamer';
 import { WHOLE_COPIES, resolveImageMaxSize, resolveImageMemory, textureBytes, type DeviceClass } from './imageBudget';
@@ -1872,7 +1872,8 @@ export class Movie {
     }
   }
 
-  async destroy(): Promise<void> {
+  async destroy(opts: { releaseAssets?: boolean } = {}): Promise<void> {
+    warnUnknownOptions('movie.destroy()', opts, ['releaseAssets']);
     safeRun(() => this.pause());
     safeRun(() => this._awake?.destroy());
     this._awake = null;
@@ -1883,6 +1884,8 @@ export class Movie {
       this._rootSequence = null;
       safeRun(() => this._images?.destroy());                                 // the photos' textures: after the layers that showed them, while the renderer still lives
       this._images = null;
+      // { releaseAssets }: what only this movie held leaves Assets, before the renderer goes (a texture destroyed with it is not known as the library's any more)
+      if (opts.releaseAssets && this._assets) { const a = this._assets; safeRun(() => releaseAssets(a)); }
       safeRun(() => this.timeline?.kill());
       this.timeline = null;
       safeRun(() => this.app?.destroy(true, { children: true, texture: true }));

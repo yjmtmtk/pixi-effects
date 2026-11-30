@@ -333,7 +333,7 @@ class Movie
   contactSheet(opts?: (ContactSheetOptions & { as?: "blob" | undefined; }) | undefined): Promise<Blob>
   contactSheet(opts: ContactSheetOptions & { as: "dataURL"; }): Promise<string>
   currentFrame: number
-  destroy(): Promise<void>
+  destroy(opts?: { releaseAssets?: boolean | undefined; }): Promise<void>
   duration: number
   frameRate: number
   gotoFrame(frame: number): Promise<void>

@@ -1709,3 +1709,46 @@ runFilms('Media: imageMaxSize decodes photos smaller, at their own size, held by
     expect(r).toEqual({ first: { pw: 16, ph: 16, w: 64, h: 64, resolution: 0.25 }, second: { pw: 64, ph: 64, w: 64, h: 64, resolution: 1 }, inAssets: false, logs: [] });
   }, 120_000);
 });
+
+// docs/superpowers/specs/2026-11-30-photo-apps-1-6-design.md §4: destroy({ releaseAssets: true }) lets go of every asset this movie loaded
+// that no other live movie holds (out of Assets, destroyed; the object URLs the library made for its Blobs revoked), and leaves the page's
+// own and another movie's. Without it, as in 1.x: Assets keeps what the movie loaded.
+runFilms('Media: destroy({ releaseAssets }) lets go of what only this movie held', () => {
+  it('a Blob photo: out of Assets, and the object URL made for it no longer answers; nothing said', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const url = urlOf('p0'); const before = await answers(url);
+      await movie.destroy({ releaseAssets: true });
+      return { before, after: await answers(url), inAssets: hasAsset('p0'), cached: cached('p0'), logs: window.__logs };
+    })()`), { query: 'src=blob' });
+    expect(r).toEqual({ before: true, after: false, inAssets: false, cached: null, logs: [] });
+  }, 120_000);
+
+  it('without the option, as before: the photo stays in Assets', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => { await movie.destroy(); return { inAssets: hasAsset('p0'), logs: window.__logs }; })()`), { query: 'src=blob' });
+    expect(r).toEqual({ inAssets: true, logs: [] });
+  }, 120_000);
+
+  it('another live movie that shows the same photos keeps them: it draws every frame as before, and Assets still has them', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => {
+      const frames = [0, 20, 45, 100]; const before = []; for (const fr of frames) before.push(await colour2At(fr));
+      await movie.destroy({ releaseAssets: true });
+      const after = []; for (const fr of frames) after.push(await colour2At(fr));
+      return { same: JSON.stringify(before) === JSON.stringify(after), inAssets: hasAsset('p0'), logs: window.__logs };
+    })()`), { query: 'two=1&src=blob' });
+    expect(r).toEqual({ same: true, inAssets: true, logs: [] });
+  }, 120_000);
+
+  it('what the page loaded through Assets itself stays; an SVG and a video the movie loaded go', async () => {
+    // the movie names the file the page loaded itself (?json=1 adds media/data.json as 'data'; ?pagejson=1 loads it first): the page's load stays
+    const page = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => { const before = loaderHas('media/data.json'); await movie.destroy({ releaseAssets: true }); return { before, after: loaderHas('media/data.json'), logs: window.__logs }; })()`), { query: 'json=1&pagejson=1' });
+    expect(page).toEqual({ before: true, after: true, logs: [] });
+    const other = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => { await movie.destroy({ releaseAssets: true }); return { logo: cached('logo'), clip: cached('clip'), logs: window.__logs }; })()`), { query: 'other=1' });
+    expect(other).toEqual({ logo: null, clip: null, logs: [] });
+  }, 120_000);
+
+  it('a misspelt option says what was meant', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => { await movie.destroy({ releaseAsset: true }); return window.__logs; })()`), { query: '' });
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatch(/movie\.destroy\(\).*releaseAsset.*did you mean "releaseAssets"/);
+  }, 120_000);
+});
