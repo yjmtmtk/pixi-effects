@@ -4,7 +4,7 @@ import { createTimeline, lengthen, type Timeline } from './timelineEngine';
 import { forgetAssets, heldWholeBytes, loadAssets, lookupOf, stageAssets, type AssetChange, type AssetState } from './AssetLoader';
 import type { AssetLookup } from './assetLookup';
 import { gpuAlphaReader, pixiTextureOps, type ImageStreamer, type ImageStreamerStats } from './ImageStreamer';
-import { WHOLE_COPIES, resolveImageMemory, textureBytes, type DeviceClass } from './imageBudget';
+import { WHOLE_COPIES, resolveImageMaxSize, resolveImageMemory, textureBytes, type DeviceClass } from './imageBudget';
 import { collectImagePins, collectImageUses, planImages, type ImageUse, type PinReason } from './imagePlan';
 import { installQuietUnbind, quietUnbind } from './quietUnbind';
 import { ScreenAwake } from './keepAwake';
@@ -101,6 +101,12 @@ export interface MovieOptions {
    * locks the screen otherwise). Default true; nothing happens where the browser has no Screen Wake Lock. `false` never asks.
    */
   keepAwake?: boolean;
+  /**
+   * The most pixels on a photo's long side: a larger photo is decoded smaller, its aspect kept, and drawn at its own size (only sharpness
+   * changes; `imageMemory` counts the decoded pixels). With it the photos are the movie's own: never in PixiJS's `Assets` (reach them with an
+   * image layer, a luma map, `ctx.texture`), each decoded at this movie's cap. A number of 16 or more; default none (full size).
+   */
+  imageMaxSize?: number;
 }
 
 export type { MotionBlurSpec, MotionBlurOptions };
@@ -267,7 +273,7 @@ export class Movie {
   private _frameRate = 30;
   private _background = '#000000';
   /** `imageMemory` in use and where it came from, or null before init. */
-  private _imageBudget: { mb: number; from: 'written' | DeviceClass } | null = null;
+  private _imageBudget: { mb: number; from: 'written' | DeviceClass; maxSize: number | null } | null = null;
   /** The photos' streamer when they are over `imageMemory`, else null (they are all in Assets). */
   private _images: ImageStreamer | null = null;
   /**
@@ -410,20 +416,23 @@ export class Movie {
   /** Megabytes of decoded photos kept at once (`movie.init({ imageMemory })`, else the device's default), or null before init and after destroy(). */
   get imageMemory(): number | null { return this._imageBudget?.mb ?? null; }
 
+  /** The most pixels on a photo's long side (`init({ imageMaxSize })`), or null (photos at their full size); null before init and after `destroy()`. */
+  get imageMaxSize(): number | null { return this._imageBudget?.maxSize ?? null; }
+
   /**
    * @internal What the photos cost and whether they stream: `check` prints it. `from` is where `imageMemory` came from; under the budget
    * `streaming` is false and the streamer's counts are zeros. Null before init and after destroy().
    */
-  get imageStats(): (ImageStreamerStats & { from: 'written' | DeviceClass; streaming: boolean }) | null {
+  get imageStats(): (ImageStreamerStats & { from: 'written' | DeviceClass; streaming: boolean; maxSize: number | null }) | null {
     const budget = this._imageBudget, init = this._assets;
     if (!budget || !init) return null;
     if (!this._images) {
-      return { budgetMB: budget.mb, totalBytes: init.totalBytes, residentBytes: 0, reservedBytes: 0, residentCount: 0, peakBytes: 0, peakAt: null, neededPeakBytes: 0, neededPeakAt: null, streamed: 0, pinned: [], loads: 0, from: budget.from, streaming: false };
+      return { budgetMB: budget.mb, totalBytes: init.totalBytes, residentBytes: 0, reservedBytes: 0, residentCount: 0, peakBytes: 0, peakAt: null, neededPeakBytes: 0, neededPeakAt: null, streamed: 0, pinned: [], loads: 0, from: budget.from, streaming: false, maxSize: budget.maxSize };
     }
     const stats = this._images.stats;
     // the pictures that are not photos are whole in Assets: kept loaded, said beside the streamer's own pins
     const pinned = [...stats.pinned, ...init.otherImages.map(name => ({ name, reason: 'not a photo format' as const }))];
-    return { ...stats, pinned, from: budget.from, streaming: true };
+    return { ...stats, pinned, from: budget.from, streaming: true, maxSize: budget.maxSize };
   }
 
   /** True while the movie has sound but the browser keeps it silent until the viewer taps (iOS Safari, a page nobody has touched): a player can show "tap for sound"; the sound starts at a tap or key press that arrives while play() is pending, or at the next play() made from a tap. */
@@ -505,7 +514,7 @@ export class Movie {
   }
 
   async init(options: MovieOptions = {}): Promise<void> {
-    warnUnknownOptions('movie.init()', options, ['width', 'height', 'duration', 'frameRate', 'background', 'canvas', 'assets', 'composition', 'vars', 'poster', 'motionBlur', 'loader', 'loop', 'loudness', 'imageMemory', 'keepAwake']);
+    warnUnknownOptions('movie.init()', options, ['width', 'height', 'duration', 'frameRate', 'background', 'canvas', 'assets', 'composition', 'vars', 'poster', 'motionBlur', 'loader', 'loop', 'loudness', 'imageMemory', 'imageMaxSize', 'keepAwake']);
     if (options.keepAwake !== undefined && typeof options.keepAwake !== 'boolean') {
       throw new Error(`pixi-effects: movie.init({ keepAwake }) is true or false (keepAwake: false leaves the screen to the browser), got ${JSON.stringify(options.keepAwake)}`);
     }
@@ -514,7 +523,7 @@ export class Movie {
       throw new Error(`pixi-effects: movie.init({ loudness }) is the loudness of the whole mix in LUFS: a number from -70 to 0 (-16 is usual for web video: loudness: -16), or false for no change; got ${JSON.stringify(options.loudness)}`);
     }
     this._loudness = options.loudness === undefined || options.loudness === false ? null : options.loudness;
-    const imageBudget = resolveImageMemory(options.imageMemory);
+    const imageBudget = { ...resolveImageMemory(options.imageMemory), maxSize: resolveImageMaxSize(options.imageMaxSize) };
     this._initState = 'pending';
     try {
       // the size and the length: init's, or the composition's when init gives none (both, and different: init's, said)
@@ -588,7 +597,7 @@ export class Movie {
       const assetCount = (options.assets ?? []).length;
       lp.begin('assets', assetCount);
       let assetsSeen = 0;
-      const loaded = await loadAssets(options.assets ?? [], audioContext, imageBudget, pixiTextureOps(this.app.renderer, () => this._afterGpuLost()), p => { const n = Math.round(p * assetCount); if (n > assetsSeen) { lp.tick(n - assetsSeen); assetsSeen = n; } });
+      const loaded = await loadAssets(options.assets ?? [], audioContext, imageBudget, pixiTextureOps(this.app.renderer, () => this._afterGpuLost(), imageBudget.maxSize), p => { const n = Math.round(p * assetCount); if (n > assetsSeen) { lp.tick(n - assetsSeen); assetsSeen = n; } });
       this._imageBudget = imageBudget;                          // only once the photos loaded: a failed init has no imageMemory
       this._images = loaded.streamer;
       this._assets = loaded;

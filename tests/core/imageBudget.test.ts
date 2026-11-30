@@ -132,3 +132,25 @@ describe('fitsWhole: photos held whole keep their decoded picture beside the GPU
     expect(fitsWhole(0, 0)).toBe(true);
   });
 });
+
+describe('imageMaxSize: the most pixels on a photo\'s long side', () => {
+  it('resolveImageMaxSize: left out is none; a number of 16 or more is itself; anything else stops init with a sentence', async () => {
+    const { resolveImageMaxSize } = await import('../../src/core/imageBudget');
+    expect(resolveImageMaxSize(undefined)).toBeNull();
+    expect(resolveImageMaxSize(2048)).toBe(2048);
+    expect(resolveImageMaxSize(16)).toBe(16);
+    for (const bad of [15, '2048', Number.NaN, Infinity, 0, -1]) {
+      expect(() => resolveImageMaxSize(bad), String(bad)).toThrow(/imageMaxSize is the most pixels on a photo's long side, a number of 16 or more \(imageMaxSize: 2048\)/);
+    }
+  });
+
+  it('cappedSize: the long side at the cap, the aspect kept, whole pixels; nothing changes at or under it', async () => {
+    const { cappedSize } = await import('../../src/core/imageBudget');
+    expect(cappedSize(4032, 3024, 2048)).toEqual({ width: 2048, height: 1536 });
+    expect(cappedSize(3024, 4032, 2048)).toEqual({ width: 1536, height: 2048 });
+    expect(cappedSize(64, 32, 16)).toEqual({ width: 16, height: 8 });
+    expect(cappedSize(64, 64, 128)).toEqual({ width: 64, height: 64 });
+    expect(cappedSize(64, 64, null)).toEqual({ width: 64, height: 64 });
+    expect(cappedSize(5000, 3, 100)).toEqual({ width: 100, height: 1 });
+  });
+});

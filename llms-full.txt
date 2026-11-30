@@ -35,7 +35,7 @@ A chat's code execution is a container (often root, a weak CPU, no CDN): Chrome 
 - Parents: only `{ type: 'null' }` layers, with `parent: 'rig'` on the children (not for threeD layers).
 - Determinism: everything is a function of time. No `Math.random` / `Date.now` (use `rand(seed)` / `noise()` in expressions, `random(seed)` in JS).
 - `poster: <seconds>` in `movie.init` is the picture shown before play.
-- An asset's `src` may be a `File` / `Blob`. Photos whose double is over `imageMemory` (MB, `movie.init`) load near their turn: give photo layers a `duration`.
+- An asset's `src` may be a `File` / `Blob`. Photos whose double is over `imageMemory` (MB, `movie.init`) load near their turn: give photo layers a `duration`; `imageMaxSize` (px, `movie.init`) decodes them smaller.
 - Look at footage before you use it: a clip or a model you were handed goes through `npx pixi-effects probe` / `npx pixi-effects frames clip.mp4 --sheet` first (phone clips are often rotated, screen recordings often have no sound).
 - Sound needs no files: `{ type: 'audio', sfx: 'swoosh' }` (presets `click pop swoosh swipe hit riser chime beep coin glitch typewriter`; tweak with `sfx: { preset, pitch, brightness, seed }`), `music: { bpm, tracks: [{ inst, notes: 'Cmaj7:4 Am7:4' }], drums }` (`help music`, the `music-*` recipes). A music file shorter than its layer goes silent unless `loop: true`.
 - Built in (look each up with `help`): `animateText`, `splitText` / `measureText`, `spans`, counters `{value}`, `stagger`, `particles`, `followPath`, `wiggle`, `orbit`, `cameraPath`, path morphing, `fillGradient`, `shape: 'arc'`, transitions (incl. luma wipes), `blendMode`, lights / shadow / fog, depth of field, `speed` / `time` remapping, `react()` with `audioEnvelope` / `bpmEnvelope`, `components` + `params`, `vars`, markers (`at: 'title@end'`), `deck()` stops.
@@ -256,7 +256,7 @@ Per-letter / per-word / per-line animation in one call: `...animateText(text, st
 
 ## Assets
 
-`assets: [{ name, src }]` in `movie.init` (images, audio, video). `src` may be a URL, a `data:`/`blob:` URL (e.g. `canvas.toDataURL()`) or a `Blob` / `File` (a file the user picked). Photos whose double is over `movie.init({ imageMemory })` (MB; default 1024, 384 on a phone; held whole a photo counts twice) load near their turn: give each photo layer a `duration`.
+`assets: [{ name, src }]` in `movie.init` (images, audio, video). `src` may be a URL, a `data:`/`blob:` URL (e.g. `canvas.toDataURL()`) or a `Blob` / `File` (a file the user picked). Photos whose double is over `movie.init({ imageMemory })` (MB; default 1024, 384 on a phone; held whole a photo counts twice) load near their turn: give each photo layer a `duration`. `imageMaxSize: 2048` decodes photos at most that many px on their long side (drawn at their own size; the photos are then the movie's own, not in `Assets`).
 
 ## Movie API
 
@@ -3935,6 +3935,8 @@ While the photos stream, `Assets.get(name)` of a photo gives nothing: an image l
 
 Under the budget, a photo of the list that page code unloads (`Assets.unload`) must be loaded again (`await Assets.load(name)`) before the movie draws it; the error says so.
 
+**Smaller photos: `imageMaxSize`.** `movie.init({ imageMaxSize: 2048 })` decodes a photo whose long side is larger at most that many pixels, its aspect kept. It is drawn at its own size: an image layer's box, `scale: 'cover'`, keyframed widths, masks and `pick` are as without it; only sharpness changes, and `imageMemory` counts the decoded pixels (a 12 MP photo is 46.5 MB, 12 MB at 2048). Use the size the movie is shown or exported at: a 3D gallery of 40 photos on a phone, a 1080p player. Photos only (svg, ktx2 and `@2x` pictures are left as they are). With a cap the photos are the movie's own: each is decoded by this movie at its cap, never taken from `Assets` nor put there (`Assets.get(name)` of a photo gives nothing, as while they stream; an image layer, a luma map and `ctx.texture` reach it), and it counts once. Under the budget they all load at init (a photo `rebuild` adds is decoded during the rebuild); over it they stream. The same browser draws the same picture every time; two browsers may make a photo smaller a hair differently. Two movies of the same photos (a player and a 4K export) each decode at their own cap and hold their own: destroy the player, or pass `destroy({ releaseAssets: true })`, before a large export on a phone. `movie.imageMaxSize` reads it; `check` names it in its `images` line.
+
 `movie.rebuild({ assets, composition })` changes the list without a new `Movie` (an app that adds and removes photos): see the [API reference](api.md#movie-variables-and-rebuilding-vars-setvars-resize-rebuild). Keeping the textures in your own code instead holds every photo in memory and defeats `imageMemory`.
 
 ---
@@ -4775,6 +4777,7 @@ interface MovieOptions {
   motionBlur?: boolean | number | { samples?: number; shutter?: number };   // blur for render() / snapshot() / contactSheet(), not live playback; see Motion blur
   loader?:     HTMLElement | string | false;   // the page's loader (see pixi-effects/loader.css): shows how far init is (a bar, "BUILDING LAYERS 62%"), faded out when ready, stopped if init fails; default: a .pe-loader next to the canvas
   imageMemory?: number;             // MB of decoded photos kept at once (default 1024 on a desktop, 384 on a phone or tablet); when twice the photos are over it (held whole they count twice), photos load near their turn (see DSL reference: Assets)
+  imageMaxSize?: number;            // the most pixels on a photo's long side (16 or more; default none): a larger photo is decoded smaller and drawn at its own size; with it the photos are the movie's own, never in Assets (see DSL reference: Assets)
   keepAwake?:  boolean;             // keep the screen on while the movie plays or exports (default true: the browser's Screen Wake Lock; a phone dims and locks the screen for a canvas otherwise); false never asks; nothing happens where the browser has no Screen Wake Lock
 }
 ```
@@ -5134,6 +5137,7 @@ The names are the ones an HTML5 `<video>` uses, so a player written for `<video>
 | `timeline`       | `Timeline \| null`              | the movie's timeline (advanced): `time(t)`, `duration()`, `segments()` |
 | `vars`           | `Record<string, number \| string>` | the current variable values (a copy) |
 | `stops`          | `Stop[]`  | the composition's stops: named times (see Presentations); empty for an ordinary movie |
+| `imageMaxSize`   | `number \| null` | the most pixels on a photo's long side (`init({ imageMaxSize })`), null when not set; null before init and after `destroy()` |
 | `imageMemory`    | `number \| null` | the MB of decoded photos the movie keeps at once (`init({ imageMemory })`, else the device's default); null before init and after `destroy()` |
 
 ### Presentations: `stops` and `pixi-effects/present`

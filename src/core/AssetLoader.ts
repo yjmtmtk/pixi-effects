@@ -195,7 +195,7 @@ export interface AssetState {
   objectUrls: string[];
   /** Every asset of the list, by name, in its order. */
   held: Map<string, Held>;
-  budget: { mb: number };
+  budget: { mb: number; maxSize?: number | null };
   ops: TextureOps<Texture, TextureSource>;
   audioContext: AudioContext;
   /** While a rebuild loads a new list: the streamed photos it took off their names, by the key the tree on stage finds each under. */
@@ -478,12 +478,13 @@ function photoOf(name: string, index: number, r: ResolvedSource, src: AssetSpec[
  * Decodes each file once (two names of one file share the decode), or only measures it once `measureOnly()` says so. A photo the page
  * already loaded (another movie, page code) is not decoded again.
  */
-function decoder(ops: TextureOps<Texture, TextureSource>, decoded: Map<string | Blob, Promise<Decoded>>, measureOnly: () => boolean): (p: Photo) => Promise<Decoded> {
+function decoder(ops: TextureOps<Texture, TextureSource>, decoded: Map<string | Blob, Promise<Decoded>>, measureOnly: () => boolean, own = false): (p: Photo) => Promise<Decoded> {
   return (p) => {
     let d = decoded.get(p.key);
     if (!d) {
       d = (async () => {
-        const now = cachedNow(p.key);
+        // a movie with imageMaxSize decodes its own photos at its cap: what Assets holds (another size) is not looked at
+        const now = own ? null : cachedNow(p.key);
         const before = now instanceof Promise ? await loadedBefore(p.key) : now;
         if (before === 'other') throw conflictError(p);
         if (before) return { source: null, width: before.texture.width, height: before.texture.height, before };
@@ -566,14 +567,14 @@ interface StreamerItem { name: string; again: string | Blob; width: number; heig
  * after the first that does not, none is (a file named twice: one name holds the picture). Every picture of `decoded` that was not given is
  * destroyed. What is given or destroyed is added to `handed`.
  */
-async function fillStreamer(streamer: ImageStreamer, items: StreamerItem[], decoded: Map<string | Blob, Promise<Decoded>>, budgetBytes: number, handed: Set<TextureSource>): Promise<void> {
+async function fillStreamer(streamer: ImageStreamer, items: StreamerItem[], decoded: Map<string | Blob, Promise<Decoded>>, budgetBytes: number, handed: Set<TextureSource>, bytesOf: (w: number, h: number) => number = photoBytes): Promise<void> {
   const given = new Set<TextureSource>();
   let resident = 0;
   let full = false;
   for (const it of items) {
     let loaded: TextureSource | undefined;
     if (it.source && !given.has(it.source) && !full) {
-      const bytes = photoBytes(it.width, it.height);
+      const bytes = bytesOf(it.width, it.height);
       if (resident + bytes <= budgetBytes) {
         loaded = it.source;
         given.add(it.source);
@@ -611,10 +612,14 @@ export function heldWholeBytes(names: string[]): number {
 export async function loadAssets(
   assets: AssetSpec[],
   audioContext: AudioContext,
-  budget: { mb: number },
+  budget: { mb: number; maxSize?: number | null },
   ops: TextureOps<Texture, TextureSource>,
   onProgress?: (fraction: number) => void,
 ): Promise<AssetState> {
+  // with imageMaxSize the photos are the movie's own: decoded at the cap while they fit the budget (measured after), held by a streamer
+  const own = budget.maxSize != null;
+  const bytesOf = (w: number, h: number) => (ops.decodedBytes ?? photoBytes)(w, h);
+  let full = false;   // (own) the photos decoded so far fill the budget: the rest are measured
   ensureLoadersRegistered(audioContext);
   const made: string[] = [];
   const madeBy = new Map<string, string[]>();
@@ -655,12 +660,12 @@ export async function loadAssets(
     bundled = loadMarked(() => Assets.loadBundle('pixi-effects', p => { bundleDone = p * bundle.length; tell(); }), bundle.map(e => path.toAbsolute(e.src)));
     bundled.catch(() => {});   // awaited below; a photo that fails first must not leave it unhandled
 
-    const decode = decoder(ops, decoded, () => over);
+    const decode = decoder(ops, decoded, () => (own ? full : over), own);
     // every name counts (a file named twice is two photos in the streamer); the total decides as each one lands
     const countPhoto = async (p: Photo) => {
       const d = await decode(p);
-      totalBytes += photoBytes(d.width, d.height);
-      if (!fitsWhole(totalBytes, budgetBytes)) over = true;
+      totalBytes += bytesOf(d.width, d.height);
+      if (own) { if (totalBytes > budgetBytes) full = true; } else if (!fitsWhole(totalBytes, budgetBytes)) over = true;
     };
     const work: Array<Photo | { spec: AssetSpec; index: number }> = [...unknown, ...photos];
     await eachLimited(work, PHOTO_LOADS, async item => {
@@ -686,7 +691,7 @@ export async function loadAssets(
     // imageMemory holds every picture: the ones that are not photos (held whole, twice) count in whether the photos load whole, and are
     // reserved before the decoded photos go in the streamer
     const wholeOthers = heldWholeBytes(others);
-    if (!fitsWhole(totalBytes + wholeOthers, budgetBytes)) over = true;
+    if (own || !fitsWhole(totalBytes + wholeOthers, budgetBytes)) over = true;
     let found = new Map<string | Blob, Found>();
     if (!over) {
       // as Assets would have it: one texture per file, under every name it has
@@ -700,7 +705,7 @@ export async function loadAssets(
         const d = await decoded.get(p.key)!;
         items.push({ name: p.name, again: p.again, width: d.width, height: d.height, source: d.source });
       }
-      await fillStreamer(streamer, items, decoded, budgetBytes - WHOLE_COPIES * wholeOthers, handed);
+      await fillStreamer(streamer, items, decoded, budgetBytes - WHOLE_COPIES * wholeOthers, handed, bytesOf);
     }
     const state: AssetState = { streamer, totalBytes, otherImages: others, objectUrls: made, held: new Map(), budget, ops, audioContext, retired: null };
     const photoBy = new Map(photos.map(p => [p.name, p]));
@@ -710,7 +715,7 @@ export async function loadAssets(
       if (p) {
         const d = await decoded.get(p.key)!;
         const texture = found.get(p.key)?.texture ?? null;
-        state.held.set(a.name, { src: a.src, photo: { width: d.width, height: d.height, bytes: photoBytes(d.width, d.height), again: p.again, texture }, other: null });
+        state.held.set(a.name, { src: a.src, photo: { width: d.width, height: d.height, bytes: bytesOf(d.width, d.height), again: p.again, texture }, other: null });
         if (texture) hold(texture, state, a.name);
         continue;
       }
@@ -849,11 +854,18 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
     // the photos: the budget counted again with the new list
     let totalBytes = [...state.held].filter(([name]) => same(name)).reduce((sum, [, h]) => sum + (h.photo?.bytes ?? 0), 0);
     let over = streamer0 !== null;   // streaming already: an added photo is measured, it loads at its turn
-    const decode = decoder(ops, decoded, () => over);
+    // with imageMaxSize (the photos are the movie's own, always in its streamer): an added photo is decoded now while it fits beside what
+    // is resident, so the first frame that shows it does not wait (an app adds photos this way); measured after that
+    const own = state.budget.maxSize != null;
+    const bytesOf = (w: number, h: number) => (ops.decodedBytes ?? photoBytes)(w, h);
+    let room = own && streamer0 ? budgetBytes - streamer0.stats.residentBytes - streamer0.stats.reservedBytes : 0;
+    let full = room <= 0;
+    const decode = decoder(ops, decoded, () => (own ? full : over), own);
     await eachLimited(photos, PHOTO_LOADS, async p => {
       const d = await decode(p);
-      totalBytes += photoBytes(d.width, d.height);
-      if (!fitsWhole(totalBytes, budgetBytes)) over = true;
+      const bytes = bytesOf(d.width, d.height);
+      totalBytes += bytes;
+      if (own) { if (d.source) room -= bytes; if (room <= 0) full = true; } else if (!fitsWhole(totalBytes, budgetBytes)) over = true;
     });
     // the pictures of the new list that are not photos (held whole) count too, as at init
     const wholeOthers = heldWholeBytes(state.otherImages.filter(same)) + others.filter(o => o.r.kind === 'image').reduce((sum, o) => sum + pictureBytes(o.value), 0);
@@ -902,7 +914,10 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
       }
       for (const p of photos) {
         const d = sizes.get(p.name)!;
-        streamer0.add(p.name, p.again, { width: d.width, height: d.height });
+        // (own) decoded during the rebuild: resident from now on
+        const loaded = d.source && !handed.has(d.source) ? d.source : undefined;
+        if (loaded) handed.add(loaded);
+        streamer0.add(p.name, p.again, { width: d.width, height: d.height }, loaded);
         undo.push(() => streamer0.drop(p.name, true));
       }
     } else if (!over) {
@@ -927,7 +942,7 @@ export async function stageAssets(list: AssetSpec[], state: AssetState, onRetire
       const p = addedPhoto.get(a.name);
       if (p) {
         const d = sizes.get(a.name)!;
-        next.set(a.name, { src: a.src, photo: { width: d.width, height: d.height, bytes: photoBytes(d.width, d.height), again: p.again, texture: over ? null : found.get(p.key)!.texture }, other: null });
+        next.set(a.name, { src: a.src, photo: { width: d.width, height: d.height, bytes: bytesOf(d.width, d.height), again: p.again, texture: over ? null : found.get(p.key)!.texture }, other: null });
         continue;
       }
       const o = addedOther.get(a.name)!;

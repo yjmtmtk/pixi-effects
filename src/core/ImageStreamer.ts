@@ -4,7 +4,7 @@
 // prepare(t) resolves only when every photo on screen at t is resident.
 
 import { BufferImageSource, ImageSource, Rectangle, Sprite, Texture, getResolutionOfUrl, loadImageBitmap, type Renderer, type TextureSource } from 'pixi.js';
-import { photoBytes, MB } from './imageBudget';
+import { cappedSize, photoBytes, MB } from './imageBudget';
 import type { ImagePlan, PinReason } from './imagePlan';
 import { quietUnbind } from './quietUnbind';
 
@@ -20,6 +20,8 @@ export interface TextureOps<T, S> {
   measure(src: string | Blob): Promise<{ width: number; height: number }>;
   /** Puts a source on the GPU now, so the upload does not land on a playback frame, and lets go of its decoded picture (drawn from the GPU copy from then on). */
   upload(src: S): void;
+  /** What a photo of `w` x `h` holds once decoded (`imageMaxSize` makes it smaller); a fake may leave it out (4 bytes a pixel). */
+  decodedBytes?(w: number, h: number): number;
   /** Tells `streamer.gpuLost()` when the GPU loses its textures, until the returned function is called (a fake may leave it out). */
   track?(streamer: { gpuLost(): void }): () => void;
   destroySource(src: S): void;
@@ -27,6 +29,33 @@ export interface TextureOps<T, S> {
   destroyTexture(tex: T): void;
   /** A 1×1 transparent source, owned by the streamer. */
   placeholder(): S;
+}
+
+/** Runs at most `n` of the given tasks at once, the others in the order they came. */
+function limitTo(n: number): <R>(task: () => Promise<R>) => Promise<R> {
+  let running = 0;
+  const waiting: Array<() => void> = [];
+  return async <R>(task: () => Promise<R>): Promise<R> => {
+    if (running >= n) await new Promise<void>(go => waiting.push(go));
+    running++;
+    try { return await task(); } finally { running--; waiting.shift()?.(); }
+  };
+}
+
+/**
+ * `full` made `w` x `h`: `createImageBitmap` with its resize options, or, where the browser ignores them (the bitmap comes back at its
+ * size), drawn into a canvas that size with high-quality smoothing.
+ */
+async function smaller(full: ImageBitmap, w: number, h: number): Promise<ImageBitmap> {
+  const resized = await createImageBitmap(full, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' });
+  if (resized.width === w && resized.height === h) return resized;
+  resized.close();
+  const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
+  const g = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(full, 0, 0, w, h);
+  return createImageBitmap(canvas);
 }
 
 /** A cached native bind group of PixiJS 8.23 (WebGPU): what `getBindGroup` stamps with `renderer.gc.now` at every render call that uses it. */
@@ -94,7 +123,7 @@ export function bindGroupSweeper(renderer: Renderer): { sweep(): void } {
 }
 
 /** The ops over PixiJS: the loader mirrors `loadTextures` (Assets), the upload is the renderer's own. */
-export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = () => {}): TextureOps<Texture, TextureSource> {
+export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = () => {}, maxSize: number | null = null): TextureOps<Texture, TextureSource> {
   // the GPU lost its textures (a WebGL context given back, a new WebGPU device: PixiJS's systems dropped their copies first, as they were
   // added before this): every streamer made with these ops lets its photos go (the movie's, and one a rebuild is filling), then the movie
   // draws again
@@ -103,6 +132,17 @@ export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = ()
   const bindGroups = bindGroupSweeper(renderer);
   renderer.runners.contextChange.add({ contextChange: () => { for (const s of streamers) s.gpuLost(); afterGpuLost(); } });
   const decode = (src: string | Blob): Promise<ImageBitmap> => (typeof src === 'string' ? loadImageBitmap(src) : createImageBitmap(src));
+  // imageMaxSize: the photo decoded at its own size (its orientation applied), then made smaller; two at a time, as each is a moment of
+  // the full photo in memory
+  const capped = limitTo(2);
+  const decodeOwn = (src: string | Blob): Promise<{ bitmap: ImageBitmap; width: number; height: number }> => capped(async () => {
+    const blob = typeof src === 'string' ? await (await fetch(src)).blob() : src;
+    const full = await createImageBitmap(blob);
+    const own = { width: full.width, height: full.height };
+    const to = cappedSize(own.width, own.height, maxSize);
+    if (to.width === own.width && to.height === own.height) return { bitmap: full, ...own };
+    try { return { bitmap: await smaller(full, to.width, to.height), ...own }; } finally { full.close(); }
+  });
   const resolution = (src: string | Blob): number => (typeof src === 'string' ? getResolutionOfUrl(src) : 1);
   return {
     // dynamic: a sprite that shows it listens to its updates, so a photo swapped in (or out) is drawn by the next render
@@ -112,8 +152,11 @@ export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = ()
       tex.update();   // the frame stays w×h (it was given, so update() keeps it); the UVs follow the new source's size
     },
     async load(src) {
-      const resource = await decode(src);
-      const source = new ImageSource({ resource, alphaMode: 'premultiply-alpha-on-upload', resolution: resolution(src) });
+      let resource: ImageBitmap, scale = 1;
+      if (maxSize === null) resource = await decode(src);
+      else { const d = await decodeOwn(src); resource = d.bitmap; scale = d.bitmap.width / d.width; }
+      // under a cap the source keeps the photo's own size in points: its resolution is decoded / own, so every box is as without it
+      const source = new ImageSource({ resource, alphaMode: 'premultiply-alpha-on-upload', resolution: resolution(src) * scale });
       if (typeof src === 'string') source.label = src;   // as Assets labels it
       // PixiJS's destroy() only lets go of the bitmap, whose pixels then wait for the garbage collector beside the GPU copy (on a phone, in
       // the same memory): closed as the source is destroyed, wherever that is (a release, a rebuild letting it go, Assets.unload). The
@@ -123,7 +166,7 @@ export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = ()
       return source;
     },
     async measure(src) {
-      const bitmap = await decode(src);
+      const bitmap = maxSize === null ? await decode(src) : await capped(async () => createImageBitmap(typeof src === 'string' ? await (await fetch(src)).blob() : src));
       const r = resolution(src);
       const size = { width: bitmap.width / r, height: bitmap.height / r };
       bitmap.close();
@@ -149,6 +192,7 @@ export function pixiTextureOps(renderer: Renderer, afterGpuLost: () => void = ()
     },
     destroyTexture: tex => { tex.destroy(false); },
     track: s => { streamers.add(s); return () => { streamers.delete(s); }; },
+    decodedBytes: (w, h) => { const d = cappedSize(w, h, maxSize); return photoBytes(d.width, d.height); },
     placeholder: () => new BufferImageSource({ resource: new Uint8Array(4), width: 1, height: 1, label: 'pixi-effects image placeholder' }),
   };
 }
@@ -181,7 +225,10 @@ interface Entry<T, S> {
   url: string | Blob;
   width: number;
   height: number;
+  /** What it holds once resident (its decoded pixels: smaller than its own size under `imageMaxSize`). */
   bytes: number;
+  /** What a load of it holds while in flight: the photo at its own size (a capped decode is made from a full one). */
+  loadBytes: number;
   texture: T | null;
   source: S | null;
   loading: Promise<void> | null;
@@ -313,7 +360,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
    */
   add(name: string, url: string | Blob, size: { width: number; height: number }, loaded?: S): void {
     this.drop(name);
-    const e: Entry<T, S> = { name, url, width: size.width, height: size.height, bytes: photoBytes(size.width, size.height), texture: null, source: null, loading: null, failed: null, aheadFailed: false, lastUsed: 0 };
+    const e: Entry<T, S> = { name, url, width: size.width, height: size.height, bytes: (this.ops.decodedBytes ?? photoBytes)(size.width, size.height), loadBytes: photoBytes(size.width, size.height), texture: null, source: null, loading: null, failed: null, aheadFailed: false, lastUsed: 0 };
     this.entries.set(name, e);
     if (loaded !== undefined) {
       this.ops.upload(loaded);
@@ -489,7 +536,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
         for (const e of needed) e.lastUsed = ++this.clock;
         const missing = needed.filter(e => !e.source);
         if (missing.length === 0) break;
-        const room = missing.filter(e => !e.loading).reduce((sum, e) => sum + e.bytes, 0);
+        const room = missing.filter(e => !e.loading).reduce((sum, e) => sum + e.loadBytes, 0);
         this.makeRoom(room, keep, this.aheadOf(t), true, id);
         await want(missing);
         if (this.destroyed) return;
@@ -501,7 +548,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
       for (const name of ahead) {
         const e = this.entries.get(name);
         if (!e || e.source || e.loading || e.failed || e.aheadFailed) continue;   // (a photo that failed is tried again when it is needed)
-        if (!this.makeRoom(e.bytes, stay, ahead, false, id)) continue;   // does not fit: the frame that needs it waits for it
+        if (!this.makeRoom(e.loadBytes, stay, ahead, false, id)) continue;   // does not fit: the frame that needs it waits for it
         e.lastUsed = ++this.clock;
         this.loadQuietly(e);
       }
@@ -545,7 +592,7 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     const ahead = protectAt === undefined || !opts.playing ? [] : this.aheadOf(protectAt);
     for (const e of this.live(this.neededAt(t))) {
       if (e.source || e.loading) continue;
-      if (!this.makeRoom(e.bytes, keep, ahead, false)) continue;
+      if (!this.makeRoom(e.loadBytes, keep, ahead, false)) continue;
       e.lastUsed = ++this.clock;
       e.failed = null;                                             // asked for again (a thumbnail of it): tried again
       e.aheadFailed = false;
@@ -734,12 +781,12 @@ export class ImageStreamer<T = Texture, S = TextureSource> {
     if (e.source) return Promise.resolve();
     if (e.loading) return e.loading;
     this.loads++;
-    this.inflightBytes += e.bytes;
+    this.inflightBytes += e.loadBytes;
     let done = false;
     const settle = () => {
       if (done) return;
       done = true;
-      this.inflightBytes -= e.bytes;
+      this.inflightBytes -= e.loadBytes;
       e.loading = null;
     };
     e.loading = this.ops.load(e.url).then(

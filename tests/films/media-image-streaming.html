@@ -20,6 +20,9 @@
        transition with the map p2 between two rects, and a scene2d layer that draws ctx.texture('p3'); ?atonce=1 puts photos 0 to 5 on screen
        for the whole movie; ?noduration=1 gives no layer a duration; ?nearest=1 makes p5 a checkerboard drawn with scaleMode 'nearest'
        (?nearest=linear: the same picture without it; ?nearest=var: its scaleMode is the film var {mode}, 'linear');
+       ?max= is movie.init({ imageMaxSize }) (?max2=: the second movie's, with ?two=1); ?wide=1 makes every photo 64 x 32; ?noresize=1 makes
+       createImageBitmap ignore its resize options (a browser that does not resize); window.__decodesAtOnce is the most createImageBitmap calls
+       on a Blob in flight at once; sourceOf(name, m?) gives { pw, ph, w, h, resolution } of the photo's resident source in the streamer (w, h: its size in points).
        ?backend=webgl draws with WebGL (navigator.gpu hidden). ?holes=1 makes photo 0's left half clear (alpha 0).
        ?late=1 adds a scene2d layer whose update() first asks ctx.texture('p0') at 3 s; ?twin=1 is ?two=1 with the first's imageMemory for the second movie too.
        The page gives the test colourAt(frame) (the centre pixel of the snapshot, [r, g, b]), colours() (colourAt of every frame), stats()
@@ -55,7 +58,18 @@
       return realFetch(url, opts);
     };
   </script>
-  <script>if (new URLSearchParams(location.search).get('backend') === 'webgl') Object.defineProperty(navigator, 'gpu', { value: undefined });</script>
+  <script>
+    if (new URLSearchParams(location.search).get('backend') === 'webgl') Object.defineProperty(navigator, 'gpu', { value: undefined });
+    // decodes of a Blob in flight at once (the most), and ?noresize=1: a browser whose createImageBitmap ignores the resize options
+    window.__decodesAtOnce = 0;
+    { const real = window.createImageBitmap.bind(window); let now = 0; const noResize = new URLSearchParams(location.search).has('noresize');
+      window.createImageBitmap = (src, ...rest) => {
+        if (noResize && rest.length && typeof rest[rest.length - 1] === 'object' && rest[rest.length - 1] && 'resizeWidth' in rest[rest.length - 1]) rest = rest.slice(0, -1);
+        if (!(src instanceof Blob)) return real(src, ...rest);
+        now++; window.__decodesAtOnce = Math.max(window.__decodesAtOnce, now);
+        return real(src, ...rest).finally(() => { now--; });
+      }; }
+  </script>
   <script type="importmap">{ "imports": {
     "pixi.js": "https://esm.sh/pixi.js@8.23.0?bundle-deps", "mediabunny": "https://esm.sh/mediabunny@1.61.3" } }</script>
   <script type="module">
@@ -65,7 +79,7 @@
     const n = Number(q.get('n') ?? 12);
     const how = q.get('src') ?? 'data';
     const photo = (i, hue = i * 30) => {
-      const c = document.createElement('canvas'); c.width = 64; c.height = 64; const g = c.getContext('2d'); g.fillStyle = `hsl(${hue}, 80%, 50%)`; g.fillRect(0, 0, 64, 64);
+      const c = document.createElement('canvas'); c.width = 64; c.height = q.has('wide') ? 32 : 64; const g = c.getContext('2d'); g.fillStyle = `hsl(${hue}, 80%, 50%)`; g.fillRect(0, 0, 64, 64);
       // ?nearest=: p5 is a checkerboard of 1-pixel squares, so drawing it scaled up nearest and linear give different pictures
       if (q.has('holes') && i === 0) g.clearRect(0, 0, 32, 64);
       if (q.has('nearest') && i === 5) { g.fillStyle = '#ffffff'; for (let y = 0; y < 64; y++) for (let x = y % 2; x < 64; x += 2) g.fillRect(x, y, 1, 1); }
@@ -166,6 +180,7 @@
       const first = movie.init({
         canvas: document.getElementById('stage'), width: 320, height: 180, duration: end, frameRate: 30, background: '#000000',
         ...(q.has('mem') ? { imageMemory: Number(q.get('mem')) } : {}),
+        ...(q.has('max') ? { imageMaxSize: Number(q.get('max')) } : {}),
         ...(q.has('typo') ? { imageMemroy: 0.05 } : {}),
         ...(q.has('vars') ? { vars: { tint: '#ffffff' } } : {}),
         ...(q.get('nearest') === 'var' ? { vars: { mode: 'linear' } } : {}),
@@ -176,7 +191,7 @@
       const second = q.has('two') || q.has('twin') ? new Movie() : null;
       window.movie2 = second;
       const secondInit = () => second.init({ canvas: document.getElementById('second'), width: 320, height: 180, duration: end, frameRate: 30, background: '#000000',
-        ...(q.has('twin') && q.has('mem') ? { imageMemory: Number(q.get('mem')) } : {}), assets, composition: { layers: composition.layers } });
+        ...(q.has('twin') && q.has('mem') ? { imageMemory: Number(q.get('mem')) } : {}), ...(q.has('max2') ? { imageMaxSize: Number(q.get('max2')) } : {}), assets, composition: { layers: composition.layers } });
       if (second && q.has('together')) await Promise.all([first, q.has('later') ? new Promise(r => setTimeout(r, 0)).then(secondInit) : secondInit()]);
       else { await first; if (second) await secondInit(); }
       // whether the two movies' image layers show one texture each photo (the cache won) or textures of their own
@@ -269,6 +284,9 @@
       // a peek into the streamer for the order test (private in TypeScript, plain fields here)
       window.residents = () => { const e = [...movie._images.entries.values()]; return { names: e.map(x => x.name), resident: e.filter(x => x.source).map(x => x.name) }; };
       const isOpen = (r) => typeof ImageBitmap !== 'undefined' && r instanceof ImageBitmap && r.width > 0;   // a closed bitmap is 0 x 0
+      // (the source the photo is resident with; w / h are its size in points, what its texture is drawn at)
+      window.sourceOf = (name, m = movie) => { const e = m._images?.entries.get(name); const src = e?.source;
+        return src ? { pw: src.pixelWidth, ph: src.pixelHeight, w: src.width, h: src.height, resolution: src.resolution } : null; };
       window.openBitmaps = () => ({
         streamed: movie._images ? [...movie._images.entries.values()].filter(x => x.source && isOpen(x.source.resource)).map(x => x.name) : [],
         whole: photoNames.filter(name => Cache.has(name) && Cache.get(name) instanceof Texture && isOpen(Cache.get(name).source.resource)),

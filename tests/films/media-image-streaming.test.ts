@@ -1648,3 +1648,64 @@ runFilms('Media: a streamed photo is on the GPU only; a photo held whole counts 
     expect(r).toMatchObject({ same: true, logs: [], errors: [] });
   }, 180_000);
 });
+
+// docs/superpowers/specs/2026-11-30-photo-apps-1-6-design.md §3: init({ imageMaxSize }) decodes a photo at most that many pixels on its long
+// side, its aspect kept; its size stays the photo's own (the source's resolution is decoded / own, so texture.width is the own width and
+// every box is as before); the budget counts the decoded pixels. With a cap the photos are the movie's own: never taken from Assets nor put
+// there, held by its streamer whatever the budget, each decoded picture closed once it is on the GPU. Capped decodes run two at a time.
+runFilms('Media: imageMaxSize decodes photos smaller, at their own size, held by the movie', () => {
+  const boxes = `(async () => { const out = []; for (const f of [0, 7, 20, 100]) { const r = await movie.inspect(f, { layers: 'all' });
+    out.push(r.layers.filter(l => /^photo /.test(l.name ?? '')).map(l => ({ name: l.name, bounds: l.bounds }))); } return out; })()`;
+
+  it('max=16: each 64 x 64 photo is a 16 x 16 source of resolution 1/4 whose texture is 64 wide; boxes and colours as uncapped; 1 KB each; not in Assets', async () => {
+    const plain = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => ({ boxes: await ${boxes}, colours: await colours() }))()`), { query: '' });
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => ({
+      source: sourceOf('p0'), memory: movie.imageMaxSize, stats: stats(), inAssets: hasAsset('p0'),
+      boxes: await ${boxes}, colours: await colours(), logs: window.__logs }))()`), { query: 'max=16' });
+    expect(r.source).toEqual({ pw: 16, ph: 16, w: 64, h: 64, resolution: 0.25 });
+    expect(r.memory).toBe(16);
+    expect(r.inAssets, 'the movie holds its photos, not Assets').toBe(false);
+    expect(r.stats).toMatchObject({ streaming: true, residentBytes: 12 * 16 * 16 * 4, maxSize: 16 });
+    expect(r.boxes).toEqual(plain.boxes);
+    expect(r.colours).toEqual(plain.colours);
+    expect(r.logs).toEqual([]);
+  }, 180_000);
+
+  it('max=16 with photos of 64 x 32: decoded 16 x 8, the texture 64 x 32', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>('sourceOf("p3")'), { query: 'max=16&wide=1' });
+    expect(r).toEqual({ pw: 16, ph: 8, w: 64, h: 32, resolution: 0.25 });
+  }, 120_000);
+
+  it('max=128 over photos of 64 px: full size at resolution 1, and still the movie\'s own (not in Assets)', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>('({ source: sourceOf("p0"), inAssets: hasAsset("p0"), logs: window.__logs })'), { query: 'max=128' });
+    expect(r).toEqual({ source: { pw: 64, ph: 64, w: 64, h: 64, resolution: 1 }, inAssets: false, logs: [] });
+  }, 120_000);
+
+  it('max=16: pick { alpha } reads the photo at its own size: the clear half is no hit, the opaque half is', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => { await movie.gotoFrame(0);
+      const names = (x) => movie.pickAll(x, 90, { alpha: 0.1 }).map(h => h.name); return { clear: names(40), opaque: names(280), logs: window.__logs }; })()`), { query: 'max=16&holes=1' });
+    expect(r).toEqual({ clear: [], opaque: ['photo 0'], logs: [] });
+  }, 120_000);
+
+  it('a browser that ignores the resize options: the photo is still decoded 16 px (drawn smaller in a canvas)', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>('({ source: sourceOf("p0"), logs: window.__logs })'), { query: 'max=16&noresize=1' });
+    expect(r).toEqual({ source: { pw: 16, ph: 16, w: 64, h: 64, resolution: 0.25 }, logs: [] });
+  }, 120_000);
+
+  it('capped decodes run two at a time (each is a moment of the photo at full size)', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>('window.__decodesAtOnce'), { query: 'max=16&src=blob' });
+    expect(r).toBeGreaterThan(0);
+    expect(r).toBeLessThanOrEqual(2);
+  }, 120_000);
+
+  it('under the budget, a photo a rebuild adds is decoded during the rebuild, not at its turn', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`(async () => { const r = await rebuildWith(13, { layers: 12 });
+      return { error: r.error, resident: residents().resident.includes('p12'), source: sourceOf('p12'), logs: window.__logs }; })()`), { query: 'max=16&mem=0.05' });
+    expect(r).toEqual({ error: null, resident: true, source: { pw: 16, ph: 16, w: 64, h: 64, resolution: 0.25 }, logs: [] });
+  }, 120_000);
+
+  it('two movies with other caps each draw their own decode; neither puts its photos in Assets', async () => {
+    const r = await withFilm('media-image-streaming', f => f.eval<any>(`({ first: sourceOf('p0'), second: sourceOf('p0', movie2), inAssets: hasAsset('p0'), logs: window.__logs })`), { query: 'two=1&max=16&max2=64' });
+    expect(r).toEqual({ first: { pw: 16, ph: 16, w: 64, h: 64, resolution: 0.25 }, second: { pw: 64, ph: 64, w: 64, h: 64, resolution: 1 }, inAssets: false, logs: [] });
+  }, 120_000);
+});

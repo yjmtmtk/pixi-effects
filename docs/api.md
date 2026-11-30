@@ -49,6 +49,7 @@ interface MovieOptions {
   motionBlur?: boolean | number | { samples?: number; shutter?: number };   // blur for render() / snapshot() / contactSheet(), not live playback; see Motion blur
   loader?:     HTMLElement | string | false;   // the page's loader (see pixi-effects/loader.css): shows how far init is (a bar, "BUILDING LAYERS 62%"), faded out when ready, stopped if init fails; default: a .pe-loader next to the canvas
   imageMemory?: number;             // MB of decoded photos kept at once (default 1024 on a desktop, 384 on a phone or tablet); when twice the photos are over it (held whole they count twice), photos load near their turn (see DSL reference: Assets)
+  imageMaxSize?: number;            // the most pixels on a photo's long side (16 or more; default none): a larger photo is decoded smaller and drawn at its own size; with it the photos are the movie's own, never in Assets (see DSL reference: Assets)
   keepAwake?:  boolean;             // keep the screen on while the movie plays or exports (default true: the browser's Screen Wake Lock; a phone dims and locks the screen for a canvas otherwise); false never asks; nothing happens where the browser has no Screen Wake Lock
 }
 ```
@@ -408,6 +409,7 @@ The names are the ones an HTML5 `<video>` uses, so a player written for `<video>
 | `timeline`       | `Timeline \| null`              | the movie's timeline (advanced): `time(t)`, `duration()`, `segments()` |
 | `vars`           | `Record<string, number \| string>` | the current variable values (a copy) |
 | `stops`          | `Stop[]`  | the composition's stops: named times (see Presentations); empty for an ordinary movie |
+| `imageMaxSize`   | `number \| null` | the most pixels on a photo's long side (`init({ imageMaxSize })`), null when not set; null before init and after `destroy()` |
 | `imageMemory`    | `number \| null` | the MB of decoded photos the movie keeps at once (`init({ imageMemory })`, else the device's default); null before init and after `destroy()` |
 
 ### Presentations: `stops` and `pixi-effects/present`

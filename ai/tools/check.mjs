@@ -101,6 +101,7 @@ export function formatImages(stats) {
   const floor = needed > stats.budgetMB * MB ? `, more than imageMemory: set it to ${Math.ceil(needed / MB)} MB or more` : '';
   let line = `${photos} photo${photos === 1 ? '' : 's'}, ${photoSize(stats.totalBytes)} if all loaded · imageMemory ${stats.budgetMB} MB (${from}): `
     + `${stats.streamed} stream, at most ${photoSize(needed)} needed at once${when}${floor}`;
+  if (stats.maxSize) line += ` · photos at most ${stats.maxSize} px`;
   if (pinned.length) {
     const byReason = new Map();
     for (const p of pinned) byReason.set(p.reason, [...(byReason.get(p.reason) ?? []), p.name]);

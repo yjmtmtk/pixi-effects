@@ -125,6 +125,11 @@ describe('check.mjs — pure helpers', () => {
     expect(tool.formatImages(null)).toBeNull();
   });
 
+  it('formatImages: a movie with imageMaxSize says so', () => {
+    expect(tool.formatImages(stats({ streaming: true, from: 'written', budgetMB: 0.05, totalBytes: 192 * KB, streamed: 12, neededPeakBytes: 32 * KB, neededPeakAt: 0.5, maxSize: 2048 })))
+      .toBe('12 photos, 192 KB if all loaded · imageMemory 0.05 MB (written): 12 stream, at most 32 KB needed at once (at 0.5 s) · photos at most 2048 px');
+  });
+
   it('formatImages: the phone default it names is the library\'s', async () => {
     const { DEFAULT_IMAGE_MEMORY } = await import('../../src/core/imageBudget');
     expect(tool.PHONE_IMAGE_MEMORY).toBe(DEFAULT_IMAGE_MEMORY.mobile);

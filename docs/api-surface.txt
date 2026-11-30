@@ -339,6 +339,7 @@ class Movie
   gotoFrame(frame: number): Promise<void>
   height: number
   hover(opts?: HoverOptions): () => void
+  imageMaxSize: number | null
   imageMemory: number | null
   init(options?: MovieOptions): Promise<void>
   inspect(frame?: number, opts?: InspectOptions): Promise<InspectReport>
@@ -410,6 +411,7 @@ interface MovieOptions
   duration?: number
   frameRate?: number
   height?: number
+  imageMaxSize?: number
   imageMemory?: number
   keepAwake?: boolean
   loader?: LoaderOption
