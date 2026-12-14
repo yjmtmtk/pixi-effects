@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A warning for `'+20'` in a keyframe.** A plus with no `=` is the number 20, not a move from where the layer is; in a keyframe's `to` / `from` / `set` it now says so and names the `'+=20'` to write (found while making the 1.8 promo, where `from: { y: '+20' }` silently placed text at y 20). Nothing is read differently.
+
 ## 1.8.0
 
 - **Recorded instruments for `music`: `sound: 'recorded'`.** On the score or one track it plays the instruments from recordings of real ones (GeneralUser GS 2.0.3, a free General MIDI sound bank) instead of the synthesiser, through the same notes, effects, `vol`, `pan`, `sidechain` and reverb. Each shared name maps to a recording (`piano` → `acoustic-grand-piano`, `guitar` → `electric-guitar-clean`, or `distortion-guitar` from `drive` 0.5, which is then not driven again, `strings` → `string-ensemble-1`, …); the synth voices stay synthesised, and `'synth'` stays the default: a score without the option sounds exactly as in 1.7.0. `inst` also takes any of the 128 General MIDI names (`cello`, `trumpet`, `alto-sax`, `harp` …), always recorded; so do the recorded kits `standard`, `room`, `power`, `electronic`, `tr-808`, `jazz`, `brush` and `orchestra` (with `sound: 'recorded'`, `acoustic` and `classic` become `standard` and `808` becomes `tr-808`). Names such as `violin`, `trumpet`, `harp` and `xylophone`, which were aliases of a synth voice, now play their recording. On a recording `glide`, `attack`, `release`, `ring` and `width` do nothing and a warning says so; a note outside a recording's keys is silent and a warning names it.

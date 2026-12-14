@@ -22,6 +22,7 @@ export function normalizeProps<T>(
 }
 
 const RELATIVE = /^\s*([+-])=([\s\S]*)$/;
+const PLUS = /^\s*\+(?!=)\s*(\S[\s\S]*)$/;
 
 function walk(
   value: unknown,
@@ -47,6 +48,13 @@ function walk(
       if (options.relative === 'allow') return `${rel[1]}=${n}`;
       console.warn(`pixi-effects: "${value.trim()}"${currentKey ? ` (${currentKey})` : ''} is a relative value (measured from where the layer is): it works in a keyframe's to / from / set, not in ${options.where ?? 'an initial or a style'}; it is read as the number ${rel[1] === '-' ? -n : n}`);
       return rel[1] === '-' ? -n : n;
+    }
+    // In a keyframe, '+20' (a plus with no '=') is most likely meant as a move from where the layer is: it is the number 20.
+    const plus = options.relative === 'allow' ? PLUS.exec(value) : null;
+    if (plus) {
+      const n = evaluateExpr(value, scope);
+      console.warn(`pixi-effects: "${value.trim()}"${currentKey ? ` (${currentKey})` : ''} in a keyframe is read as the number ${n}, not as a move from where the layer is: for that write "+=${plus[1]!.trim()}"`);
+      return n;
     }
   }
   if (isExpr(value) && !(currentKey !== null && skip.has(currentKey))) {

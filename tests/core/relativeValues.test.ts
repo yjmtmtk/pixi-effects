@@ -84,3 +84,43 @@ describe('relative values where they have no meaning say so, and never become a 
     warn.mockRestore();
   });
 });
+
+describe('"+20" in a keyframe (a "+" without "=") is the number 20, and says how to write a relative value', () => {
+  const plusWarnings = (warn: { mock: { calls: unknown[][] } }) => warn.mock.calls.map(c => String(c[0])).filter(m => /\+=/.test(m) && /read as the number/.test(m));
+
+  it('from: { y: "+20" } warns, names "+=20", and is still read as 20', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const o = { y: 500 };
+    const tl = build(o, [{ at: 0, duration: 1, from: { y: '+20' } }]);
+    const msgs = plusWarnings(warn);
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]).toContain('"+20" (y)');
+    expect(msgs[0]).toContain('"+=20"');
+    expect(at(tl, 0) && o.y).toBe(20);
+    warn.mockRestore();
+  });
+
+  it('to and set warn too, and an expression keeps its text in the advice', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    build({ x: 0, y: 0 }, [{ at: 0, duration: 1, to: { x: '+ GW*0.1' } }, { at: 1, set: { y: '+5' } }]);
+    const msgs = plusWarnings(warn);
+    expect(msgs).toHaveLength(2);
+    expect(msgs.some(m => m.includes('"+=GW*0.1"'))).toBe(true);
+    expect(msgs.some(m => m.includes('"+=5"'))).toBe(true);
+    warn.mockRestore();
+  });
+
+  it('"+=20", "-20", "20" and "W + 20" in a keyframe say nothing', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    build({ x: 0, y: 0, a: 0, b: 0 }, [{ at: 0, duration: 1, to: { x: '+=20', y: '-20', a: '20', b: 'W + 20' } }]);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('outside a keyframe "+20" is plainly 20 and says nothing', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(normalizeProps({ a: '+20' }, scope)).toEqual({ a: 20 });
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+});
