@@ -100,7 +100,7 @@ export class AudioSequence extends Sequence {
     const loop = !!spec.loop;
     this._source = 'music';
     this._music = summarizeMusic(music);
-    this._synth = { key: musicKey(music, length, loop), render: sr => renderMusic(music, sr, length, loop), renderAsync: (sr, pace) => renderMusicAsync(music, sr, length, loop, pace) };
+    this._synth = { key: musicKey(music, length, loop), render: sr => renderMusic(music, sr, length, loop), renderAsync: (sr, pace) => renderMusicAsync(music, sr, length, loop, undefined, pace) };
   }
 
   override bindTimeline(_timeline: unknown): void {

@@ -8,12 +8,14 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { AudioFiles, SoundBankLoader, SpessaSynthProcessor, type BasicPreset, type BasicSoundBank } from 'spessasynth_core';
-import { DRUM_KEYS, GM_NAMES, RECORDED_KITS, SHARED_TO_RECORDED, VELOCITY_CURVE, recordingFamily, type RecordingFamily } from '../src/audio/music/catalog';
+import * as spessasynth from 'spessasynth_core';
+import { AudioFiles, BasicSoundBank, SoundBankLoader, type BasicPreset } from 'spessasynth_core';
+import { DRUM_KEYS, GM_NAMES, RECORDED_KITS, SHARED_TO_RECORDED, recordingFamily, type RecordingFamily } from '../src/audio/music/catalog';
 import { VOICES, setSampleRate, type Bus, type InstrumentName } from '../src/audio/music/instruments';
 import { hitKit } from '../src/audio/music/kits';
 import { rng } from '../src/audio/music/render';
 import { measureLoudness } from '../src/audio/loudness';
+import { RecordedTrack } from '../src/audio/music/recorded';
 
 const SOURCE_URL = 'https://github.com/mrbumpy409/GeneralUser-GS/raw/97049183643d5fc5a9322a69c5b09efb667c6c3a/GeneralUser-GS.sf2';
 const SOURCE_SHA256 = '9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe';
@@ -87,22 +89,15 @@ function cut(bytes: Uint8Array, program: number, kit: boolean): Uint8Array | nul
 
 interface Hit { key: number; at: number; len: number; vel: number }
 /** Notes played through a bank (no reverb or chorus: the score's own effects come after), as a stereo bus. */
+/** The phrase through the recording, played the way a score plays it (RecordedTrack: velocity curve, kits ring out). */
 async function playRecorded(sf3: Uint8Array, program: number, kit: boolean, hits: Hit[], seconds: number): Promise<Bus> {
-  const synth = new SpessaSynthProcessor(SR, { effectsEnabled: false });
-  synth.soundBankManager.addSoundBank(SoundBankLoader.fromArrayBuffer(sf3.slice().buffer), 'main');
-  await synth.ready;
-  const ch = kit ? 9 : 0;
-  if (!kit) synth.programChange(0, program); else synth.programChange(9, program);
-  const n = Math.round(seconds * SR), L = new Float32Array(n), R = new Float32Array(n);
-  const events = hits.flatMap(h => [{ at: Math.round(h.at * SR), on: true, h }, { at: Math.round((h.at + h.len) * SR), on: false, h }]).sort((a, b) => a.at - b.at || Number(a.on) - Number(b.on));
-  let e = 0;
-  for (let i = 0; i < n;) {
-    while (e < events.length && events[e]!.at <= i) { const ev = events[e++]!; if (ev.on) synth.noteOn(ch, ev.h.key, VELOCITY_CURVE(ev.h.vel)); else synth.noteOff(ch, ev.h.key); }
-    const next = e < events.length ? events[e]!.at : n, len = Math.min(128, next - i, n - i);
-    synth.process(L, R, i, Math.max(1, len));
-    i += Math.max(1, len);
-  }
-  return { L, R };
+  await BasicSoundBank.ready;
+  const bank = SoundBankLoader.fromArrayBuffer(sf3.slice().buffer);
+  const n = Math.round(seconds * SR), bus: Bus = { L: new Float32Array(n), R: new Float32Array(n) };
+  const track = new RecordedTrack(spessasynth, { bank, program, kit, gain: 1, low: 0, high: 127 }, SR);
+  for (const h of hits) track.note(h.key, Math.round(h.at * SR), Math.round(h.len * SR), h.vel);
+  track.renderInto(bus);
+  return bus;
 }
 
 const lufs = (b: Bus): number => measureLoudness([b.L, b.R], SR).integratedLufs ?? -70;

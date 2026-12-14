@@ -279,7 +279,7 @@ describe('the music is rendered in slices a page can paint between (the load of 
     const m = resolveMusic(spec, 'test')!;
     const [l1, r1] = renderMusic(m, SR, musicLength(m));
     const fractions: number[] = [];
-    const [l2, r2] = await renderMusicAsync(m, SR, musicLength(m), false, async (f) => { fractions.push(f); });
+    const [l2, r2] = await renderMusicAsync(m, SR, musicLength(m), false, undefined, async (f) => { fractions.push(f); });
     expect(l2).toEqual(l1); expect(r2).toEqual(r1);
     expect(fractions.length).toBeGreaterThan(5);
     for (let i = 1; i < fractions.length; i++) expect(fractions[i]!).toBeGreaterThanOrEqual(fractions[i - 1]!);   // it only goes forward

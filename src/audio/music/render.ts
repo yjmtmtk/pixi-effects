@@ -1,5 +1,10 @@
 import { Biquad, clearVoiceTables, reverbSteps, setSampleRate, VOICES, type Bus, type VoiceOptions } from './instruments';
 import { hitKit } from './kits';
+import { DRUM_KEYS } from './catalog';
+import { loadedPlayer } from './player';
+import { RecordedTrack } from './recorded';
+import type { Recordings } from './sounds';
+import { musicRecordings } from './resolve';
 import { chorusRun, crushRun, delayRun, delayRunVarying, driveRun, sweepRun } from './effects';
 import { TempoMap } from './notation';
 import type { ResolvedMusic, ResolvedTrack } from './resolve';
@@ -98,7 +103,10 @@ function tanhRun(out: Bus, i: number, stop: number, acc: Float64Array): void {
 }
 
 /** The music as a sequence of slices: each `yield` is how much is done (0..1); the return value is the samples. */
-function* renderMusicSteps(m: ResolvedMusic, sampleRate: number, length: number, loop: boolean): Generator<number, [Float32Array, Float32Array], void> {
+function* renderMusicSteps(m: ResolvedMusic, sampleRate: number, length: number, loop: boolean, recordings?: Recordings): Generator<number, [Float32Array, Float32Array], void> {
+  const needed = musicRecordings(m);
+  if (needed.length && !recordings) throw new Error(`pixi-effects: this score uses recorded instruments (${needed.join(', ')}); load them first (loadRecordings) before rendering it`);
+  const recorded = (name: string): RecordedTrack => new RecordedTrack(loadedPlayer(), recordings!.get(name), sampleRate);
   setSampleRate(sampleRate);
   // work is counted in units (a track, the drums, the reverb, the last pass): a yield says how many are done, as 0..1
   const units = m.tracks.length + (m.drums.length ? 1 : 0) + 2;
@@ -155,8 +163,9 @@ function* renderMusicSteps(m: ResolvedMusic, sampleRate: number, length: number,
     }
   }
   for (const tr of m.tracks) {
-    if (tr.inst === null) continue;                                  // a recorded instrument with no synth voice (rendered in 1.8's recorded path)
-    const inst = VOICES[tr.inst];
+    // a recorded track collects its notes and plays them into the scratch bus after the loop; a synth track draws each note as it comes
+    const rec = tr.recording ? recorded(tr.recording) : null;
+    const inst = rec ? null : VOICES[tr.inst!];
     let prev: number | null = null;                                  // the note a gliding track slides from
     for (let r = 0; r < repeats; r++) {
       const offset = r * loopSec;
@@ -170,12 +179,15 @@ function* renderMusicSteps(m: ResolvedMusic, sampleRate: number, length: number,
           const t0 = offset + map.seconds(startBeat) + (rnd() - 0.5) * m.humanize + k * strum;
           const vel = Math.min(1, e.vel * (0.93 + rnd() * 0.14));
           if (t0 * sampleRate >= total) return;
+          const at = Math.max(0, Math.round(t0 * sampleRate));
+          if (rec) { rec.note(midi + tr.transpose, at, Math.round(lenSec * sampleRate), vel); return; }
           const voice: VoiceOptions = tr.glide > 0 && k === 0 && prev !== null && prev !== midi ? { ...tr.voice, bend: prev - midi, bendTime: tr.glide } : tr.voice;
-          inst(midi + tr.transpose, lenSec, vel, scratch, Math.max(0, Math.round(t0 * sampleRate)), rnd, voice);
+          inst!(midi + tr.transpose, lenSec, vel, scratch, at, rnd, voice);
         });
         if (tr.glide > 0 && e.midi.length) prev = e.midi[0]!;
       }
     }
+    rec?.renderInto(scratch);
     // where the track made sound: before and after it the scratch bus is exactly 0, so nothing there is filtered or mixed
     const [lo, hi] = extent(scratch);
     let end = hi + 1;
@@ -224,9 +236,11 @@ function* renderMusicSteps(m: ResolvedMusic, sampleRate: number, length: number,
 
   if (m.drums.length) {
     scratch.L.fill(0); scratch.R.fill(0);
+    const kits = new Map<string, RecordedTrack>();                     // one player per recorded kit, for every section that uses it
     for (let r = 0; r < repeats; r++) {
       const offset = r * loopSec;
       for (const s of m.drums) {
+        const kit = s.recordedKit ? kits.get(s.recordedKit) ?? kits.set(s.recordedKit, recorded(s.recordedKit)).get(s.recordedKit)! : null;
         yield unit / units;
         const end = Math.min(s.to, m.beats);
         for (let rep = 0; s.from + rep * s.repeat < end - 1e-6; rep++) for (const d of s.drums) for (const h of d.hits) {
@@ -237,10 +251,12 @@ function* renderMusicSteps(m: ResolvedMusic, sampleRate: number, length: number,
           if (t0 * sampleRate >= total) continue;
           const at = Math.max(0, Math.round(t0 * sampleRate));
           if (d.kind === 'kick') kicks.push(at / sampleRate);
-          hitKit(s.kit, d.kind, vel, scratch, at, rnd);
+          if (kit) kit.note(DRUM_KEYS[d.kind]!, at, 0, vel);
+          else hitKit(s.kit, d.kind, vel, scratch, at, rnd);
         }
       }
     }
+    for (const kit of kits.values()) kit.renderInto(scratch);
     for (let i = 0; i < total; i++) {
       const l = scratch.L[i]! * m.drumVol, r = scratch.R[i]! * m.drumVol;
       out.L[i]! += l; out.R[i]! += r; send.L[i]! += l; send.R[i]! += r;
@@ -282,16 +298,16 @@ function* renderMusicSteps(m: ResolvedMusic, sampleRate: number, length: number,
  * Stereo samples `[left, right]` of the music at `sampleRate`, `length` seconds long: cut (with a short fade) if shorter than the music,
  * silent after it if longer, or repeated from the start with `loop`. Same music, same samples.
  */
-export function renderMusic(m: ResolvedMusic, sampleRate: number, length: number, loop = false): [Float32Array, Float32Array] {
-  const it = renderMusicSteps(m, sampleRate, length, loop);
+export function renderMusic(m: ResolvedMusic, sampleRate: number, length: number, loop = false, recordings?: Recordings): [Float32Array, Float32Array] {
+  const it = renderMusicSteps(m, sampleRate, length, loop, recordings);
   for (;;) { const r = it.next(); if (r.done) return r.value; }
 }
 
 /** The same samples, made in slices: `pace(done)` (0..1) runs between them and may wait, so the page can paint while a long piece is made. */
 export async function renderMusicAsync(
-  m: ResolvedMusic, sampleRate: number, length: number, loop = false, pace?: (done: number) => Promise<void> | void,
+  m: ResolvedMusic, sampleRate: number, length: number, loop = false, recordings?: Recordings, pace?: (done: number) => Promise<void> | void,
 ): Promise<[Float32Array, Float32Array]> {
-  const it = renderMusicSteps(m, sampleRate, length, loop);
+  const it = renderMusicSteps(m, sampleRate, length, loop, recordings);
   for (;;) {
     const r = it.next();
     if (r.done) return r.value;

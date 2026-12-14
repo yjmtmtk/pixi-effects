@@ -37,8 +37,7 @@ export function loadPlayer(): Promise<SpessasynthModule> {
         : typeof from === 'function' ? from() : Promise.resolve(from)).then(
       (mod) => {
         if (!mod || typeof (mod as { SoundBankLoader?: unknown }).SoundBankLoader !== 'function') throw new Error(`pixi-effects: ${describe(from)} did not give the spessasynth_core module (no SoundBankLoader in it). ${HOW_PLAYER}`);
-        loaded = mod;
-        return mod;
+        return mod.BasicSoundBank.ready.then(() => { loaded = mod; return mod; });   // the Ogg decoder, once: then banks load and play synchronously
       },
       (err: unknown) => { throw new Error(`pixi-effects: could not load spessasynth_core from ${describe(from)} (${err instanceof Error ? err.message : String(err)}). ${HOW_PLAYER}`, { cause: err }); },
     );
