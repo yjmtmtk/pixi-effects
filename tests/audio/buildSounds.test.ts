@@ -1,14 +1,14 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const root = resolve(__dirname, '../..');
 const hasFfmpeg = spawnSync('ffmpeg', ['-version']).status === 0;
-const build = (out: string): void => {
-  execFileSync(join(root, 'node_modules/.bin/vite-node'), ['scripts/build-sounds.ts', '--only', 'acoustic-grand-piano,standard', '--out', out], {
+const build = (out: string, only: string[] = ['--only', 'acoustic-grand-piano,standard']): void => {
+  execFileSync(join(root, 'node_modules/.bin/vite-node'), ['scripts/build-sounds.ts', ...only, '--out', out], {
     cwd: root, env: { ...process.env, PE_SOUNDS_SOURCE: join(root, 'tests/audio/assets/tiny-bank/source.sf3') }, stdio: 'pipe',
   });
 };
@@ -33,4 +33,13 @@ describe.skipIf(!hasFfmpeg)('the sounds package build', () => {
     expect(existsSync(join(a, 'kits/standard.sf3'))).toBe(true);
     for (const f of ['catalog.json', 'gm/acoustic-grand-piano.sf3', 'kits/standard.sf3']) expect(readFileSync(join(b, f)).equals(readFileSync(join(a, f))), f).toBe(true);
   }, 120_000);
+
+  it('a whole build leaves no file of an earlier build behind (a renamed recording would ship twice)', () => {
+    const a = mkdtempSync(join(tmpdir(), 'sounds-stale-'));
+    for (const f of ['gm/renamed-long-ago.sf3', 'kits/old-kit.sf3']) { mkdirSync(join(a, f, '..'), { recursive: true }); writeFileSync(join(a, f), 'old'); }
+    build(a, []);
+    expect(existsSync(join(a, 'gm/renamed-long-ago.sf3'))).toBe(false);
+    expect(existsSync(join(a, 'kits/old-kit.sf3'))).toBe(false);
+    expect(existsSync(join(a, 'gm/acoustic-grand-piano.sf3'))).toBe(true);
+  }, 180_000);
 });

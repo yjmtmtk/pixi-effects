@@ -119,7 +119,7 @@
   },
   "dependencies": {
     "mediabunny": "^1.61.3",
-    "spessasynth_core": "^4.4.16"
+    "spessasynth_core": "4.4.16"
   },
   "peerDependencies": {
     "@pixi/3d": "^0.1.0",

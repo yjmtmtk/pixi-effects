@@ -195,16 +195,20 @@ export function resolveMusic(music: unknown, who: string, warn: Warn = defaultWa
     const t = raw as Record<string, unknown>;
     warnUnknownOptions(where, t, TRACK_KEYS);
     const name = String(t.inst);
-    const trackSound = soundOf(t.sound, where, warn) ?? sound;
+    const ownSound = soundOf(t.sound, where, warn);
+    const trackSound = ownSound ?? sound;
     const inst = (INSTRUMENTS as readonly string[]).includes(name) ? (name as InstrumentName) : null;
     let recording = inst ? (trackSound === 'recorded' ? SHARED_TO_RECORDED[inst] ?? null : null) : catalogName(name);
     let recordingNote: string | null = null;
     if (!inst && !recording) {
-      const guess = INSTRUMENT_ALIASES[name.toLowerCase().replace(/\s+/g, '')] ?? suggestCatalog(name) ?? (suggestName(name, INSTRUMENTS) as InstrumentName | null);
+      const alias = name.toLowerCase().replace(/\s+/g, '');
+      const guess = (Object.hasOwn(INSTRUMENT_ALIASES, alias) ? INSTRUMENT_ALIASES[alias] : null) ?? suggestCatalog(name) ?? (suggestName(name, INSTRUMENTS) as InstrumentName | null);
       warn(`pixi-effects: ${where}: unknown instrument "${name}"${guess ? ` — did you mean "${guess}"?` : ''} (instruments: ${INSTRUMENTS.join(', ')}; the recorded instruments: \`npx pixi-effects sounds list\`). The track is skipped.`);
       return;
     }
     const label = inst !== null && recording === null ? inst : recording!;
+    if (ownSound === 'synth' && inst === null) warn(`pixi-effects: ${where} (${label}): sound 'synth' does nothing here: ${label} has no synthesised voice; it plays as recorded`);
+    if (ownSound === 'recorded' && inst !== null && recording === null) warn(`pixi-effects: ${where} (${label}): sound 'recorded' does nothing here: ${inst} is a synthesiser voice with no recording; it plays synthesised`);
     const ignored = (key: string): boolean => {
       if (recording === null || t[key] === undefined) return false;
       warn(`pixi-effects: ${where} (${label}): ${key} is ignored on a recorded instrument (it shapes the synthesiser's own voice); it plays as recorded`);
@@ -339,10 +343,10 @@ export function musicRecordings(m: ResolvedMusic): string[] {
   return [...names].sort();
 }
 
-/** Cache key: equal keys render equal samples (the score is plain data, so its JSON is the key; recordings add the sounds version). */
-export function musicKey(m: ResolvedMusic, length: number, loop: boolean, soundsVersion?: string): string {
+/** Cache key: equal keys render equal samples (the score is plain data, so its JSON is the key; recordings add `Recordings.key`). */
+export function musicKey(m: ResolvedMusic, length: number, loop: boolean, sounds?: string): string {
   const parts: unknown[] = [m.tempo, m.swing, m.reverb, m.humanize, m.drumVol, m.grid, m.tail, m.seed, m.tracks, m.drums, length, loop];
-  if (musicRecordings(m).length) parts.push(soundsVersion ?? '');
+  if (musicRecordings(m).length) parts.push(sounds ?? '');
   return `music|${JSON.stringify(parts)}`;
 }
 

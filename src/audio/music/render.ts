@@ -1,6 +1,6 @@
 import { Biquad, clearVoiceTables, reverbSteps, setSampleRate, VOICES, type Bus, type VoiceOptions } from './instruments';
 import { hitKit } from './kits';
-import { DRUM_KEYS } from './catalog';
+import { drumKey } from './catalog';
 import { loadedPlayer } from './player';
 import { RecordedTrack } from './recorded';
 import type { Recordings } from './sounds';
@@ -187,7 +187,7 @@ function* renderMusicSteps(m: ResolvedMusic, sampleRate: number, length: number,
         if (tr.glide > 0 && e.midi.length) prev = e.midi[0]!;
       }
     }
-    rec?.renderInto(scratch);
+    if (rec) for (const _ of rec.renderSteps(scratch)) yield (unit + 0.5) / units;
     // where the track made sound: before and after it the scratch bus is exactly 0, so nothing there is filtered or mixed
     const [lo, hi] = extent(scratch);
     let end = hi + 1;
@@ -251,12 +251,12 @@ function* renderMusicSteps(m: ResolvedMusic, sampleRate: number, length: number,
           if (t0 * sampleRate >= total) continue;
           const at = Math.max(0, Math.round(t0 * sampleRate));
           if (d.kind === 'kick') kicks.push(at / sampleRate);
-          if (kit) kit.note(DRUM_KEYS[d.kind]!, at, 0, vel);
+          if (kit) kit.note(drumKey(s.recordedKit!, d.kind), at, 0, vel);
           else hitKit(s.kit, d.kind, vel, scratch, at, rnd);
         }
       }
     }
-    for (const kit of kits.values()) kit.renderInto(scratch);
+    for (const kit of kits.values()) for (const _ of kit.renderSteps(scratch)) yield unit / units;
     for (let i = 0; i < total; i++) {
       const l = scratch.L[i]! * m.drumVol, r = scratch.R[i]! * m.drumVol;
       out.L[i]! += l; out.R[i]! += r; send.L[i]! += l; send.R[i]! += r;

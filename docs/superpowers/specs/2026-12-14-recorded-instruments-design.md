@@ -132,8 +132,10 @@ above.
   Concretely: one `spessasynth_core` processor per recorded track (drums: one for the recorded kits), its own reverb and chorus off,
   the program (or kit) set, notes started and stopped at the exact sample the synthesiser would have used (the same tempo map, swing,
   humanize, strum and legato), processed in blocks split at note boundaries.
-- The random stream (`rnd`) is drawn exactly as today for every note, whichever voice plays it, so a synth track in a score sounds the
-  same whether another track is recorded or not.
+- The random stream (`rnd`) is drawn exactly as today for the timing and velocity of every note, whichever voice plays it. A synth
+  voice also draws from it for its own detail (noise, drift), so a synth track that comes after a track turned recorded keeps its notes
+  where they were but not every sample of its detail (ruled in the implementation: a stream per track would change every existing score).
+  A synth-only score renders exactly as before.
 - Velocity: the notation's 0–1 (with the same seeded jitter) maps to MIDI 1–127 by a curve chosen by ear.
 - **Level of a recording (my call).** The catalogue build measures every instrument (a fixed test phrase across its range, loudness
   in LUFS) and stores a gain per instrument in `catalog.json`, in the pinned sounds package (a later change is a new sounds version,
@@ -179,7 +181,7 @@ above.
 - Units: resolving (catalogue names, shared names under both sounds, track override, kits, warnings and suggestions, ignored options);
   every existing music test unchanged; a synth-only score renders the same samples as before (hash).
 - The renderer with a small test bank in the repository (a few presets, tiny): a recorded track runs the effect chain, sidechain and
-  `vol` points; the same score twice gives the same samples; `rnd` alignment (a synth track unchanged when another goes recorded).
+  `vol` points; the same score twice gives the same samples.
 - Films: a recorded score plays and exports (sound present, level in range); determinism of the export; a local `sounds` folder
   works with no network; a missing file stops init with the sentence.
 - **What "the same samples" means (my call):** bit-identical within one engine (run to run, playback against export, Node against

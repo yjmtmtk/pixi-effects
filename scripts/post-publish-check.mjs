@@ -18,6 +18,7 @@ export const CDN_TESTS = [
   ['tests/site/landing.test.ts'],
   ['tests/tools/chatTemplate.test.ts'],
   ['tests/tools/check.test.ts', '-t', 'first-video'],
+  ['tests/tools/recordedCdn.test.ts'],
 ];
 
 let failed = false;

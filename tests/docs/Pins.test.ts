@@ -10,5 +10,7 @@ describe('release pins', () => {
     const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
     const page = readFileSync(join(root, 'tests/films/first-video.html'), 'utf8');
     expect([...page.matchAll(/pixi-effects@([\d.]+)\//g)].map(m => m[1])).toEqual([version, version]);
+    const recorded = readFileSync(join(root, 'tests/films/first-recorded.html'), 'utf8');
+    expect([...recorded.matchAll(/pixi-effects@([\d.]+)\//g)].map(m => m[1])).toEqual([version]);
   });
 });

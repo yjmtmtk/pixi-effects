@@ -60,7 +60,7 @@ export function isCatalogName(name: string): boolean { return GM_SET.has(name); 
 
 /** The recording a written name means (a catalogue name or a silent alias), or null. */
 export function catalogName(name: string): string | null {
-  return GM_SET.has(name) ? name : RECORDED_ALIASES[name] ?? null;
+  return GM_SET.has(name) ? name : Object.hasOwn(RECORDED_ALIASES, name) ? RECORDED_ALIASES[name]! : null;
 }
 
 /** The nearest recording to a misspelt name, for a did-you-mean, or null. */
@@ -91,3 +91,12 @@ export function VELOCITY_CURVE(v: number): number {
 
 /** The GM key each drum name plays on a recorded kit. */
 export const DRUM_KEYS: Readonly<Record<string, number>> = { kick: 36, snare: 38, hat: 42, openhat: 46, clap: 39, rim: 37, tom: 45, crash: 49, shaker: 70, sleigh: 83 };
+
+/** Kits whose bank lays a drum on another key: the orchestra kit plays timpani on 41–53, its hi-hats sit on 27 / 29, its cymbal on 59. */
+const KIT_KEYS: Readonly<Record<string, Readonly<Record<string, number>>>> = { orchestra: { hat: 27, openhat: 29, crash: 59 } };
+
+/** The MIDI key a drum kind strikes in a recorded kit. */
+export function drumKey(kit: string, kind: string): number {
+  const own = Object.hasOwn(KIT_KEYS, kit) ? KIT_KEYS[kit]! : null;
+  return own && Object.hasOwn(own, kind) ? own[kind]! : DRUM_KEYS[kind]!;
+}

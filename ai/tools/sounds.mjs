@@ -49,9 +49,17 @@ async function read(from, rel) {
   return Buffer.from(await res.arrayBuffer());
 }
 
+/** Where a catalogue entry may point: a file of its own folder, never a path that climbs out (the library checks the same). */
+const FILE_PATTERN = /^(gm|kits)\/[a-z0-9-]+\.sf3$/;
+const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isEntry = (v) => isObject(v) && typeof v.file === 'string' && FILE_PATTERN.test(v.file) && typeof v.program === 'number' && typeof v.bytes === 'number';
+
 export async function readCatalog(from) {
-  const catalog = JSON.parse((await read(from, 'catalog.json')).toString('utf8'));
-  if (!catalog?.instruments || !catalog?.kits) throw new Error(`${join(from, 'catalog.json')} is not a pixi-effects-sounds catalogue`);
+  let catalog = null;
+  try { catalog = JSON.parse((await read(from, 'catalog.json')).toString('utf8')); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
+  const ok = isObject(catalog) && typeof catalog.version === 'string' && isObject(catalog.instruments) && isObject(catalog.kits)
+    && Object.values(catalog.instruments).every(isEntry) && Object.values(catalog.kits).every(isEntry);
+  if (!ok) throw new Error(`${join(from, 'catalog.json')} is not a pixi-effects-sounds catalogue`);
   return catalog;
 }
 
@@ -80,7 +88,7 @@ export function listLines(catalog, word = '') {
 }
 
 /** The file of a recording by name (an instrument or a kit), or null. */
-const entryOf = (catalog, name) => catalog.instruments[name] ?? catalog.kits[name] ?? null;
+const entryOf = (catalog, name) => (Object.hasOwn(catalog.instruments, name) ? catalog.instruments[name] : Object.hasOwn(catalog.kits, name) ? catalog.kits[name] : null);
 
 /** The recordings a page's music uses: the page is loaded and its requests for recordings are answered from `from` (and recorded). */
 export async function pageRecordings(page, from, catalog, timeoutSeconds = 90) {
@@ -117,7 +125,10 @@ export async function pageRecordings(page, from, catalog, timeoutSeconds = 90) {
       ready = await cdp.eval('window.__ready === true').catch(() => false);
       if (!ready) await sleep(200);
     }
-    if (!ready && names.size === 0) throw new Error(`${page} did not become ready within ${timeoutSeconds} s (pixi-effects check ${page} says why)`);
+    if (!ready) {
+      const seen = names.size ? `; it asked for ${[...names].sort().join(', ')} before that, but what it uses is not all known` : '';
+      throw new Error(`${page} did not become ready within ${timeoutSeconds} s${seen} (pixi-effects check ${page} says why)`);
+    }
   } finally {
     try { proc?.kill(); } catch { /* gone */ }
     server.close();

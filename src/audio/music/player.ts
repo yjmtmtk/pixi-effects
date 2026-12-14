@@ -1,5 +1,8 @@
 // The player of recorded instruments, `spessasynth_core` (1.8): imported the first time a score uses a recording, never at the top of a
 // module. Its own small file so the main entry can export useSpessasynth() without the music chunk.
+// The version is pinned exactly (package.json, the templates' import maps); its own dependency stb-vorbis is asked for as "latest", so the
+// jsDelivr +esm bundle carries whichever stb-vorbis it was built with (0.0.8 when 1.8 was made): tests/films/music-recorded.html checks a
+// recorded score in three browsers, and post-publish:check plays one from the CDN.
 import type * as Spessasynth from 'spessasynth_core';
 
 /** The `spessasynth_core` module, as `import * as s from 'spessasynth_core'` gives it. */

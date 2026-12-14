@@ -30,6 +30,8 @@ export interface Recordings {
   version: string;
   /** The folder or URL they came from (with a closing `/`). */
   base: string;
+  /** What the render cache key adds for them: the version and the folder (two folders may hold different files under one version). */
+  key: string;
   /** The size of each file in bytes, by name (what the page downloads: `check` reads it back). */
   sizes: Record<string, number>;
   get(name: string): RecordingEntry;
@@ -44,11 +46,28 @@ export function clearRecordingCache(): void { catalogs.clear(); entries.clear();
 const HOW_FILES = 'Recorded instruments are downloaded when a score uses them: check the network, or save them next to the page with '
   + '`npx pixi-effects sounds fetch <page.html>` and pass init({ sounds: \'./sounds/\' }).';
 
-async function fetchOk(url: string, name: string): Promise<Response> {
+async function fetchOk(url: string, what: string): Promise<Response> {
   let res: Response;
-  try { res = await fetch(url); } catch (e) { throw new Error(`pixi-effects: could not load the recording "${name}" from ${url} (${e instanceof Error ? e.message : String(e)}). ${HOW_FILES}`, { cause: e }); }
-  if (!res.ok) throw new Error(`pixi-effects: could not load the recording "${name}" from ${url} (HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}). ${HOW_FILES}`);
+  try { res = await fetch(url); } catch (e) { throw new Error(`pixi-effects: could not load ${what} from ${url} (${e instanceof Error ? e.message : String(e)}). ${HOW_FILES}`, { cause: e }); }
+  if (!res.ok) throw new Error(`pixi-effects: could not load ${what} from ${url} (HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}). ${HOW_FILES}`);
   return res;
+}
+
+/** Where a catalogue entry may point: a file of its own folder, never a path that climbs out. */
+const FILE_PATTERN = /^(gm|kits)\/[a-z0-9-]+\.sf3$/;
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isEntry = (v: unknown): v is CatalogEntry => isObject(v) && typeof v.file === 'string' && FILE_PATTERN.test(v.file)
+  && typeof v.program === 'number' && typeof v.bytes === 'number' && typeof v.gain === 'number';
+
+/** The catalogue as the server sent it, or a sentence when it is something else (a web page, another file, a path out of the folder). */
+async function readCatalog(url: string): Promise<SoundsCatalog> {
+  const res = await fetchOk(url, 'the catalogue of recorded instruments');
+  let c: unknown = null;
+  try { c = JSON.parse(await res.text()); } catch { /* answered below */ }
+  const ok = isObject(c) && typeof c.version === 'string' && isObject(c.instruments) && isObject(c.kits)
+    && Object.values(c.instruments).every(isEntry) && Object.values(c.kits).every(isEntry);
+  if (!ok) throw new Error(`pixi-effects: ${url} is not the catalogue of recorded instruments (the server answered with something else: a wrong folder often answers with a web page). ${HOW_FILES}`);
+  return c as unknown as SoundsCatalog;
 }
 
 /** A cached promise that is forgotten when it fails, so the next call tries again. */
@@ -68,24 +87,29 @@ function once<T>(cache: Map<string, Promise<T>>, key: string, make: () => Promis
  * `catalog.json`, `gm/` and `kits/`), each file once per base. Rejects with a sentence when one cannot load. An empty list loads nothing.
  */
 export async function loadRecordings(names: string[], base: string = DEFAULT_SOUNDS): Promise<Recordings> {
-  if (names.length === 0) return { version: '', base: '', sizes: {}, get: (name) => { throw new Error(`pixi-effects: the recording "${name}" was not loaded`); } };
+  if (names.length === 0) return { version: '', base: '', key: '', sizes: {}, get: (name) => { throw new Error(`pixi-effects: the recording "${name}" was not loaded`); } };
   const root = base.endsWith('/') ? base : `${base}/`;
   const player = await loadPlayer();
-  const catalog = await once(catalogs, root, async () => (await (await fetchOk(`${root}catalog.json`, names[0]!)).json()) as SoundsCatalog);
+  const catalog = await once(catalogs, root, () => readCatalog(`${root}catalog.json`));
   const got = new Map<string, RecordingEntry>();
   const sizes: Record<string, number> = {};
   await Promise.all(names.map(async (name) => {
-    const kit = Object.prototype.hasOwnProperty.call(catalog.kits, name);
-    const e = kit ? catalog.kits[name] : catalog.instruments[name];
+    const kit = Object.hasOwn(catalog.kits, name);
+    const e = kit ? catalog.kits[name] : Object.hasOwn(catalog.instruments, name) ? catalog.instruments[name] : undefined;
     if (e) sizes[name] = e.bytes;
     if (!e) throw new Error(`pixi-effects: the recording "${name}" is not in pixi-effects-sounds ${catalog.version} (from ${root}catalog.json). ${HOW_FILES}`);
     got.set(name, await once(entries, root + name, async () => {
-      const bytes = await (await fetchOk(root + e.file, name)).arrayBuffer();
-      return { bank: player.SoundBankLoader.fromArrayBuffer(bytes), program: e.program, kit, gain: e.gain, low: e.low ?? 0, high: e.high ?? 127 };
+      const url = root + e.file;
+      const bytes = await (await fetchOk(url, `the recording "${name}"`)).arrayBuffer();
+      let bank: Spessasynth.BasicSoundBank;
+      try { bank = player.SoundBankLoader.fromArrayBuffer(bytes); } catch (err) {
+        throw new Error(`pixi-effects: ${url} is not a recording (the server answered with something else: a wrong folder often answers with a web page). ${HOW_FILES}`, { cause: err });
+      }
+      return { bank, program: e.program, kit, gain: e.gain, low: e.low ?? 0, high: e.high ?? 127 };
     }));
   }));
   return {
-    version: catalog.version, base: root, sizes,
+    version: catalog.version, base: root, key: `${catalog.version}@${root}`, sizes,
     get: (name) => { const r = got.get(name); if (!r) throw new Error(`pixi-effects: the recording "${name}" was not loaded`); return r; },
   };
 }

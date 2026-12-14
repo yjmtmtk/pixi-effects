@@ -5,6 +5,8 @@ import { resolveMusic } from '../../src/audio/music/resolve';
 import { renderMusic } from '../../src/audio/music/render';
 import type { Recordings } from '../../src/audio/music/sounds';
 import { tinyRecordings } from './support/tinyBank';
+import { RecordedTrack } from '../../src/audio/music/recorded';
+import { loadedPlayer } from '../../src/audio/music/player';
 
 const SR = 22050;
 let rec: Recordings;
@@ -60,5 +62,31 @@ describe('rendering recorded instruments', () => {
 
   it('a recorded score without its recordings stops with a sentence', () => {
     expect(() => render({ bpm: 100, tracks: [{ inst: 'cello', notes: 'c3' }] }, 2, false, null)).toThrow(/uses recorded instruments \(cello\); load them first/);
+  });
+
+  it('a drum struck again rings on: the second hit does not cut the first', () => {
+    const entry = rec.get('standard');
+    const bus = () => ({ L: new Float32Array(SR * 2), R: new Float32Array(SR * 2) });
+    const play = (starts: number[]) => { const b = bus(); const t = new RecordedTrack(loadedPlayer(), entry, SR); for (const s of starts) t.note(49, s, 0, 0.8); t.renderInto(b); return b.L; };
+    const again = Math.round(SR / 4);                                              // a crash struck again a quarter second later
+    const a = play([0]), b = play([again]), both = play([0, again]);
+    let diff = 0, tail = 0;
+    for (let i = again; i < SR * 2; i++) { diff += (both[i]! - a[i]! - b[i]!) ** 2; tail += a[i]! ** 2; }
+    expect(tail).toBeGreaterThan(0);
+    expect(Math.sqrt(diff / tail)).toBeLessThan(0.01);                             // released, the first hit's tail was 7% off
+  });
+
+  it('a long recorded track is played in slices, so the page can paint between them', () => {
+    const entry = rec.get('acoustic-grand-piano');
+    const t = new RecordedTrack(loadedPlayer(), entry, SR);
+    for (let k = 0; k < 40; k++) t.note(60, k * SR, SR / 2, 0.7);
+    const b = { L: new Float32Array(SR * 44), R: new Float32Array(SR * 44) };
+    const slices = [...t.renderSteps(b)].length;
+    expect(slices).toBeGreaterThanOrEqual(Math.floor((SR * 44) / 65536));
+    const again = { L: new Float32Array(SR * 44), R: new Float32Array(SR * 44) };
+    const t2 = new RecordedTrack(loadedPlayer(), entry, SR);
+    for (let k = 0; k < 40; k++) t2.note(60, k * SR, SR / 2, 0.7);
+    t2.renderInto(again);
+    expect(Buffer.from(again.L.buffer).equals(Buffer.from(b.L.buffer))).toBe(true);
   });
 });

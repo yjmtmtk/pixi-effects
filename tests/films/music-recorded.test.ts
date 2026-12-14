@@ -48,7 +48,7 @@ runFilms('Music: recorded instruments in a browser', () => {
 
   it('stops init with a sentence when the sounds folder is not there, and exports nothing', async () => {
     const [error, exported] = await withFilm('music-recorded', async (film) => [await film.eval<string>('window.__initError'), await film.eval<string>("movie.render({ format: 'wav' }).then(() => 'exported', () => 'refused')")], { query: 'mode=missing' });
-    expect(error).toContain('could not load the recording');
+    expect(error).toContain('could not load the catalogue of recorded instruments');
     expect(error).toContain('/tests/films/missing/catalog.json');
     expect(error).toContain('sounds fetch');
     expect(exported).toBe('refused');

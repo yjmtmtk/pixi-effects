@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -51,6 +51,33 @@ describe('pixi-effects sounds', () => {
     expect(cli(['sounds', 'fetch']).status).toBe(2);
     expect(cli(['sounds', 'play']).status).toBe(2);
   });
+
+  it('fetch: a catalogue whose files point outside gm/ or kits/ is refused, and a name every object has is just unknown', () => {
+    const from = mkdtempSync(join(tmpdir(), 'sounds-from-'));
+    cpSync(tiny, from, { recursive: true });
+    const bad = JSON.parse(readFileSync(join(from, 'catalog.json'), 'utf8'));
+    bad.instruments['acoustic-grand-piano'].file = '../../escaped.sf3';
+    writeFileSync(join(from, 'catalog.json'), JSON.stringify(bad));
+    const out = join(mkdtempSync(join(tmpdir(), 'sounds-')), 's');
+    const r = cli(['sounds', 'fetch', 'acoustic-grand-piano', '--from', from, '--out', out]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/is not a pixi-effects-sounds catalogue/);
+    expect(existsSync(join(out, '..', '..', 'escaped.sf3'))).toBe(false);
+    const proto = cli(['sounds', 'fetch', 'constructor', '--from', tiny, '--out', out]);
+    expect(proto.status).toBe(1);
+    expect(proto.stderr).toMatch(/no recording "constructor"/);
+  });
+
+  it.skipIf(!browser)('fetch <page.html>: a page that never becomes ready fails, even when it asked for some recordings first', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sounds-page-'));
+    writeFileSync(join(dir, 'package.json'), '{}');
+    writeFileSync(join(dir, 'stuck.html'), '<!DOCTYPE html><script>fetch("https://cdn.jsdelivr.net/npm/pixi-effects-sounds@1.0.0/gm/acoustic-grand-piano.sf3");</script>');
+    const r = cli(['sounds', 'fetch', join(dir, 'stuck.html'), '--from', tiny, '--out', join(dir, 'sounds'), '--timeout', '3']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/did not become ready within 3 s/);
+    expect(r.stderr).toMatch(/acoustic-grand-piano/);
+    expect(existsSync(join(dir, 'sounds'))).toBe(false);
+  }, 60_000);
 
   it.skipIf(!browser)('fetch <page.html>: loads the page, saves what its music uses next to it (whatever its sounds option says)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sounds-'));

@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import * as spessasynth from 'spessasynth_core';
 import { AudioFiles, BasicSoundBank, SoundBankLoader, type BasicPreset } from 'spessasynth_core';
-import { DRUM_KEYS, GM_NAMES, RECORDED_KITS, SHARED_TO_RECORDED, recordingFamily, type RecordingFamily } from '../src/audio/music/catalog';
+import { DRUM_KEYS, GM_NAMES, drumKey, RECORDED_KITS, SHARED_TO_RECORDED, recordingFamily, type RecordingFamily } from '../src/audio/music/catalog';
 import { VOICES, setSampleRate, type Bus, type InstrumentName } from '../src/audio/music/instruments';
 import { hitKit } from '../src/audio/music/kits';
 import { rng } from '../src/audio/music/render';
@@ -71,6 +71,16 @@ function keyRange(p: BasicPreset): { low: number; high: number } {
   return low <= high ? { low, high } : { low: 0, high: 127 };
 }
 
+/** The keys a preset has a sample on. */
+function coveredKeys(p: BasicPreset): Set<number> {
+  const keys = new Set<number>();
+  const lo = (r: { min: number; max: number }) => (r.min < 0 ? 0 : r.min), hi = (r: { min: number; max: number }) => (r.max < 0 ? 127 : r.max);
+  for (const pz of p.zones) for (const iz of pz.instrument.zones) {
+    for (let k = Math.max(lo(pz.keyRange), lo(iz.keyRange)); k <= Math.min(hi(pz.keyRange), hi(iz.keyRange)); k++) keys.add(k);
+  }
+  return keys;
+}
+
 /** One preset alone, every sample compressed to Ogg Vorbis, as SF3 bytes. */
 function cut(bytes: Uint8Array, program: number, kit: boolean): Uint8Array | null {
   const bank = SoundBankLoader.fromArrayBuffer(bytes.slice().buffer);
@@ -125,6 +135,8 @@ async function main(): Promise<void> {
   const pkg = JSON.parse(readFileSync(join(root, 'sounds/package.json'), 'utf8')) as { version: string };
   const catalog: Catalog = { version: pkg.version, source: { name: 'GeneralUser GS', version: '2.0.3', sha256: src.sha256 }, instruments: {}, kits: {} };
   const reverse = new Map(Object.entries(SHARED_TO_RECORDED).map(([k, v]) => [v, k as InstrumentName]));
+  // a whole build starts from empty folders, so a recording renamed or dropped since the last build does not ship again
+  if (!only) for (const dir of ['gm', 'kits']) rmSync(join(out, dir), { recursive: true, force: true });
   mkdirSync(join(out, 'gm'), { recursive: true }); mkdirSync(join(out, 'kits'), { recursive: true });
   for (const [program, name] of GM_NAMES.entries()) {
     if (only && !only.has(name)) continue;
@@ -148,8 +160,12 @@ async function main(): Promise<void> {
     if (only && !only.has(name)) continue;
     const sf3 = cut(src.bytes, program, true);
     if (!sf3) { console.warn(`no drum kit ${name} (program ${program}) in the source: skipped`); continue; }
+    // every drum a score can name must strike a sample of this kit (the orchestra kit keeps its hi-hats and cymbal on other keys)
+    const covered = coveredKeys(findPreset(SoundBankLoader.fromArrayBuffer(sf3.slice().buffer), program, true)!);
+    const silent = Object.keys(DRUM_KEYS).filter(kind => !covered.has(drumKey(name, kind)));
+    if (silent.length) throw new Error(`kits/${name}: no sample on the key of ${silent.map(k => `${k} (${drumKey(name, k)})`).join(', ')}: map it in catalog.ts (KIT_KEYS)`);
     const kinds = ['kick', 'snare', 'hat', 'crash', 'kick', 'snare', 'hat', 'snare'];
-    const hits = kinds.map((k, i) => ({ key: DRUM_KEYS[k]!, at: i * 0.5, len: 0.25, vel: 0.8 }));
+    const hits = kinds.map((k, i) => ({ key: drumKey(name, k), at: i * 0.5, len: 0.25, vel: 0.8 }));
     const seconds = hits.length * 0.5 + 2;
     const gain = Math.round(10 ** ((lufs(playSynth('kit', hits, seconds, kinds)) - lufs(await playRecorded(sf3, program, true, hits, seconds))) / 20) * 1e4) / 1e4;
     const file = `kits/${name}.sf3`;

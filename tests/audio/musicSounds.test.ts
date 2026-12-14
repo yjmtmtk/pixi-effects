@@ -54,7 +54,7 @@ describe('loading recorded instruments', () => {
     const err = await loadRecordings(['cello'], BASE).catch((e: Error) => e);
     expect(String(err)).toMatch(/"cello" is not in pixi-effects-sounds 1\.0\.0/);
     const missing = await loadRecordings(['acoustic-grand-piano'], 'mem://nowhere/').catch((e: Error) => e);
-    expect(String(missing)).toMatch(/could not load the recording "acoustic-grand-piano" from mem:\/\/nowhere\/catalog\.json \(HTTP 404/);
+    expect(String(missing)).toMatch(/could not load the catalogue of recorded instruments from mem:\/\/nowhere\/catalog\.json \(HTTP 404/);
     expect(String(missing)).toMatch(/npx pixi-effects sounds fetch/);
     expect(String(missing)).toMatch(/init\(\{ sounds: '\.\/sounds\/' \}\)/);
     const before = requests.length;
@@ -68,5 +68,36 @@ describe('loading recorded instruments', () => {
     const w: string[] = [];
     checkRanges(m, rec, msg => w.push(msg));
     expect(w).toEqual(['pixi-effects: music track 1 (acoustic-grand-piano): notes from c1 (24) to d7 (98) go outside the recording\'s range c2–c6 (36–84); they are silent']);
+  });
+
+  it('a server that answers a wrong folder with a web page (200 HTML) stops with the same kind of sentence', async () => {
+    const html = new Response('<!DOCTYPE html><html><body>app</body></html>', { headers: { 'content-type': 'text/html' } });
+    globalThis.fetch = (async () => html.clone()) as typeof fetch;
+    const cat = await loadRecordings(['acoustic-grand-piano'], 'mem://spa/').catch((e: Error) => e);
+    expect(String(cat)).toMatch(/mem:\/\/spa\/catalog\.json is not the catalogue of recorded instruments \(the server answered with something else/);
+    expect(String(cat)).toMatch(/sounds fetch/);
+    clearRecordingCache();
+    const catalog = readFileSync(join(dir, 'catalog.json'));
+    globalThis.fetch = (async (u: string | URL) => (String(u).endsWith('catalog.json') ? new Response(catalog) : html.clone())) as typeof fetch;
+    const file = await loadRecordings(['acoustic-grand-piano'], 'mem://spa/').catch((e: Error) => e);
+    expect(String(file)).toMatch(/mem:\/\/spa\/gm\/acoustic-grand-piano\.sf3 is not a recording \(the server answered with something else/);
+    expect(String(file)).toMatch(/init\(\{ sounds: '\.\/sounds\/' \}\)/);
+  });
+
+  it('the same version from two folders renders under two cache keys (two folders may hold different files)', async () => {
+    const serve = globalThis.fetch;
+    globalThis.fetch = (async (u: string | URL) => serve(String(u).replace('mem://other/', BASE))) as typeof fetch;
+    const a = await loadRecordings(['standard'], BASE), b = await loadRecordings(['standard'], 'mem://other/');
+    expect(a.version).toBe(b.version);
+    expect(a.key).not.toBe(b.key);
+    expect(a.key).toContain('1.0.0');
+  });
+
+  it('a catalogue whose files point anywhere but gm/ or kits/ is refused', async () => {
+    const bad = JSON.parse(readFileSync(join(dir, 'catalog.json'), 'utf8'));
+    bad.instruments['acoustic-grand-piano'].file = '../../elsewhere.sf3';
+    globalThis.fetch = (async () => new Response(JSON.stringify(bad))) as typeof fetch;
+    const err = await loadRecordings(['acoustic-grand-piano'], 'mem://bad/').catch((e: Error) => e);
+    expect(String(err)).toMatch(/mem:\/\/bad\/catalog\.json is not the catalogue of recorded instruments/);
   });
 });

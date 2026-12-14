@@ -50,16 +50,19 @@ const COMMON_ALIASES: Record<string, string | readonly string[]> = {
   distort: 'warp', distortion: 'warp', displace: 'warp', displacement: 'warp', ripple: 'warp', wavy: 'warp', heathaze: 'warp', haze: 'warp',
 };
 
+/** COMMON_ALIASES' own entry (never a property every object has, like `constructor`). */
+const commonAlias = (n: string): string | readonly string[] | undefined => (Object.hasOwn(COMMON_ALIASES, n) ? COMMON_ALIASES[n] : undefined);
+
 /** The real name another tool's word stands for (`opacity` → `alpha`), whatever is valid where it was written; null when it is not such a word. */
 export function aliasOf(name: string): string | null {
-  const a = COMMON_ALIASES[name.toLowerCase()];
+  const a = commonAlias(name.toLowerCase());
   return (typeof a === 'string' ? a : a?.[0]) ?? null;
 }
 
 /** The valid name an author most likely meant by `name` (alias, typo, abbreviation or case slip), or null. */
 export function suggestName(name: string, valid: readonly string[]): string | null {
   const n = name.toLowerCase();
-  const aliases = COMMON_ALIASES[n];
+  const aliases = commonAlias(n);
   for (const alias of typeof aliases === 'string' ? [aliases] : aliases ?? []) if (valid.includes(alias)) return alias;
   let best: { v: string; score: number } | null = null;
   for (const v of valid) {

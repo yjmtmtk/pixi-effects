@@ -15,6 +15,7 @@ const built = existsSync(join(root, 'dist/index.js'));
 /** Pages that are not correct movies on purpose, or that are not movies: left out, each with its reason. */
 const NOT_CORRECT: Record<string, string> = {
   'tests/films/three-budget.html': 'holds 20 three layers by default, to see the budget warning',
+  'tests/films/first-recorded.html': 'loads the release and pixi-effects-sounds from jsDelivr: correct only once both are published (post-publish:check runs it)',
 };
 const htmlIn = (dir: string) => readdirSync(join(root, dir)).filter((f) => f.endsWith('.html') && !NOT_CORRECT[`${dir}/${f}`]).sort().map((f) => `${dir}/${f}`);
 const pieces = htmlIn('tests/films');

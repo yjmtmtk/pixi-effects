@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   GM_NAMES, RECORDED_KITS, SHARED_TO_RECORDED, KIT_TO_RECORDED, GUITAR_DRIVE_RECORDING, GUITAR_DRIVE_THRESHOLD,
-  isCatalogName, catalogName, suggestCatalog, recordingFamily, VELOCITY_CURVE,
+  isCatalogName, catalogName, suggestCatalog, recordingFamily, VELOCITY_CURVE, drumKey,
 } from '../../src/audio/music/catalog';
 
 describe('the catalogue of recorded instruments', () => {
@@ -63,5 +63,14 @@ describe('the catalogue of recorded instruments', () => {
     expect([GUITAR_DRIVE_RECORDING, GUITAR_DRIVE_THRESHOLD]).toEqual(['distortion-guitar', 0.5]);
     expect(KIT_TO_RECORDED).toEqual({ acoustic: 'standard', '808': 'tr-808', classic: 'standard' });
     expect([1, 0.5, 0].map(VELOCITY_CURVE)).toEqual([127, Math.round(1 + 126 * 0.5 ** 1.2), 1]);
+  });
+
+  it('a name that is a property of every object is not a recording', () => {
+    for (const n of ['constructor', 'toString', 'valueOf', '__proto__', 'hasOwnProperty']) expect(catalogName(n)).toBeNull();
+  });
+
+  it('each drum name plays the key its kit keeps it on (the orchestra kit has its hi-hat at 27 / 29 and its cymbal at 59)', () => {
+    expect(['hat', 'openhat', 'crash', 'tom', 'kick'].map(k => drumKey('orchestra', k))).toEqual([27, 29, 59, 45, 36]);
+    for (const kit of Object.keys(RECORDED_KITS).filter(k => k !== 'orchestra')) expect(['hat', 'openhat', 'crash'].map(k => drumKey(kit, k))).toEqual([42, 46, 49]);
   });
 });

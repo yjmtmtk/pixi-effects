@@ -18,6 +18,9 @@ describe('suggestName', () => {
   it('returns null when nothing is close', () => {
     expect(suggestName('banana', valid)).toBeNull();
   });
+  it('a name every object has (constructor, __proto__) is a plain unknown word, not a crash', () => {
+    for (const name of ['constructor', '__proto__', 'hasOwnProperty', 'valueOf']) expect(suggestName(name, valid), name).toBeNull();
+  });
 });
 
 describe('warnUnknownOptions', () => {

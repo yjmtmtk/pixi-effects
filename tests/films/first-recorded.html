@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Recorded instruments from the CDN</title>
+  <style>
+    body { margin: 0; line-height: 0; background: #101418; }
+    canvas { display: block; width: 100%; max-width: 960px; height: auto; }
+  </style>
+</head>
+<body>
+  <canvas id="stage" width="1280" height="720"></canvas>
+
+<script type="importmap">
+  {
+    "imports": {
+      "pixi.js":          "https://esm.sh/pixi.js@8.23.0?bundle-deps",
+      "mediabunny":       "https://esm.sh/mediabunny",
+      "pixi-effects":     "https://cdn.jsdelivr.net/npm/pixi-effects@1.7.0/dist/index.js",
+      "spessasynth_core": "https://cdn.jsdelivr.net/npm/spessasynth_core@4.4.16/+esm"
+    }
+  }
+  </script>
+
+  <script type="module">
+    // A recorded score loaded the way a reader's page loads it: the library, the player and the recordings all from jsDelivr
+    // (post-publish:check runs it after a release; the recordings come from pixi-effects-sounds, the version this release reads).
+    import { Movie } from 'pixi-effects';
+
+    const canvas = document.getElementById('stage');
+    const movie = new Movie();
+    await movie.init({
+      canvas, width: 1280, height: 720, duration: 4, frameRate: 30, background: '#101418',
+      composition: {
+        layers: [
+          { type: 'text', text: 'Recorded', style: { fontSize: 110, fontWeight: 'bold', fill: '#f4efe6' },
+            initial: { x: 'GW / 2', y: 'GH / 2', anchorX: 0.5, anchorY: 0.5 } },
+          { type: 'audio', music: { bpm: 100, sound: 'recorded', kit: 'acoustic',
+            tracks: [{ inst: 'piano', notes: 'C:2 Am:2 F:2 G:2' }, { inst: 'bass', notes: 'c2:2 a1:2 f1:2 g1:2' }],
+            drums: [{ kick: 'x.......x.......', snare: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.' }] } },
+        ],
+      },
+    });
+
+    window.movie = movie;
+    window.__ready = true;
+  </script>
+</body>
+</html>

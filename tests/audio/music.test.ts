@@ -378,4 +378,22 @@ describe('recorded instruments: resolving', () => {
     expect(musicKey(a, 3, false)).not.toBe(musicKey(b, 3, false));
     expect(musicKey(b, 3, false, '1.0.0')).not.toBe(musicKey(b, 3, false, '1.0.1'));
   });
+
+  it('an instrument named like a property of every object is unknown, not a recording', () => {
+    const { w, warn } = warnings();
+    const m = resolveMusic({ bpm: 100, tracks: [{ inst: 'constructor', notes: 'c4' }, { inst: 'piano', notes: 'c4' }] }, 'x', warn)!;
+    expect(m.tracks.map(t => t.recording)).toEqual([null]);
+    expect(w.join('\n')).toMatch(/unknown instrument "constructor"/);
+  });
+
+  it('a track sound that cannot apply says so: a recording has no synth voice, a synth voice has no recording', () => {
+    const { w, warn } = warnings();
+    const m = resolveMusic({ bpm: 100, tracks: [{ inst: 'cello', sound: 'synth', notes: 'c3' }, { inst: 'pad', sound: 'recorded', notes: 'C' }] }, 'x', warn)!;
+    expect(m.tracks.map(t => t.recording)).toEqual(['cello', null]);
+    expect(w.join('\n')).toMatch(/tracks\[0\] \(cello\): sound 'synth' does nothing here: cello has no synthesised voice/);
+    expect(w.join('\n')).toMatch(/tracks\[1\] \(pad\): sound 'recorded' does nothing here: pad is a synthesiser voice with no recording/);
+    const quiet = warnings();
+    resolveMusic({ bpm: 100, sound: 'recorded', tracks: [{ inst: 'pad', notes: 'C' }, { inst: 'cello', notes: 'c3' }] }, 'x', quiet.warn);
+    expect(quiet.w).toEqual([]);                                                   // the score's own sound is a default, not a request per track
+  });
 });
