@@ -34,7 +34,7 @@ export const RECORDED_KITS: Readonly<Record<string, number>> = { standard: 0, ro
 export const SHARED_TO_RECORDED: Readonly<Partial<Record<InstrumentName, string>>> = {
   piano: 'acoustic-grand-piano', keys: 'electric-piano-1', organ: 'drawbar-organ', pluck: 'acoustic-guitar-nylon', guitar: 'electric-guitar-clean',
   bass: 'electric-bass-finger', strings: 'string-ensemble-1', brass: 'brass-section', choir: 'choir-aahs', flute: 'flute', marimba: 'marimba',
-  bell: 'tubular-bells', musicbox: 'music-box',
+  bell: 'glockenspiel', musicbox: 'music-box',
 };
 
 /** A recorded `guitar` with `drive` at or over the threshold plays the distorted recording instead (and the drive is not applied again). */

@@ -112,7 +112,7 @@ above.
   | `brass` | `brass-section` |
   | `choir` | `choir-aahs` |
   | `flute`, `marimba` | the GM program of the same name |
-  | `bell`, `musicbox` | `tubular-bells` / `music-box` (by ear) |
+  | `bell`, `musicbox` | `glockenspiel` / `music-box` (glockenspiel: what the docs call `bell`; chosen 2026-12-14) |
   | `pad`, `lead`, `saw`, `supersaw`, `square`, `sub`, `808` | stay the synthesiser (they are synthesisers); the read-back says so |
 
 - **Names that only warn today get their meaning (the owner agreed, 2026-12-14).** Words that are kit or instrument suggestions in

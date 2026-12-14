@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   GM_NAMES, RECORDED_KITS, SHARED_TO_RECORDED, KIT_TO_RECORDED, GUITAR_DRIVE_RECORDING, GUITAR_DRIVE_THRESHOLD,
-  isCatalogName, catalogName, suggestCatalog, recordingFamily,
+  isCatalogName, catalogName, suggestCatalog, recordingFamily, VELOCITY_CURVE,
 } from '../../src/audio/music/catalog';
 
 describe('the catalogue of recorded instruments', () => {
@@ -52,5 +52,16 @@ describe('the catalogue of recorded instruments', () => {
     expect(recordingFamily('trumpet')).toBe('brass');
     expect(recordingFamily('flute')).toBe('wind');
     expect(recordingFamily('gunshot')).toBe('other');
+  });
+
+  it('the shared names play these recordings (bell is the glockenspiel the docs call it; the rest as designed)', () => {
+    expect(SHARED_TO_RECORDED).toEqual({
+      piano: 'acoustic-grand-piano', keys: 'electric-piano-1', organ: 'drawbar-organ', pluck: 'acoustic-guitar-nylon', guitar: 'electric-guitar-clean',
+      bass: 'electric-bass-finger', strings: 'string-ensemble-1', brass: 'brass-section', choir: 'choir-aahs', flute: 'flute', marimba: 'marimba',
+      bell: 'glockenspiel', musicbox: 'music-box',
+    });
+    expect([GUITAR_DRIVE_RECORDING, GUITAR_DRIVE_THRESHOLD]).toEqual(['distortion-guitar', 0.5]);
+    expect(KIT_TO_RECORDED).toEqual({ acoustic: 'standard', '808': 'tr-808', classic: 'standard' });
+    expect([1, 0.5, 0].map(VELOCITY_CURVE)).toEqual([127, Math.round(1 + 126 * 0.5 ** 1.2), 1]);
   });
 });
