@@ -9,7 +9,7 @@ export const MUSIC_PEAK = 0.5;
 const RMS_CAP = 0.12;
 
 /** Seeded random numbers (mulberry32): the same seed always gives the same music. */
-function rng(seed: number): () => number {
+export function rng(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;

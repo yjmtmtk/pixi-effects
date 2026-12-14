@@ -20,3 +20,9 @@ examples/interactive/promo/clips/
 examples/interactive/promo/out/
 .superpowers/
 browsers-out/
+
+# the built pixi-effects-sounds files (npm run build:sounds) and its source download
+sounds/gm/
+sounds/kits/
+sounds/catalog.json
+.cache/

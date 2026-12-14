@@ -1,0 +1,10 @@
+{
+  "name": "pixi-effects-sounds",
+  "version": "1.0.0",
+  "description": "Recorded instruments for pixi-effects music: the 128 General MIDI programs and eight drum kits from GeneralUser GS, one small SF3 file each.",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": { "type": "git", "url": "git+https://github.com/yjmtmtk/pixi-effects.git", "directory": "sounds" },
+  "homepage": "https://github.com/yjmtmtk/pixi-effects/tree/main/sounds",
+  "keywords": ["pixi-effects", "soundfont", "sf3", "general-midi", "instruments"],
+  "files": ["gm", "kits", "catalog.json", "LICENSE", "README.md"]
+}

@@ -1,0 +1,27 @@
+{
+ "version": "1.0.0",
+ "source": {
+  "name": "GeneralUser GS",
+  "version": "2.0.3",
+  "sha256": "61e9f8d0e8e4ef3d0d17335b3646098ea771092fdfd29c3263964cf629147e21"
+ },
+ "instruments": {
+  "acoustic-grand-piano": {
+   "file": "gm/acoustic-grand-piano.sf3",
+   "program": 0,
+   "family": "keyboard",
+   "bytes": 227864,
+   "low": 36,
+   "high": 84,
+   "gain": 4.4157
+  }
+ },
+ "kits": {
+  "standard": {
+   "file": "kits/standard.sf3",
+   "program": 0,
+   "bytes": 210600,
+   "gain": 4.2658
+  }
+ }
+}

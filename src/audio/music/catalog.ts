@@ -83,3 +83,11 @@ export function recordingFamily(name: string): RecordingFamily {
   if (p < 80) return 'wind';
   return 'other';
 }
+
+/** A note's 0–1 velocity (the notation's, after its seeded jitter) as the MIDI velocity a recording is played at. */
+export function VELOCITY_CURVE(v: number): number {
+  return Math.max(1, Math.min(127, Math.round(1 + 126 * Math.max(0, Math.min(1, v)) ** 1.2)));
+}
+
+/** The GM key each drum name plays on a recorded kit. */
+export const DRUM_KEYS: Readonly<Record<string, number>> = { kick: 36, snare: 38, hat: 42, openhat: 46, clap: 39, rim: 37, tom: 45, crash: 49, shaker: 70, sleigh: 83 };
