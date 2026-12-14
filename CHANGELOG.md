@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.1
 
 - **A warning for `'+20'` in a keyframe.** A plus with no `=` is the number 20, not a move from where the layer is; in a keyframe's `to` / `from` / `set` it now says so and names the `'+=20'` to write (found while making the 1.8 promo, where `from: { y: '+20' }` silently placed text at y 20). Nothing is read differently.
 
