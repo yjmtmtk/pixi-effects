@@ -1,0 +1,37 @@
+# Publishes to npm when a version tag (v1.2.3) is pushed, through npm's trusted publishing (OIDC): no token is stored anywhere, and npm
+# adds a provenance statement. npm trusts this file by name (`npm trust github pixi-effects --file publish.yml`): renaming it breaks publishing.
+# The real gate is `npm run release:check` on the maintainer's machine (every real-browser test, with a GPU) before the tag is pushed; a
+# runner has no GPU, so here: the tag must match package.json, then typecheck, build and the unit tests, then publish. `--ignore-scripts`
+# skips prepublishOnly, whose gate wants the stamp release:check leaves in the maintainer's own .git.
+name: Publish
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  id-token: write           # the OIDC token npm exchanges for a short-lived publish token
+
+jobs:
+  publish:
+    name: publish to npm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22    # no registry-url: it writes an .npmrc that asks for a token, which trusted publishing does not use
+          cache: npm
+      - name: The tag is the version in package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME is not v$(node -p "require('./package.json').version")"; exit 1; }
+      - name: npm 11.5.1 or later (trusted publishing; Node 22 ships npm 10)
+        run: npm install -g npm@11 && npm --version
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Unit tests (the real-browser tests ran in release:check before the tag)
+        run: npm test
+        env:
+          SKIP_BROWSER_TESTS: '1'
+      - run: npm publish --ignore-scripts
