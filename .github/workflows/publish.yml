@@ -18,8 +18,8 @@ jobs:
     name: publish to npm
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22    # no registry-url: it writes an .npmrc that asks for a token, which trusted publishing does not use
           cache: npm
