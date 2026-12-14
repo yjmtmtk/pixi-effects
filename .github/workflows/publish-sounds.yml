@@ -1,0 +1,39 @@
+# Publishes the recorded instruments (`pixi-effects-sounds`, the sounds/ folder) to npm when a tag sounds-v1.2.3 is pushed, through npm's
+# trusted publishing (OIDC), as publish.yml does for pixi-effects. npm trusts this file by name
+# (`npm trust github pixi-effects-sounds --file publish-sounds.yml --repo yjmtmtk/pixi-effects`): renaming it breaks publishing.
+# The files are built here from GeneralUser GS (downloaded at a pinned commit, its sha256 checked) with ffmpeg's libvorbis; the tag must
+# match sounds/package.json. A published version never changes: a new cut of the sounds is a new version, and pixi-effects pins it
+# (SOUNDS_VERSION in src/audio/music/sounds.ts and ai/tools/sounds.mjs).
+name: Publish sounds
+
+on:
+  push:
+    tags: ['sounds-v*']
+
+permissions:
+  contents: read
+  id-token: write           # the OIDC token npm exchanges for a short-lived publish token
+
+jobs:
+  publish:
+    name: publish pixi-effects-sounds to npm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22    # no registry-url: it writes an .npmrc that asks for a token, which trusted publishing does not use
+          cache: npm
+      - name: The tag is the version in sounds/package.json
+        run: test "sounds-v$(node -p "require('./sounds/package.json').version")" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME is not sounds-v$(node -p "require('./sounds/package.json').version")"; exit 1; }
+      - name: ffmpeg with libvorbis
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg && ffmpeg -hide_banner -encoders | grep libvorbis
+      - name: npm 11.5.1 or later (trusted publishing; Node 22 ships npm 10)
+        run: npm install -g npm@11 && npm --version
+      - run: npm ci
+      - name: Build the files (128 instruments, 8 kits, catalog.json)
+        run: npm run build:sounds
+      - name: The package holds every file the catalogue names
+        run: node -e "const c=require('./sounds/catalog.json'),fs=require('fs');const all=[...Object.values(c.instruments),...Object.values(c.kits)];const gone=all.filter(e=>!fs.existsSync('sounds/'+e.file));if(gone.length||all.length!==136){console.error('missing',gone.map(e=>e.file),all.length);process.exit(1)}"
+      - run: npm publish --ignore-scripts
+        working-directory: sounds
