@@ -117,6 +117,8 @@ export type {
   MusicDrum,
   MusicLevel,
   MusicKit,
+  MusicRecordedKit,
+  MusicSound,
   MusicDelay,
   MusicArp,
   AudioMusicSpec,

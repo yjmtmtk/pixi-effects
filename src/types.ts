@@ -471,6 +471,10 @@ export type MusicInstrument = 'keys' | 'pluck' | 'pad' | 'bass' | 'sub' | 'lead'
   | 'piano' | 'organ' | 'strings' | 'brass' | 'choir' | 'flute' | 'guitar' | 'saw' | 'supersaw' | 'square' | '808' | 'marimba';
 /** The drum sounds: `classic` (the default), `808` (hip-hop, trap), `acoustic` (a real kit: rock, pop, jazz), `lofi` (dusty), `chip` (8-bit). */
 export type MusicKit = 'classic' | '808' | 'acoustic' | 'lofi' | 'chip';
+/** The recorded drum kits (1.8; downloaded when used): `standard`, `room`, `power`, `electronic`, `tr-808`, `jazz`, `brush`, `orchestra`. */
+export type MusicRecordedKit = 'standard' | 'room' | 'power' | 'electronic' | 'tr-808' | 'jazz' | 'brush' | 'orchestra';
+/** What plays a score or a track: the built-in synthesiser (default) or recorded instruments (1.8; downloaded when used). */
+export type MusicSound = 'synth' | 'recorded';
 /** A delay as a number (how loud the echoes are, 0–1; a dotted eighth apart) or in full. */
 export type MusicDelay = number | { /** Beats between echoes (default 0.75: a dotted eighth). */ beats?: number; /** Echo level 0–1 (default 0.35). */ mix?: number; /** How much of each echo comes back, 0–0.9 (default 0.35). */ feedback?: number };
 /** Chords played one note at a time: a direction (0.25 beats a note, one octave), or in full. */
@@ -480,7 +484,10 @@ export type MusicDrum = 'kick' | 'snare' | 'hat' | 'openhat' | 'clap' | 'rim' | 
 export type MusicLevel = number | Array<[number, number]>;
 
 export interface MusicTrack {
-  inst: MusicInstrument;
+  /** A synth instrument, or a recorded instrument by its General MIDI name (`acoustic-grand-piano`, `cello`, `alto-sax`: `npx pixi-effects sounds list`). */
+  inst: MusicInstrument | (string & {});
+  /** `'recorded'` plays a synth name (`piano`, `guitar`, `bass` …) with its recording, `'synth'` keeps it synthesised in a recorded score (default: the score's `sound`). */
+  sound?: MusicSound;
   /** The notes as text: `'c4 e4 g4:2 _ Am7:4 [c4 e4 g4]:2'`. A token is a note (`c4`, `f#3`, `Bb2`) or a chord (`Am7`, `C@4`, `Am7/e`, `[c4 e4]`), `_` a rest, `~` a hold; `:2` is its length in beats; `|` is ignored; `!` accents, `,` softens. */
   notes: string;
   /** Level 0–1 (default 0.8), or `[beat, level]` points for a fade or a swell. */
@@ -526,7 +533,7 @@ export interface MusicTrack {
 }
 
 /** Drum patterns: a string of steps (`x` hit, `o` soft hit, `.` nothing), one step = 1/`grid` of a beat. The pattern repeats; `from` / `to` (beats) limit where it plays. */
-export type MusicDrums = { [D in MusicDrum]?: string } & { from?: number; to?: number; /** This section's kit (default: the score's). */ kit?: MusicKit };
+export type MusicDrums = { [D in MusicDrum]?: string } & { from?: number; to?: number; /** This section's kit (default: the score's). */ kit?: MusicKit | MusicRecordedKit };
 
 export interface MusicOptions {
   /** Beats per minute, or `[beat, bpm]` points for a tempo change (a ritardando: `[[0, 96], [28, 96], [32, 60]]`). */
@@ -537,7 +544,9 @@ export interface MusicOptions {
   /** Drum patterns that repeat, or a list of them with `from` / `to` (beats) for sections. */
   drums?: MusicDrums | MusicDrums[];
   /** The drum sounds (default `classic`); a drum section can set its own. */
-  kit?: MusicKit;
+  kit?: MusicKit | MusicRecordedKit;
+  /** `'recorded'`: the instruments and kits that have a recording play it (downloaded when used); default `'synth'`. */
+  sound?: MusicSound;
   /** Drum steps per beat (default 4: sixteenth notes; 3 for a triplet / 6/8 feel; 2 for eighths). */
   grid?: number;
   /** Delays the off-beat eighths and sixteenths by this much of a beat, 0–0.4 (default 0). */

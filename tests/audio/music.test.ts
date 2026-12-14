@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { noteToMidi, chordToMidi, parseNotes, parseDrumGrid, TempoMap } from '../../src/audio/music/notation';
-import { resolveMusic, musicKey } from '../../src/audio/music/resolve';
+import { resolveMusic, musicKey, musicRecordings } from '../../src/audio/music/resolve';
 import { renderMusic, musicLength, musicBeatTimes, MUSIC_PEAK } from '../../src/audio/music/render';
 
 const warnings = () => { const w: string[] = []; return { w, warn: (m: string) => { w.push(m); } }; };
@@ -309,4 +309,73 @@ describe('the renderer keeps its samples (these checksums were taken from the re
       expect(sum).toBe(PINNED[`${name}${loop ? '+loop' : ''}`]);
     });
   }
+});
+
+describe('recorded instruments: resolving', () => {
+  it('leaves a synth score as it was: no recordings, and the same key as before', () => {
+    const { w, warn } = warnings();
+    const score = { bpm: 100, tracks: [{ inst: 'piano', notes: 'c4' }] };
+    const m = resolveMusic(score, 'x', warn)!;
+    expect(w).toEqual([]);
+    expect(m.sound).toBe('synth');
+    expect(m.tracks[0]!.recording).toBeNull();
+    expect(musicRecordings(m)).toEqual([]);
+    expect(musicKey(m, 3, false)).toBe(musicKey(resolveMusic(score, 'x', warn)!, 3, false));
+  });
+
+  it("sound: 'recorded' moves the shared names onto recordings, keeps the synthesisers, and lets drive pick the distorted guitar", () => {
+    const { w, warn } = warnings();
+    const m = resolveMusic({ bpm: 100, sound: 'recorded', kit: 'acoustic', tracks: [
+      { inst: 'piano', notes: 'c4' }, { inst: 'supersaw', notes: 'C' }, { inst: 'guitar', drive: 0.7, notes: 'E5@2' }, { inst: 'guitar', drive: 0.3, notes: 'e3' },
+    ], drums: { kick: 'x...' } }, 'x', warn)!;
+    expect(w).toEqual([]);
+    expect(m.tracks.map(t => t.recording)).toEqual(['acoustic-grand-piano', null, 'distortion-guitar', 'electric-guitar-clean']);
+    expect(m.tracks[2]!.drive).toBe(0);
+    expect(m.tracks[2]!.recordingNote).toMatch(/drive/);
+    expect(m.tracks[3]!.drive).toBe(0.3);
+    expect(m.drums[0]!.recordedKit).toBe('standard');
+    expect(musicRecordings(m)).toEqual(['acoustic-grand-piano', 'distortion-guitar', 'electric-guitar-clean', 'standard']);
+  });
+
+  it('a catalogue name is a recording wherever it is written, and words that only warned now play', () => {
+    const { w, warn } = warnings();
+    const m = resolveMusic({ bpm: 100, kit: 'jazz', tracks: [{ inst: 'cello', notes: 'c3' }, { inst: 'grand-piano', notes: 'c4' }, { inst: 'piano', notes: 'c4' }], drums: { kick: 'x...' } }, 'x', warn)!;
+    expect(w).toEqual([]);
+    expect(m.tracks.map(t => [t.inst, t.recording])).toEqual([[null, 'cello'], [null, 'acoustic-grand-piano'], ['piano', null]]);
+    expect(m.drums[0]!.recordedKit).toBe('jazz');
+  });
+
+  it("a track's sound overrides the score's for a shared name", () => {
+    const m = resolveMusic({ bpm: 100, sound: 'recorded', tracks: [{ inst: 'piano', sound: 'synth', notes: 'c4' }, { inst: 'bass', notes: 'c2' }] }, 'x', warnings().warn)!;
+    expect(m.tracks.map(t => t.recording)).toEqual([null, 'electric-bass-finger']);
+    const n = resolveMusic({ bpm: 100, tracks: [{ inst: 'piano', sound: 'recorded', notes: 'c4' }] }, 'x', warnings().warn)!;
+    expect(n.tracks[0]!.recording).toBe('acoustic-grand-piano');
+  });
+
+  it('warns about a sound it does not know, options a recording ignores, and misspelt recordings', () => {
+    const { w, warn } = warnings();
+    const m = resolveMusic({ bpm: 100, sound: 'live', tracks: [
+      { inst: 'violin', glide: 0.05, attack: 0.2, notes: 'g4 a4' }, { inst: 'accoustic-guitar-nylon', notes: 'c4' }, { inst: 'piano', notes: 'c4' },
+    ] }, 'x', warn)!;
+    const text = w.join('\n');
+    expect(text).toMatch(/sound "live".*'synth'.*'recorded'/);
+    expect(text).toMatch(/violin.*glide.*ignored/);
+    expect(text).toMatch(/violin.*attack.*ignored/);
+    expect(text).toMatch(/"accoustic-guitar-nylon".*did you mean "acoustic-guitar-nylon"/);
+    expect(m.sound).toBe('synth');
+    expect(m.tracks.map(t => t.recording)).toEqual(['violin', null]);
+    expect(m.tracks[0]!.glide).toBe(0);
+  });
+
+  it('a kit name a recording has is recorded; lofi and chip stay synthesised under recorded', () => {
+    const m = resolveMusic({ bpm: 100, sound: 'recorded', tracks: [{ inst: 'piano', notes: '_:4' }], drums: [{ kit: 'lofi', kick: 'x...' }, { kit: 'tr-808', kick: 'x...' }, { kit: '808', kick: 'x...' }] }, 'x', warnings().warn)!;
+    expect(m.drums.map(d => d.recordedKit)).toEqual([null, 'tr-808', 'tr-808']);
+  });
+
+  it('the key changes when a track goes recorded', () => {
+    const a = resolveMusic({ bpm: 100, tracks: [{ inst: 'piano', notes: 'c4' }] }, 'x', warnings().warn)!;
+    const b = resolveMusic({ bpm: 100, sound: 'recorded', tracks: [{ inst: 'piano', notes: 'c4' }] }, 'x', warnings().warn)!;
+    expect(musicKey(a, 3, false)).not.toBe(musicKey(b, 3, false));
+    expect(musicKey(b, 3, false, '1.0.0')).not.toBe(musicKey(b, 3, false, '1.0.1'));
+  });
 });

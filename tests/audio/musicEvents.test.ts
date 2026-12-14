@@ -117,12 +117,12 @@ describe('the meter option and the summary', () => {
     expect(summarizeMusic(resolveMusic({ bpm: 90, meter: 3, tracks: [{ inst: 'keys', notes: '_:1 Am:2 | _:1 Am:1 Am:1 | c4:1.5 e4:1.5' }] }, 'x', () => {})!).tracks[0]!.perBar).toEqual(['Am(2)', 'Am(2) Am(3)', 'c4 e4(2.5)']);
     // `@` already means "octave" in a chord name (C@4), so the beat mark is a bracket
     expect(summarizeMusic(resolveMusic({ bpm: 90, tracks: [{ inst: 'pad', notes: 'C@4:4 _:1 G@4:3' }] }, 'x', () => {})!).tracks[0]!.perBar).toEqual(['C@4', 'G@4(2)']);
-    expect(s.drums).toEqual([{ from: 8, to: 16, kinds: ['kick', 'snare'] }]);
+    expect(s.drums).toEqual([{ from: 8, to: 16, kinds: ['kick', 'snare'], recordedKit: null }]);
   });
 
   it('a drum section that never plays (it starts at or after the end, or ends before it starts) is left out', () => {
     const sum = (drums: unknown) => summarizeMusic(resolveMusic({ bpm: 90, tracks: [{ inst: 'pad', notes: 'C:8' }], drums }, 'x', () => {})!).drums;
-    expect(sum([{ kick: 'x...' }, { from: 12, snare: 'x...' }])).toEqual([{ from: 0, to: 8, kinds: ['kick'] }]);
+    expect(sum([{ kick: 'x...' }, { from: 12, snare: 'x...' }])).toEqual([{ from: 0, to: 8, kinds: ['kick'], recordedKit: null }]);
     expect(sum([{ from: 6, to: 4, kick: 'x...' }])).toEqual([]);
     expect(sum([{ from: 8, kick: 'x...' }])).toEqual([]);
   });
@@ -133,5 +133,22 @@ describe('the meter option and the summary', () => {
     const beats = musicBeatTimes(m, Infinity);
     expect(kick.hits.map(h => h.time)).toHaveLength(beats.length);
     kick.hits.forEach((h, i) => expect(h.time).toBeCloseTo(beats[i]!, 5));
+  });
+});
+
+describe('recorded instruments in the events and the read-back', () => {
+  it('says per track whether a recording or the synthesiser plays it, and lists what the score downloads', async () => {
+    const recorded = { bpm: 100, sound: 'recorded' as const, kit: 'acoustic' as const, tracks: [
+      { inst: 'piano' as const, notes: 'c4' }, { inst: 'cello', notes: 'c3' }, { inst: 'pad' as const, notes: 'C' },
+    ], drums: { kick: 'x...' } };
+    const ev = await musicEvents(recorded);
+    expect(ev.tracks.map(t => [t.inst, t.sound, t.recording])).toEqual([
+      ['piano', 'recorded', 'acoustic-grand-piano'], ['cello', 'recorded', 'cello'], ['pad', 'synth', null],
+    ]);
+    const s = summarizeMusic(resolveMusic(recorded, 'x')!);
+    expect(s.recordings).toEqual(['acoustic-grand-piano', 'cello', 'standard']);
+    expect(s.tracks.map(t => t.recording)).toEqual(['acoustic-grand-piano', 'cello', null]);
+    expect(s.drums[0]!.recordedKit).toBe('standard');
+    expect(summarizeMusic(resolveMusic(score, 'x')!).recordings).toEqual([]);
   });
 });

@@ -440,7 +440,7 @@ interface MusicDrumHit
   beatInBar: number
   time: number
   velocity: number
-type MusicDrums = { [D in MusicDrum]?: string } & { from?: number; to?: number; /** This section's kit (default: the score's). */ kit?: MusicKit }
+type MusicDrums = { [D in MusicDrum]?: string } & { from?: number; to?: number; /** This section's kit (default: the score's). */ kit?: MusicKit | MusicRecordedKit }
 function musicEnvelope(music: MusicOptions, options?: EnvelopeOptions): Promise<AudioEnvelope>
 function musicEvents(music: MusicOptions): Promise<MusicEvents>
 interface MusicEvents
@@ -471,24 +471,28 @@ interface MusicOptions
   drumVol?: number
   grid?: number
   humanize?: number
-  kit?: MusicKit
+  kit?: MusicKit | MusicRecordedKit
   meter?: number
   reverb?: number
   seed?: number
+  sound?: MusicSound
   swing?: number
   tail?: number
   tracks?: MusicTrack[]
   transpose?: number
+type MusicRecordedKit = 'standard' | 'room' | 'power' | 'electronic' | 'tr-808' | 'jazz' | 'brush' | 'orchestra'
+type MusicSound = 'synth' | 'recorded'
 interface MusicSummary
   bars: number
   beats: number
   bpm: number
-  drums: { from: number; to: number; kinds: string[]; }[]
+  drums: { from: number; to: number; kinds: string[]; recordedKit: string | null; }[]
   meter: number
   meterSet: boolean
+  recordings: string[]
   seconds: number
   tail: number
-  tracks: { inst: string; beats: number; bars: number; events: number; perBar: string[]; }[]
+  tracks: { inst: string; recording: string | null; recordingNote: string | null; beats: number; bars: number; events: …
 interface MusicTrack
   arp?: MusicArp
   attack?: number
@@ -497,7 +501,7 @@ interface MusicTrack
   delay?: MusicDelay
   drive?: number
   glide?: number
-  inst: MusicInstrument
+  inst: MusicInstrument | (string & {})
   legato?: number
   notes: string
   pan?: number
@@ -506,6 +510,7 @@ interface MusicTrack
   reverb?: number
   ring?: number
   sidechain?: number
+  sound?: MusicSound
   step?: number
   strum?: number
   tone?: MusicLevel
@@ -517,6 +522,8 @@ interface MusicTrackEvents
   beats: number
   inst: string
   notes: MusicNote[]
+  recording: string | null
+  sound: "synth" | "recorded"
 function noise(x: number, seed?: number): number
 function noise2(x: number, y: number, seed?: number): number
 interface NullLayerSpec extends LayerCommon

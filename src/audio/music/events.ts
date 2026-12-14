@@ -1,5 +1,5 @@
 import { TempoMap } from './notation';
-import type { ResolvedMusic } from './resolve';
+import { musicRecordings, type ResolvedMusic } from './resolve';
 
 /** One note or chord of a track, as a score reader sees it. */
 export interface MusicNote {
@@ -23,7 +23,12 @@ export interface MusicNote {
 }
 
 export interface MusicTrackEvents {
+  /** The instrument as the score named it (a synth name, or a recorded instrument such as `cello`). */
   inst: string;
+  /** What plays it: the built-in synthesiser or a recording. */
+  sound: 'synth' | 'recorded';
+  /** The recorded instrument (a catalogue name), or null for the synthesiser. */
+  recording: string | null;
   /** The track's length in beats and in bars (not a whole number when a bar is short: that is what to look for). */
   beats: number;
   bars: number;
@@ -56,8 +61,10 @@ export interface MusicSummary {
   bars: number;
   seconds: number;
   tail: number;
-  tracks: Array<{ inst: string; beats: number; bars: number; events: number; perBar: string[] }>;
-  drums: Array<{ from: number; to: number; kinds: string[] }>;
+  tracks: Array<{ inst: string; recording: string | null; recordingNote: string | null; beats: number; bars: number; events: number; perBar: string[] }>;
+  drums: Array<{ from: number; to: number; kinds: string[]; recordedKit: string | null }>;
+  /** The recorded instruments and kits the score plays ([] for a synth score). */
+  recordings: string[];
 }
 
 const round = (x: number, digits = 4): number => Math.round(x * 10 ** digits) / 10 ** digits;
@@ -67,7 +74,9 @@ export function describeEvents(m: ResolvedMusic): MusicEvents {
   const map = new TempoMap(m.tempo);
   const place = (beat: number) => { const bar = barOf(beat, m.meter); return { beat: round(beat), time: round(map.seconds(beat), 6), bar, beatInBar: round(beat - (bar - 1) * m.meter + 1) }; };
   const tracks = m.tracks.map(t => ({
-    inst: t.inst,
+    inst: t.inst ?? t.recording!,
+    sound: t.recording ? 'recorded' as const : 'synth' as const,
+    recording: t.recording,
     beats: t.length,
     bars: round(t.length / m.meter),
     notes: t.events.map((e): MusicNote => ({
@@ -100,9 +109,10 @@ export function summarizeMusic(m: ResolvedMusic): MusicSummary {
         const bar = barOf(e.t, m.meter), at = round(e.t - (bar - 1) * m.meter + 1);
         perBar[Math.min(perBar.length - 1, bar - 1)]!.push(at === 1 ? e.name : `${e.name}(${at})`);       // the beat in the bar, unless it is the downbeat (a bracket: `@` already means the octave in `C@4`)
       }
-      return { inst: t.inst, beats: t.length, bars: round(t.length / m.meter), events: t.events.length, perBar: perBar.map(names => names.join(' ')) };
+      return { inst: t.inst ?? t.recording!, recording: t.recording, recordingNote: t.recordingNote, beats: t.length, bars: round(t.length / m.meter), events: t.events.length, perBar: perBar.map(names => names.join(' ')) };
     }),
     // a section that starts at or after the end (or ends before it starts) never plays: render skips it, so the read-back does not list it
-    drums: m.drums.filter(s => s.from < Math.min(s.to, m.beats) - 1e-6).map(s => ({ from: s.from, to: Math.min(s.to, m.beats), kinds: s.drums.filter(d => d.hits.length > 0).map(d => d.kind) })),
+    drums: m.drums.filter(s => s.from < Math.min(s.to, m.beats) - 1e-6).map(s => ({ from: s.from, to: Math.min(s.to, m.beats), kinds: s.drums.filter(d => d.hits.length > 0).map(d => d.kind), recordedKit: s.recordedKit })),
+    recordings: musicRecordings(m),
   };
 }

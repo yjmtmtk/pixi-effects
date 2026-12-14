@@ -155,6 +155,7 @@ function* renderMusicSteps(m: ResolvedMusic, sampleRate: number, length: number,
     }
   }
   for (const tr of m.tracks) {
+    if (tr.inst === null) continue;                                  // a recorded instrument with no synth voice (rendered in 1.8's recorded path)
     const inst = VOICES[tr.inst];
     let prev: number | null = null;                                  // the note a gliding track slides from
     for (let r = 0; r < repeats; r++) {

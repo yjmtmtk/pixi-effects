@@ -50,15 +50,20 @@ describe('new instruments', () => {
     expect(w).toEqual([]);
     expect(m.tracks.map(t => t.inst)).toEqual(NEW);
     const b = warnings();
-    resolveMusic({ bpm: 100, tracks: [{ inst: 'violin', notes: 'c4' }, { inst: 'trumpet', notes: 'c4' }, { inst: 'chiptune', notes: 'c4' }, { inst: 'xylophone', notes: 'c4' }, { inst: 'hammond', notes: 'c4' }, { inst: 'electricguitar', notes: 'c4' }, { inst: 'keys', notes: 'c4' }] }, 'x', b.warn);
+    resolveMusic({ bpm: 100, tracks: [{ inst: 'violins', notes: 'c4' }, { inst: 'horns', notes: 'c4' }, { inst: 'chiptune', notes: 'c4' }, { inst: 'mallet', notes: 'c4' }, { inst: 'hammond', notes: 'c4' }, { inst: 'electricguitar', notes: 'c4' }, { inst: 'keys', notes: 'c4' }] }, 'x', b.warn);
     const text = b.w.join('\n');
-    expect(text).toMatch(/"violin".*did you mean "strings"/);
-    expect(text).toMatch(/"trumpet".*did you mean "brass"/);
+    expect(text).toMatch(/"violins".*did you mean "strings"/);
+    expect(text).toMatch(/"horns".*did you mean "brass"/);
     expect(text).toMatch(/"chiptune".*did you mean "square"/);
-    expect(text).toMatch(/"xylophone".*did you mean "marimba"/);
+    expect(text).toMatch(/"mallet".*did you mean "marimba"/);
     expect(text).toMatch(/"hammond".*did you mean "organ"/);
     expect(text).toMatch(/"electricguitar".*did you mean "guitar"/);
     expect(text).toMatch(/instruments: keys, pluck, pad, bass, sub, lead, bell, musicbox, piano, organ/);
+    // since 1.8 these words are recorded instruments: they play, with no warning
+    const c = warnings();
+    const r = resolveMusic({ bpm: 100, tracks: [{ inst: 'violin', notes: 'c4' }, { inst: 'trumpet', notes: 'c4' }, { inst: 'xylophone', notes: 'c4' }] }, 'x', c.warn)!;
+    expect(c.w).toEqual([]);
+    expect(r.tracks.map(t => t.recording)).toEqual(['violin', 'trumpet', 'xylophone']);
   });
 
   it('every new instrument makes finite, audible sound at several sample rates', () => {
