@@ -269,13 +269,37 @@ describe.skipIf(!chrome || !built || process.env.SKIP_BROWSER_TESTS)('a wgsl sha
     });
   });
 
-  it('a compile error warns with the author\'s line number, and the layer is a checkerboard', async () => {
+  it('a compile error warns with the author\'s line number (and only that: the browser prints no message of its own with other lines), and the layer is a checkerboard', async () => {
     await withGpu(async (cdp) => {
+      const native: string[] = [];
+      await cdp.send('Log.enable');
+      cdp.on((m: any) => { const t = m.params?.entry?.text ?? m.params?.args?.map((a: any) => a.value).join(' ') ?? ''; if (/WGSL|undefinedThing/.test(t) && !/pixi-effects:/.test(t)) native.push(t); });
       await mk(cdp, [{ type: 'shader', wgsl: 'fn mainImage(f: vec2f) -> vec4f {\n  return vec4f(undefinedThing, 0.0, 0.0, 1.0);\n}' }]);
+      await cdp.eval('snap(0)');
+      expect(native, native.join('\n')).toEqual([]);
       const logs = mine(await cdp.eval('__logs'));
       expect(logs.some(l => /did not compile/.test(l) && /line 2:/.test(l)), JSON.stringify(logs)).toBe(true);
       const u = await cdp.eval('snap(0)');
       near(await rgb(cdp, u, 10, 10), [0x22, 0, 0x22], 2, 'dark square'); near(await rgb(cdp, u, 40, 10), [255, 0, 255], 2, 'magenta square');
+    });
+  });
+
+  it('what compiles but cannot be drawn (an override with no value) warns and is a checkerboard, never a silent blank', async () => {
+    await withGpu(async (cdp) => {
+      await mk(cdp, [{ type: 'shader', wgsl: 'override K: f32;\nfn mainImage(f: vec2f) -> vec4f { return vec4f(K, 0.0, 0.0, 1.0); }' }]);
+      const logs = (await cdp.eval('__logs')).filter((l: string) => l.includes('pixi-effects:'));
+      expect(logs.some((l: string) => /override K has no value/.test(l)), JSON.stringify(logs)).toBe(true);
+      expect(logs.some((l: string) => /could not be drawn/.test(l)), JSON.stringify(logs)).toBe(true);
+      const u = await cdp.eval('snap(0)');
+      near(await rgb(cdp, u, 10, 10), [0x22, 0, 0x22], 2, 'dark square'); near(await rgb(cdp, u, 40, 10), [255, 0, 255], 2, 'magenta square');
+    });
+  });
+
+  it('a directive (enable, diagnostic) at the top of the code is allowed, and the code draws', async () => {
+    await withGpu(async (cdp) => {
+      await mk(cdp, [{ type: 'shader', wgsl: '// a note\ndiagnostic(off, derivative_uniformity);\n' + WGRAD }]);
+      expect(mine(await cdp.eval('__logs'))).toEqual([]);
+      near(await rgb(cdp, await cdp.eval('snap(15)'), 80, 135), gradAt(80, 135, 0.5), 3, 'after a directive');
     });
   });
 
@@ -330,6 +354,18 @@ describe.skipIf(!chrome || !built || process.env.SKIP_BROWSER_TESTS)('a wgsl sha
       await mk(cdp, [wsolid(1, 0, 0, 1, { filters: [{ type: 'colorMatrix', matrix: [-1, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 1, 0] }] })]);
       near(await rgb(cdp, await cdp.eval('snap(0)'), 100, 100), [0, 255, 255], 3, 'a colour matrix on it');
       expect(mine(await cdp.eval('__logs'))).toEqual([]);
+    });
+  });
+
+  it('movie.rebuild() lets go of the layer\'s uniform buffer: the live GPU buffers do not grow with rebuilds', async () => {
+    await withGpu(async (cdp) => {
+      await mk(cdp, [{ type: 'shader', wgsl: 'fn mainImage(f: vec2f) -> vec4f { return vec4f(f / iResolution.xy, speed, 1.0); }', uniforms: { speed: 0.5, p: [1, 2, 3, 4] } }]);
+      await cdp.eval(`(() => { const live = window.__bufs = new Set(); const P = GPUDevice.prototype, cb = P.createBuffer;
+        P.createBuffer = function (d) { const t = cb.call(this, d); const rec = {}; live.add(rec); const de = t.destroy.bind(t); t.destroy = () => { live.delete(rec); return de(); }; return t; }; })()`);
+      await cdp.eval('movie.rebuild()'); await cdp.eval('snap(0)');
+      const after1 = await cdp.eval('__bufs.size');
+      for (let i = 0; i < 4; i++) { await cdp.eval('movie.rebuild()'); await cdp.eval('snap(0)'); }
+      expect(await cdp.eval('__bufs.size')).toBeLessThanOrEqual(after1);
     });
   });
 

@@ -93,7 +93,18 @@ export function glslErrors(log: string): string[] {
   return out;
 }
 
-const stripComments = (code: string): string => code.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/.*$/gm, ' ');
+// the code without comments; block comments nest (as in WGSL): the depth is counted, so a comment inside a comment is all comment
+const stripComments = (code: string): string => {
+  let out = '', depth = 0;
+  for (let i = 0; i < code.length; i++) {
+    if (code[i] === '/' && code[i + 1] === '*') { depth++; i++; out += ' '; continue; }
+    if (depth && code[i] === '*' && code[i + 1] === '/') { depth--; i++; out += ' '; continue; }
+    if (depth) { out += code[i] === '\n' ? '\n' : ' '; continue; }
+    if (code[i] === '/' && code[i + 1] === '/') { while (i < code.length && code[i] !== '\n') i++; out += ' \n'; continue; }
+    out += code[i];
+  }
+  return out;
+};
 
 /** What is wrong with a shader layer as written (static: nothing is compiled here). */
 export function shaderProblems(spec: LayerSpec): string[] {
@@ -183,7 +194,7 @@ export function shaderCode(spec: LayerSpec): { lang: 'glsl' | 'wgsl'; code: stri
 }
 
 /** Names the generated WGSL uses: a uniform of one of these names would clash. */
-export const WGSL_INTERNAL = ['peShader', 'PeShader', 'pePos', 'pe_main', 'gfu', 'uTexture', 'uSampler', 'GlobalFilterUniforms', 'VSOutput', 'mainVertex', 'filterVertexPosition', 'filterTextureCoord', 'mainImage'] as const;
+export const WGSL_INTERNAL = ['peShader', 'PeShader', 'pePos', 'pe_main', 'pe_vertex', 'mainImage'] as const;
 const WGSL_RESERVED = new Set(`alias break case const const_assert continue continuing default diagnostic discard else enable false fn for if let loop override requires return struct switch true var while
   NULL Self abstract active alignas alignof as asm asm_fragment async attribute auto await become binding_array cast catch class co_await co_return co_yield coherent column_major common compile
   compile_fragment concept const_cast consteval constexpr constinit crate debugger decltype delete demote demote_to_helper do dynamic_cast enum explicit export extends extern external fallthrough
@@ -208,36 +219,32 @@ export function wgslUniforms(uniforms: Record<string, unknown>): Array<{ name: s
   return out;
 }
 
-// the filter's own header: the global filter uniforms and the input texture PixiJS binds (unused), and its vertex stage
-const WGSL_FILTER_HEAD = `struct GlobalFilterUniforms {
-  uInputSize: vec4<f32>, uInputPixel: vec4<f32>, uInputClamp: vec4<f32>, uOutputFrame: vec4<f32>, uGlobalFrame: vec4<f32>, uOutputTexture: vec4<f32>,
-};
-@group(0) @binding(0) var<uniform> gfu: GlobalFilterUniforms;
-@group(0) @binding(1) var uTexture: texture_2d<f32>;
-@group(0) @binding(2) var uSampler: sampler;
-struct VSOutput { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, };
-fn filterVertexPosition(aPosition: vec2<f32>) -> vec4<f32> {
-  var position = aPosition * gfu.uOutputFrame.zw + gfu.uOutputFrame.xy;
-  position.x = position.x * (2.0 / gfu.uOutputTexture.x) - 1.0;
-  position.y = position.y * (2.0 * gfu.uOutputTexture.z / gfu.uOutputTexture.y) - gfu.uOutputTexture.z;
-  return vec4<f32>(position, 0.0, 1.0);
-}
-fn filterTextureCoord(aPosition: vec2<f32>) -> vec2<f32> { return aPosition * (gfu.uOutputFrame.zw * gfu.uInputSize.zw); }
-@vertex
-fn mainVertex(@location(0) aPosition: vec2<f32>) -> VSOutput { return VSOutput(filterVertexPosition(aPosition), filterTextureCoord(aPosition)); }
+// the vertex stage: a quad already in clip space (the layer draws it straight into its own texture, with no transform)
+const WGSL_VERTEX = `@vertex
+fn pe_vertex(@location(0) aPosition: vec2<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(aPosition, 0.0, 1.0); }
 `;
+
+/** Directives (enable, requires, diagnostic) at the start of the author's code: WGSL wants them before every declaration. */
+const DIRECTIVE = /^\s*(?:enable|requires|diagnostic)\b[^;]*;\s*$/;
 
 /**
  * The whole WGSL module: the filter's header, the built-ins and the uniforms (a struct PixiJS fills, copied into private variables of the
  * same names, so the author writes iTime and speed as in GLSL), the author's code, then the entry point that calls mainImage with fragCoord
  * in the layer's pixels from the bottom left. `userLine` is the line (1-based) where the author's first line sits.
  */
-export function wrapWgsl(user: string, uniforms: Record<string, unknown>, transparent: boolean): { source: string; userLine: number } {
+export function wrapWgsl(user: string, uniforms: Record<string, unknown>, transparent: boolean): { source: string; userLine: number; hoisted: number[] } {
   const us = wgslUniforms(uniforms);
+  // the leading directives go to the very top; their lines stay as blank lines, so the author's line numbers hold
+  const lines = user.split('\n'), plain = stripComments(user).split('\n'), hoisted: number[] = [], top: string[] = [];
+  for (let k = 0; k < lines.length; k++) {
+    if (!plain[k]!.trim()) continue;
+    if (!DIRECTIVE.test(plain[k]!)) break;
+    top.push(lines[k]!.trim()); hoisted.push(k + 1); lines[k] = '';
+  }
   const fields = [['iResolution', 'vec3<f32>'], ['iTime', 'f32'], ['iFrame', 'i32'], ...us.map(u => [u.name, u.type])];
-  const head = WGSL_FILTER_HEAD +
+  const head = (top.length ? top.join('\n') + '\n' : '') + WGSL_VERTEX +
     `struct PeShader { ${fields.map(([n, t]) => `${n}: ${t},`).join(' ')} };\n` +
-    '@group(1) @binding(0) var<uniform> peShader: PeShader;\n' +
+    '@group(0) @binding(0) var<uniform> peShader: PeShader;\n' +
     fields.map(([n, t]) => `var<private> ${n}: ${t};`).join('\n') + '\n';
   const foot = `
 @fragment
@@ -247,15 +254,16 @@ fn pe_main(@builtin(position) pePos: vec4<f32>) -> @location(0) vec4<f32> {
   return ${transparent ? 'vec4<f32>(c.rgb * c.a, c.a)' : 'vec4<f32>(c.rgb, 1.0)'};
 }
 `;
-  return { source: head + user + '\n' + foot, userLine: head.split('\n').length };
+  return { source: head + lines.join('\n') + '\n' + foot, userLine: head.split('\n').length, hoisted };
 }
 
 /** WebGPU compilation messages as short sentences with the author's line numbers (errors only). */
-export function wgslErrors(messages: ReadonlyArray<{ lineNum: number; message: string; type: string }>, userLine: number, userLines: number): string[] {
+export function wgslErrors(messages: ReadonlyArray<{ lineNum: number; message: string; type: string }>, userLine: number, userLines: number, hoisted: number[] = []): string[] {
   const out: string[] = [];
   for (const m of messages) {
     if (m.type !== 'error') continue;
     if (!m.lineNum) { out.push(m.message); continue; }
+    if (m.lineNum <= hoisted.length) { out.push(`line ${hoisted[m.lineNum - 1]}: ${m.message}`); continue; }
     const n = m.lineNum - userLine + 1;
     if (n < 1) out.push(`in the declarations made from your uniforms: ${m.message} (a uniform name WGSL does not allow?)`);
     else if (n > userLines) out.push(`in the entry point made for you, which calls mainImage: ${m.message} (write fn mainImage(fragCoord: vec2f) -> vec4f)`);
@@ -282,16 +290,27 @@ function wgslProblems(raw: string): string[] {
   if (missing.length) out.push(`${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} not provided in this version (the shader has iResolution, iTime, iFrame and your uniforms); the shader will not compile`);
   if (/\bloop\s*\{/.test(code)) out.push('a loop { } may never end and a GPU cannot be stopped: use a for loop with a constant bound');
   if (/\bwhile\b/.test(code)) out.push('a while loop may never end and a GPU cannot be stopped: use a for loop with a constant bound');
-  const consts = new Set([...code.matchAll(/\bconst\s+(\w+)/g)].map(m => m[1]!));
+  for (const m of code.matchAll(/\boverride\s+(\w+)\s*(?::\s*\w+)?\s*;/g)) out.push(`override ${m[1]} has no value: give it one (override ${m[1]}: i32 = 8;), or the shader cannot be drawn`);
+  const consts = new Set([...code.matchAll(/\b(?:const|override)\s+(\w+)/g)].map(m => m[1]!));
+  const CASTS = new Set(['i32', 'u32', 'f32', 'f16']);
   const constant = (expr: string): boolean => {
-    const rest = expr.replace(/0[xX][0-9a-fA-F]+[iu]?|\d+\.?\d*(?:[eE][-+]?\d+)?[iufh]?|\.\d+(?:[eE][-+]?\d+)?[fh]?|[A-Za-z_]\w*/g, t => (/^[A-Za-z_]/.test(t) && !consts.has(t) ? '?' : ''));
+    const rest = expr.replace(/0[xX][0-9a-fA-F]+[iu]?|\d+\.?\d*(?:[eE][-+]?\d+)?[iufh]?|\.\d+(?:[eE][-+]?\d+)?[fh]?|[A-Za-z_]\w*/g, t => (/^[A-Za-z_]/.test(t) && !consts.has(t) && !CASTS.has(t) ? '?' : ''));
     return /^[\s+\-*/%()]*$/.test(rest);
   };
-  for (const m of code.matchAll(/\bfor\s*\(\s*(?:var|let)\s+\w+(?:\s*:\s*\w+)?\s*=\s*[^;]+;\s*\w+\s*(?:<=|>=|<|>|!=)\s*([^;]+?)\s*;/g)) {
-    const bound = m[1]!;
-    const ands = bound.split('&&'), ors = bound.split('||');
-    const ok = ors.length > 1 ? ors.every(part => constant(part.split('&&')[0]!.replace(/<.*$/, ''))) : ands.length > 1 ? ands.some(constant) || constant(ands[0]!) : constant(bound);
-    if (!ok) { out.push(`a for loop with the bound "${bound}" may run for ever: use a constant bound (a number or a const) and break out early`); break; }
+  for (const m of code.matchAll(/\bfor\s*\(([^;]*);([^;]*);/g)) {
+    const v = /\b(?:var|let)\s+(\w+)/.exec(m[1]!)?.[1];
+    const cond = m[2]!.trim();
+    // a comparison bounds the loop when the side that is not the loop's variable is a constant
+    const bounded = (part: string): boolean => {
+      const c = /^\s*\(?\s*(.+?)\s*(<=|>=|<|>|!=)\s*(.+?)\s*\)?\s*$/.exec(part);
+      if (!c) return false;
+      const [l, r] = [c[1]!.trim(), c[3]!.trim()];
+      if (v && l === v) return constant(r);
+      if (v && r === v) return constant(l);
+      return constant(l) || constant(r);
+    };
+    const ok = cond !== '' && cond.split('||').every(o => o.split('&&').some(bounded));
+    if (!ok) { out.push(cond ? `a for loop with the condition "${cond}" may run for ever: use a constant bound (a number or a const) and break out early` : 'a for loop with no condition may run for ever and a GPU cannot be stopped: give it a constant bound'); break; }
   }
   return out;
 }

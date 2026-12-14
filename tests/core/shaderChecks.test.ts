@@ -164,7 +164,7 @@ describe('wrapWgsl', () => {
     expect(source).toMatch(/struct PeShader \{[^}]*iResolution: vec3<f32>,[^}]*iTime: f32,[^}]*iFrame: i32,[^}]*speed: f32,[^}]*tint: vec3<f32>,[^}]*pos: vec2<f32>,[^}]*q: vec4<f32>/);
     for (const d of ['var<private> iResolution: vec3<f32>;', 'var<private> iTime: f32;', 'var<private> iFrame: i32;', 'var<private> speed: f32;', 'var<private> tint: vec3<f32>;'])
       expect(source).toContain(d);
-    expect(source).toContain('@group(1) @binding(0) var<uniform> peShader: PeShader;');
+    expect(source).toContain('@group(0) @binding(0) var<uniform> peShader: PeShader;');
     expect(source).toMatch(/@fragment[\s\S]*mainImage\(vec2<f32>\(pePos\.x, iResolution\.y - pePos\.y\)\)/);
     expect(source.indexOf('@fragment')).toBeGreaterThan(source.indexOf('// first'));
   });
@@ -176,6 +176,29 @@ describe('wrapWgsl', () => {
     const s = wrapWgsl(WOK, { loop: 1, ok: 2 }, false).source;
     expect(s).toContain('ok: f32');
     expect(s).not.toMatch(/\bloop: f32/);
+  });
+});
+
+describe('wrapWgsl with directives (enable, requires, diagnostic must come before every declaration)', () => {
+  const user = '// f16 please\nenable f16;\ndiagnostic(off, derivative_uniformity);\n' + WOK;
+  const { source, userLine, hoisted } = wrapWgsl(user, { speed: 1 }, false);
+  it('moves the leading directives to the top of the module and keeps the author\'s lines where they were', () => {
+    const lines = source.split('\n');
+    expect(lines[0]).toBe('enable f16;');
+    expect(lines[1]).toBe('diagnostic(off, derivative_uniformity);');
+    expect(lines[userLine - 1]).toBe('// f16 please');
+    expect(lines[userLine + 2]).toBe(WOK);
+    expect(lines.filter(l => l === 'enable f16;')).toHaveLength(1);
+    expect(hoisted).toEqual([2, 3]);
+  });
+  it('an error on a moved directive says the author\'s line', () => {
+    expect(wgslErrors([{ lineNum: 1, message: "extension 'f16' is not allowed", type: 'error' }], userLine, 4, hoisted)).toEqual(["line 2: extension 'f16' is not allowed"]);
+    expect(wgslErrors([{ lineNum: userLine + 3, message: 'x', type: 'error' }], userLine, 4, hoisted)).toEqual(['line 4: x']);
+  });
+  it('a directive after a declaration is left where it is (the compiler then names its line)', () => {
+    const late = wrapWgsl('const K = 1;\nenable f16;\n' + WOK, {}, false);
+    expect(late.hoisted).toEqual([]);
+    expect(late.source.split('\n')[late.userLine]).toBe('enable f16;');
   });
 });
 
@@ -215,5 +238,28 @@ describe('shaderProblems for wgsl', () => {
   it('a uniform name WGSL does not allow is said (a keyword, a reserved word, a type, a name the layer uses)', () => {
     const p = shaderProblems(wspec({ uniforms: { loop: 1, f32: 2, peShader: 3, ok: 4 } })).join('\n');
     expect(p).toContain('"loop"'); expect(p).toContain('"f32"'); expect(p).toContain('"peShader"'); expect(p).not.toContain('"ok"');
+  });
+});
+
+describe('shaderProblems for wgsl: loops and overrides, as written in real WGSL', () => {
+  const loopWarn = (body: string) => shaderProblems(wspec({ wgsl: `${body}\n${WOK}` })).filter(m => /loop|run for ever|override/.test(m));
+  it('a constant bound written as a cast, the other way round, or as an override with a value says nothing', () => {
+    expect(loopWarn('const N: u32 = 8u;\nfn f() { for (var i = 0; i < i32(N); i++) { } }')).toEqual([]);
+    expect(loopWarn('fn f() { for (var i = 0; 8 > i; i++) { } }')).toEqual([]);
+    expect(loopWarn('override STEPS: i32 = 8;\nfn f() { for (var i = 0; i < STEPS; i++) { } }')).toEqual([]);
+    expect(loopWarn('fn f() { for (var i = 0u; i < 4u && i != 9u; i++) { } }')).toEqual([]);
+  });
+  it('a for with no condition, or a bound that is a variable, warns', () => {
+    expect(loopWarn('fn f() { for (;;) { break; } }')).toHaveLength(1);
+    expect(loopWarn('fn f() { for (var i = 0; ; i++) { break; } }')).toHaveLength(1);
+    expect(loopWarn('fn f(n: i32) { for (var i = 0; i < n; i++) { } }')).toHaveLength(1);
+    expect(loopWarn('fn f(n: i32) { for (var i = 0; n > i; i++) { } }')).toHaveLength(1);
+  });
+  it('an override with no value warns (the pipeline could not be made: the layer would stay blank)', () => {
+    expect(loopWarn('override STEPS: i32;')).toHaveLength(1);
+    expect(loopWarn('override STEPS: i32;')[0]).toMatch(/override STEPS.*value/);
+  });
+  it('a word inside a nested block comment is not code', () => {
+    expect(loopWarn('/* a /* b */ while loop { } */')).toEqual([]);
   });
 });

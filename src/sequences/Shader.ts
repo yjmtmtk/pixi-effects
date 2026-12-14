@@ -1,4 +1,4 @@
-import { Container, Filter, GpuProgram, Matrix, Rectangle, RenderTexture, Sprite, Texture, UniformGroup } from 'pixi.js';
+import { GpuProgram, Matrix, Mesh, MeshGeometry, RenderTexture, Shader, Sprite, Texture, UniformGroup } from 'pixi.js';
 import type { Renderer } from 'pixi.js';
 import { Sequence } from './Base';
 import { evaluateExpr } from '../expr/Parser';
@@ -20,8 +20,8 @@ type UniformSlot = number | Record<string, number>;
  * `type: 'shader'`: a Shadertoy `mainImage` drawn into a picture. Like the `canvas` layer it is a sprite whose texture is a canvas that is redrawn
  * for every frame (`awaitFrameAt`, the one frame path playback and export share), but every shader layer draws with ONE shared WebGL2 context
  * and copies the result into a 2D canvas of its own, so the number of layers is not limited by the browser's number of contexts.
- * A `wgsl` layer is drawn by PixiJS's own WebGPU renderer instead: a filter on a quad of the layer's buffer size, rendered into a RenderTexture
- * for every frame (no second context, no read-back); on the WebGL renderer it warns and is the checkerboard.
+ * A `wgsl` layer is drawn by PixiJS's own WebGPU renderer instead: a mesh of one quad in clip space with the shader, rendered into a
+ * RenderTexture for every frame (one pass, no second context, no read-back); on the WebGL renderer it warns and is the checkerboard.
  */
 export class ShaderSequence extends Sequence {
   private prog: WebGLProgram | null = null;
@@ -38,8 +38,8 @@ export class ShaderSequence extends Sequence {
   private carrier: Record<string, UniformSlot> = {};
   /** How many components each vector uniform has (a scalar is not listed). */
   private dims: Record<string, number> = {};
-  /** The WGSL path: the movie's renderer draws `quad` (with the shader as its filter) into `rt`, which the layer's sprite shows. */
-  private wgsl: { renderer: Renderer; rt: RenderTexture; quad: Container; filter: Filter; group: UniformGroup } | null = null;
+  /** The WGSL path: the movie's renderer draws `quad` (a mesh with the shader) into `rt`, which the layer's sprite shows. */
+  private wgsl: { renderer: Renderer; rt: RenderTexture; quad: Mesh<MeshGeometry, Shader>; group: UniformGroup } | null = null;
 
   private get shaderSpec(): ShaderLayerSpec { return this.spec as unknown as ShaderLayerSpec; }
 
@@ -92,13 +92,17 @@ export class ShaderSequence extends Sequence {
       console.warn(`pixi-effects: ${describeLayer(spec)}: WGSL needs WebGPU, and this movie draws with WebGL (the browser has no WebGPU): write the shader in GLSL as glsl: 'void mainImage(out vec4 fragColor, in vec2 fragCoord) { … }' to draw it here; the layer is drawn as a checkerboard`);
       return null;
     }
-    const { source, userLine } = wrapWgsl(code, spec.uniforms ?? {}, !!spec.transparent);
-    const info = await device.createShaderModule({ code: source }).getCompilationInfo();
-    const errors = wgslErrors(info.messages, userLine, code.split('\n').length);
-    if (errors.length) {
-      console.warn(`pixi-effects: ${describeLayer(spec)}: the WGSL shader did not compile (the line numbers are the lines of your code):\n${errors.join('\n')}\nThe layer is drawn as a checkerboard until it is fixed.`);
-      return null;
-    }
+    const { source, userLine, hoisted } = wrapWgsl(code, spec.uniforms ?? {}, !!spec.transparent);
+    const say = (what: string, errors: string[]) => console.warn(`pixi-effects: ${describeLayer(spec)}: the WGSL shader ${what}:\n${errors.join('\n')}\nThe layer is drawn as a checkerboard until it is fixed.`);
+    // compiled once, in an error scope (the browser's own message would name the wrapped module's lines), and given to PixiJS's module cache
+    device.pushErrorScope('validation');
+    const module = device.createShaderModule({ code: source });
+    const info = await module.getCompilationInfo();
+    await device.popErrorScope();
+    const errors = wgslErrors(info.messages, userLine, code.split('\n').length, hoisted);
+    if (errors.length) { say('did not compile (the line numbers are the lines of your code)', errors); return null; }
+    const cache = (renderer as unknown as { pipeline?: { _moduleCache?: Record<string, GPUShaderModule> } }).pipeline?._moduleCache;
+    if (cache) cache[source] = module;
     const fields: Record<string, { value: number | Float32Array; type: string }> = {
       iResolution: { value: new Float32Array([this.w, this.h, 1]), type: 'vec3<f32>' },
       iTime: { value: 0, type: 'f32' },
@@ -106,18 +110,30 @@ export class ShaderSequence extends Sequence {
     };
     for (const u of wgslUniforms(spec.uniforms ?? {})) fields[u.name] = { value: u.kind === 'float' ? 0 : new Float32Array(this.dims[u.name] ?? 0), type: u.type };
     const group = new UniformGroup(fields as never);
-    const filter = new Filter({
-      gpuProgram: GpuProgram.from({ vertex: { source, entryPoint: 'mainVertex' }, fragment: { source, entryPoint: 'pe_main' } }),
+    const shader = new Shader({
+      gpuProgram: GpuProgram.from({ vertex: { source, entryPoint: 'pe_vertex' }, fragment: { source, entryPoint: 'pe_main' } }),
       resources: { peShader: group },
     });
-    const quad = new Container();
-    const fill = new Sprite(Texture.WHITE);
-    fill.width = this.w; fill.height = this.h;
-    quad.addChild(fill);
-    quad.filters = [filter];
-    quad.filterArea = new Rectangle(0, 0, this.w, this.h);
+    const geometry = new MeshGeometry({ positions: new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]), uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), indices: new Uint32Array([0, 1, 2, 0, 2, 3]) });
+    const quad = new Mesh<MeshGeometry, Shader>({ geometry, shader });
     const rt = RenderTexture.create({ width: this.w, height: this.h, resolution: 1 });
-    return { renderer, rt, quad, filter, group };
+    const made = { renderer, rt, quad, group };
+    // the first draw makes the pipeline: what fails there (an override with no value, a limit) is a checkerboard and a sentence, not a blank layer
+    device.pushErrorScope('validation');
+    this.wgsl = made; this.drawWgsl(0); this.wgsl = null;
+    const err = await device.popErrorScope();
+    if (err) { say('compiled but could not be drawn (WebGPU said)', [err.message]); this.dropWgsl(made); return null; }
+    return made;
+  }
+
+  /** Lets go of the WGSL path's GPU objects: the mesh, its shader and geometry, the uniform buffer and the texture. */
+  private dropWgsl(w: NonNullable<ShaderSequence['wgsl']>): void {
+    const { shader, geometry } = w.quad;
+    w.quad.destroy();                                                        // a mesh lets go of neither its shader nor its geometry
+    shader?.destroy();
+    geometry.destroy(true);                                                 // true: its GPU buffers too
+    (w.group as unknown as { buffer?: { destroy(): void } }).buffer?.destroy();
+    w.rt.destroy(true);
   }
 
   async awaitFrameAt(local: number): Promise<void> {
@@ -245,13 +261,10 @@ export class ShaderSequence extends Sequence {
 
   override destroy(): void {
     if (this.wgsl) {
-      const { rt, quad, filter } = this.wgsl;
+      const w = this.wgsl;
       this.wgsl = null;
-      quad.filters = [];
-      filter.destroy();
-      quad.destroy({ children: true });
       super.destroy();
-      rt.destroy(true);
+      this.dropWgsl(w);
       return;
     }
     const texture = (this.target as Sprite | null)?.texture;
