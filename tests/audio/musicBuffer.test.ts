@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { musicBuffer } from '../../src/audio/musicBuffer';
+import { serveTinyBank, TINY_BASE } from './support/tinyBank';
 
 /** A stand-in for Web Audio's AudioBuffer (the test environment has none). */
 class FakeBuffer {
@@ -41,5 +42,22 @@ describe('musicBuffer()', () => {
     await musicBuffer({ bpm: 100, tracks: [{ inst: 'rhodes', notes: 'c4:2' }, { inst: 'keys', notes: 'c4:2' }] }, { sampleRate: 8000 });
     expect(warn.mock.calls.join('\n')).toMatch(/"rhodes".*did you mean "keys"/);
     warn.mockRestore();
+  });
+
+  it('a score with recorded instruments fetches them from `sounds` first, and says which notes fall outside a recording', async () => {
+    vi.stubGlobal('AudioBuffer', FakeBuffer);
+    const served = serveTinyBank();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const b = (await musicBuffer({ bpm: 120, sound: 'recorded', tracks: [{ inst: 'piano', notes: 'c4:2 c7:2' }] }, { sampleRate: 8000, sounds: TINY_BASE })) as unknown as FakeBuffer;
+      expect(Math.max(...b.getChannelData(0).map(Math.abs))).toBeGreaterThan(0.1);
+      expect(served.requests.some(r => r.endsWith('gm/acoustic-grand-piano.sf3'))).toBe(true);
+      expect(warn.mock.calls.join('\n')).toMatch(/music track 1 \(acoustic-grand-piano\): the note c7 \(96\) goes outside the recording's range c2–c6 \(36–84\); they are silent/);
+    } finally { served.restore(); warn.mockRestore(); }
+  });
+
+  it('a `sounds` that is not a folder or URL is an error that says what it is', async () => {
+    await expect(musicBuffer(music, { sounds: 42 as never })).rejects.toThrow(/musicBuffer\(\): sounds is the folder or URL that holds the recorded instruments/);
+    await expect(musicBuffer(music, { sounds: '' })).rejects.toThrow(/sounds is the folder or URL/);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { musicEnvelope } from '../../src/audio/musicEnvelope';
+import { serveTinyBank, TINY_BASE } from './support/tinyBank';
 
 const music = {
   bpm: 120, seed: 2,
@@ -46,5 +47,15 @@ describe('musicEnvelope()', () => {
     await musicEnvelope({ bpm: 100, tracks: [{ inst: 'rhodes', notes: 'c4:2' }, { inst: 'keys', notes: 'c4:2' }] });
     expect(warn.mock.calls.join('\n')).toMatch(/"rhodes".*did you mean "keys"/);
     warn.mockRestore();
+  });
+
+  it('analyses recorded instruments too, fetched from `sounds`', async () => {
+    const served = serveTinyBank();
+    try {
+      const env = await musicEnvelope({ bpm: 120, kit: 'standard', tracks: [{ inst: 'grand-piano', notes: 'c3:2 g3:2' }], drums: { kick: 'x...' } }, { frameRate: 30, sounds: TINY_BASE });
+      expect(Math.max(...env.series.level!)).toBeGreaterThan(0.1);
+      expect(env.beats.length).toBeGreaterThan(0);
+      expect(served.requests.filter(r => r.endsWith('.sf3')).sort()).toEqual([`${TINY_BASE}gm/acoustic-grand-piano.sf3`, `${TINY_BASE}kits/standard.sf3`]);
+    } finally { served.restore(); }
   });
 });

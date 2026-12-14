@@ -1,4 +1,5 @@
 import { usesAdvancedBlend, enableAdvancedBlend, usesBackdropFilter, useBackBuffer } from './blend';
+import { soundsBase } from '../audio/music/soundsBase';
 import { Application, Assets, Container, Culler, Rectangle, extensions, CullerPlugin } from 'pixi.js';
 import { createTimeline, lengthen, type Timeline } from './timelineEngine';
 import { forgetAssets, heldWholeBytes, loadAssets, lookupOf, releaseAssets, stageAssets, type AssetChange, type AssetState } from './AssetLoader';
@@ -107,6 +108,12 @@ export interface MovieOptions {
    * image layer, a luma map, `ctx.texture`), each decoded at this movie's cap. A whole number of 16 or more; default none (full size).
    */
   imageMaxSize?: number;
+  /**
+   * Where the recorded instruments of `music` come from (`sound: 'recorded'`, or an instrument such as `cello`): a folder or URL holding
+   * `catalog.json`, `gm/` and `kits/`, such as `'./sounds/'` made by `npx pixi-effects sounds fetch <page.html>`, for a page that works
+   * offline. Default: the `pixi-effects-sounds` package on jsDelivr. Only the files a score uses are fetched; a synthesised score fetches nothing.
+   */
+  sounds?: string;
 }
 
 export type { MotionBlurSpec, MotionBlurOptions };
@@ -273,6 +280,8 @@ export class Movie {
   private _height = 0;
   private _duration = 0;
   private _frameRate = 30;
+  /** `init({ sounds })`, made absolute: where the recorded instruments come from (undefined: the default CDN). */
+  private _sounds: string | undefined;
   private _background = '#000000';
   /** `imageMemory` in use and where it came from, or null before init. */
   private _imageBudget: { mb: number; from: 'written' | DeviceClass; maxSize: number | null } | null = null;
@@ -516,7 +525,7 @@ export class Movie {
   }
 
   async init(options: MovieOptions = {}): Promise<void> {
-    warnUnknownOptions('movie.init()', options, ['width', 'height', 'duration', 'frameRate', 'background', 'canvas', 'assets', 'composition', 'vars', 'poster', 'motionBlur', 'loader', 'loop', 'loudness', 'imageMemory', 'imageMaxSize', 'keepAwake']);
+    warnUnknownOptions('movie.init()', options, ['width', 'height', 'duration', 'frameRate', 'background', 'canvas', 'assets', 'composition', 'vars', 'poster', 'motionBlur', 'loader', 'loop', 'loudness', 'imageMemory', 'imageMaxSize', 'keepAwake', 'sounds']);
     if (options.keepAwake !== undefined && typeof options.keepAwake !== 'boolean') {
       throw new Error(`pixi-effects: movie.init({ keepAwake }) is true or false (keepAwake: false leaves the screen to the browser), got ${JSON.stringify(options.keepAwake)}`);
     }
@@ -526,6 +535,7 @@ export class Movie {
     }
     this._loudness = options.loudness === undefined || options.loudness === false ? null : options.loudness;
     const imageBudget = { ...resolveImageMemory(options.imageMemory), maxSize: resolveImageMaxSize(options.imageMaxSize) };
+    this._sounds = soundsBase(options.sounds, 'movie.init()');
     this._initState = 'pending';
     try {
       // the size and the length: init's, or the composition's when init gives none (both, and different: init's, said)
@@ -662,6 +672,7 @@ export class Movie {
       ...(this.app?.renderer ? { renderer: this.app.renderer } : {}),
       ...(images ? { images } : {}),
       ...(assets ? { assets } : {}),
+      ...(this._sounds ? { sounds: this._sounds } : {}),
       ...(reuse ? { reuse } : {}),
       ...(lp ? { onLayerBuilt: async () => { lp.tick(); await lp.yieldIfDue(); } } : {}),
     };

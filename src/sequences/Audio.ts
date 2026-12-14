@@ -82,9 +82,13 @@ export class AudioSequence extends Sequence {
     if (raw.asset !== undefined) console.warn(`pixi-effects: ${who}: has both asset and music — the music plays; remove one`);
     if (raw.sfx !== undefined) console.warn(`pixi-effects: ${who}: has both sfx and music — the music plays; remove one`);
     // The music synthesiser is its own chunk: movies without music never load it.
-    const { resolveMusic, renderMusic, renderMusicAsync, musicLength, musicKey, summarizeMusic } = await import('../audio/music');
+    const { resolveMusic, renderMusic, renderMusicAsync, musicLength, musicKey, musicRecordings, loadRecordings, checkRanges, summarizeMusic } = await import('../audio/music');
     const music = resolveMusic(spec.music, who);
     if (!music) return;                                   // warned; the layer stays silent
+    // recorded instruments: their files and the player are fetched now (once per page), so the renderer can stay synchronous
+    const names = musicRecordings(music);
+    const rec = names.length ? await loadRecordings(names, this.root.sounds) : undefined;
+    if (rec) checkRanges(music, rec, w => console.warn(w));
     const natural = musicLength(music);
     const rest = Math.max(0, (this.parent?.duration ?? this.root.duration) - this.at);
     let length = natural;
@@ -100,7 +104,7 @@ export class AudioSequence extends Sequence {
     const loop = !!spec.loop;
     this._source = 'music';
     this._music = summarizeMusic(music);
-    this._synth = { key: musicKey(music, length, loop), render: sr => renderMusic(music, sr, length, loop), renderAsync: (sr, pace) => renderMusicAsync(music, sr, length, loop, undefined, pace) };
+    this._synth = { key: musicKey(music, length, loop, rec?.version), render: sr => renderMusic(music, sr, length, loop, rec), renderAsync: (sr, pace) => renderMusicAsync(music, sr, length, loop, rec, pace) };
   }
 
   override bindTimeline(_timeline: unknown): void {

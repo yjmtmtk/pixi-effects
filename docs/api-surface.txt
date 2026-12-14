@@ -425,10 +425,11 @@ interface MovieOptions
   loudness?: number | false
   motionBlur?: MotionBlurSpec
   poster?: number
+  sounds?: string
   vars?: Vars
   width?: number
 type MusicArp = 'up' | 'down' | 'updown' | 'random' | { mode?: 'up' | 'down' | 'updown' | 'random'; /** Beats a note (default 0.25). */ rate?: number; /** Octaves climbed (default 1). *…
-function musicBuffer(music: MusicOptions, options?: { sampleRate?: number | undefined; duration?: number | undefined; loop?: boolean | undefined; }): Promise<AudioBuffer>
+function musicBuffer(music: MusicOptions, options?: { sampleRate?: number | undefined; duration?: number | undefined; loop?: boolean | undefined; sounds?: string | undefined; }): Promise<Au…
 type MusicDelay = number | { /** Beats between echoes (default 0.75: a dotted eighth). */ beats?: number; /** Echo level 0–1 (default 0.35). */ mix?: number; /** How much of each echo com…
 type MusicDrum = 'kick' | 'snare' | 'hat' | 'openhat' | 'clap' | 'rim' | 'tom' | 'crash' | 'shaker' | 'sleigh'
 interface MusicDrumEvents
@@ -441,7 +442,7 @@ interface MusicDrumHit
   time: number
   velocity: number
 type MusicDrums = { [D in MusicDrum]?: string } & { from?: number; to?: number; /** This section's kit (default: the score's). */ kit?: MusicKit | MusicRecordedKit }
-function musicEnvelope(music: MusicOptions, options?: EnvelopeOptions): Promise<AudioEnvelope>
+function musicEnvelope(music: MusicOptions, options?: EnvelopeOptions & { sounds?: string | undefined; }): Promise<AudioEnvelope>
 function musicEvents(music: MusicOptions): Promise<MusicEvents>
 interface MusicEvents
   bars: number

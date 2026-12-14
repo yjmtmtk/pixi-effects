@@ -995,6 +995,8 @@ export interface CompositionShape {
   images?: import('./core/ImageStreamer').ImageStreamer;
   /** On the root shape only: the movie's assets by name, as this tree finds them (see core/assetLookup.ts). */
   assets?: import('./core/assetLookup').AssetLookup;
+  /** On the root shape only: where the recorded instruments of `music` come from (`movie.init({ sounds })`, made absolute); unset: the default CDN. */
+  sounds?: string;
   /** On the root shape only, while the movie draws a thumbnail (drawn and put back within one task): a layer does not wait for a load then. */
   drawingThumbnail?: boolean;
 }
