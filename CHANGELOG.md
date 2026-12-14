@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.8.0
 
 - **Recorded instruments for `music`: `sound: 'recorded'`.** On the score or one track it plays the instruments from recordings of real ones (GeneralUser GS 2.0.3, a free General MIDI sound bank) instead of the synthesiser, through the same notes, effects, `vol`, `pan`, `sidechain` and reverb. Each shared name maps to a recording (`piano` → `acoustic-grand-piano`, `guitar` → `electric-guitar-clean`, or `distortion-guitar` from `drive` 0.5, which is then not driven again, `strings` → `string-ensemble-1`, …); the synth voices stay synthesised, and `'synth'` stays the default: a score without the option sounds exactly as in 1.7.0. `inst` also takes any of the 128 General MIDI names (`cello`, `trumpet`, `alto-sax`, `harp` …), always recorded; so do the recorded kits `standard`, `room`, `power`, `electronic`, `tr-808`, `jazz`, `brush` and `orchestra` (with `sound: 'recorded'`, `acoustic` and `classic` become `standard` and `808` becomes `tr-808`). Names such as `violin`, `trumpet`, `harp` and `xylophone`, which were aliases of a synth voice, now play their recording. On a recording `glide`, `attack`, `release`, `ring` and `width` do nothing and a warning says so; a note outside a recording's keys is silent and a warning names it.
   - Only the files a score uses are fetched, once per page, while the movie loads (an instrument 10–430 KB, a kit 0.5–0.7 MB): from the new `pixi-effects-sounds` package on jsDelivr, or from `movie.init({ sounds })`. The player, [spessasynth_core](https://github.com/spessasus/spessasynth_core) 4.4.16 (Apache-2.0), is imported only then (the template maps it; `useSpessasynth()` says where it comes from otherwise). A synthesised score fetches nothing. When a file cannot be loaded, init stops with a sentence that names its URL and the way out.
   - Deterministic like the synthesiser: the same score gives the same samples on every load, and the same bytes in Chrome, WebKit and Firefox (as the synthesised music does). `musicBuffer` and `musicEnvelope` take `sounds` too; `musicEvents` says each track's `sound` and `recording`.
   - `npx pixi-effects sounds list [word]` prints the recordings by family with their sizes; `npx pixi-effects sounds fetch <page.html>` saves the ones the page uses in `sounds/` beside it, for a page that works offline, and prints the `init({ sounds: './sounds/' })` line. `check` names the recording each track plays, the recorded kit, and what the page downloads. New recipe: `music-pop-recorded`.
+
+- **Fixed:** an option or name spelt like a property every object has (`constructor`, `__proto__`) no longer breaks the did-you-mean of a warning; it is reported as an unknown word.
 
 ## 1.7.0
 
