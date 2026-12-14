@@ -164,7 +164,7 @@ Where every layer is drawn at `frame`, as JSON — for checking layout without e
 interface InspectReport {
   frame: number; time: number; canvas: { width: number; height: number };
   summary: { layers: number; visible: number };
-  issues: string[];              // text off the canvas / cut by an edge / empty / overlapping other text / partly hidden by an opaque shape or image drawn over it / struck through by a thin line drawn over it — read this first
+  issues: string[];              // text off the canvas / cut by an edge / empty / overlapping other text / partly hidden by an opaque shape or image drawn over it / struck through by a thin line drawn over it / on a vertical (9:16) canvas, standing where a feed lays its buttons and captions (outside about x 40–680, y 160–1050 of 720×1280, scaled; a review item in `check`) — read this first
   layers: Array<{
     path: string;                // names (or type#index) from the root, joined by '/'
     name?: string; type: string; threeD: boolean;
@@ -263,6 +263,9 @@ interface SoundReport {
               truePeakDb: number; clippedSamples: number; silences: Array<{ start: number; end: number }> };   // runs of 1 s or more where every channel stays below −60 dBFS, in seconds
   windows: Array<{ t: number; rmsDb: number }>;    // the level over time
   notes: string[];                                 // quiet or loud for web video, little headroom, silent stretches (`the mix is silent from X s to Y s (N s)`, at most 3, then `and N more silent stretch(es)`)
+  start: number | null;                            // seconds of silence (under −45 dBFS) before it starts: a sound effect placed on a beat sounds that much late; null: silent
+  hits: number[] | null;                           // a sound of 10 s or less: the starts of its separate hits (a generated "single tap" can hold five); null for longer
+  grid: { bpm: number; firstBeat: number; periodicity: number } | null;   // 3 s or more: the beat grid, as `audioEnvelope`'s `grid`
 }
 ```
 
@@ -484,6 +487,7 @@ import { audioEnvelope, bpmEnvelope, react } from 'pixi-effects';
 const env = await audioEnvelope('music.mp3', { frameRate: 30 });      // a URL, Blob / File, ArrayBuffer or AudioBuffer
 // env.series.level / bass / mid / treble: one value per frame, 0–1 on a log (perceptual) scale, measured against the loudest of them
 // env.beats: times of the beats (seconds); env.bpm: the tempo (null with too few beats); env.at(time, 'bass')
+// env.grid: { bpm, firstBeat, periodicity }: beats fall at firstBeat + k × 60 / bpm (null: silence, under 3 s, or no beat)
 await movie.init({ /* … */ composition: { layers: [
   { type: 'shape', shape: 'circle', radius: 120, initial: { x: 640, y: 360 },
     keyframes: react(env, { duration: 12, props: { scale: { base: 1, amount: 0.4, band: 'bass', attack: 0.02, release: 0.2 } } }) },
@@ -496,6 +500,9 @@ await movie.init({ /* … */ composition: { layers: [
 | `frameRate` | one value per video frame: use the movie's (default 30) |
 | `bands` | `{ name: [fromHz, toHz] }`. Default `{ bass: [20, 150], mid: [150, 2000], treble: [2000, 10000] }`; give your own for a spectrum (24 log-spaced bands) and the beat detector looks in `bass` (set `beatBand` if you have no such band) |
 | `beatSensitivity` | above 1 finds more beats, below 1 fewer |
+| `bpm` | the tempo, when you know it (from the music's source): `grid` uses it and only finds where the beats fall |
+
+**`env.grid`** is the beat grid measured over the whole file: the tempo to a few hundredths of a BPM, `firstBeat` (in [0, one beat)) within about 10 ms on click tracks, and `periodicity` (0–1; above about 0.4 is a steady beat). Use it to put cuts and hits on the beat: `const beat = k => env.grid.firstBeat + k * 60 / env.grid.bpm`. Off-beat hi-hats and strums, which often outweigh the kick, do not pull it half a beat off (the bass below 160 Hz decides); a dense eighth-note pattern reads as its tempo, not two thirds of it. `env.beats` are the onsets heard in `beatBand`, one by one (a fill or a missing kick shows there, not in the grid); `env.bpm` is the grid's measured tempo. Null for silence, a sound under about 3 s, or a steady tone or drone; steady white noise as loud as the kick hides it. About 1.3 s for a 3-minute track. `musicEnvelope` and `bpmEnvelope` give the exact grid of their tempo (`firstBeat: 0`; a `music` whose tempo changes has none).
 
 `react(env, options)` returns keyframes (one linear step per frame): `{ at?, duration, props, audioOffset?, loop?, samplesPerSecond? }`. Each prop is `{ base, amount, band?, beats?, decay?, attack?, release?, invert?, curve? }`: the value is `base + amount × level`. `band` picks a series (default `level`); `beats: true` follows the beats instead (a jump to full on each, falling off with `decay` seconds); `attack` / `release` smooth the rise and fall in seconds like a level meter (a quick rise and a slow fall bounces); `curve` above 1 lets only the loud parts move it. `audioOffset` is where in the sound the layer's start is (a layer that begins 2 s after the music: `audioOffset: 2`); `loop: true` for a looping music layer. It refuses to bake more than 4000 steps (lower `samplesPerSecond`; default the envelope's frame rate).
 

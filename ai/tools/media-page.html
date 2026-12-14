@@ -60,23 +60,32 @@
     },
   };
   /** Loudness, peak, clipping, silences and level over time of the first audio track (all of it is decoded into memory: the command refuses very long files), and with `waveform` a picture. */
-  window.media.sound = async ({ id, waveform, window: windowSeconds }) => {
+  window.media.sound = async ({ id, waveform, window: windowSeconds, asMovie }) => {
     const input = await open(id);
     const track = await input.getPrimaryAudioTrack();
     if (!track) throw new Error('no audio track');
     if (!(await track.canDecode())) throw new Error('this browser cannot decode ' + track.codec + ' (the audio codec of the file)');
-    const duration = await track.computeDuration();                                   // the sound's own length: a video file is often a little longer than its audio
-    const sink = new mb.AudioBufferSink(track);
-    const parts = [];
-    let rate = 0, channels = 0;
-    for await (const { buffer, timestamp } of sink.buffers()) {
-      rate = buffer.sampleRate; channels = buffer.numberOfChannels;
-      parts.push({ at: Math.round(timestamp * rate), data: Array.from({ length: channels }, (_, c) => buffer.getChannelData(c).slice()) });
+    let rate = 0, channels = 0, total = 0, data;
+    if (asMovie) {
+      // a sound file, decoded as a movie's audio asset is (decodeAudioData), at its own rate: that drops an mp3's encoder delay
+      // (about 25 ms of silence the samples below keep), so where it starts and its first beat are where they play in a movie
+      const bytes = await (await fetch('/__in/' + id)).arrayBuffer();
+      const buffer = await new OfflineAudioContext(1, 1, track.sampleRate).decodeAudioData(bytes);
+      rate = buffer.sampleRate; channels = buffer.numberOfChannels; total = buffer.length;
+      data = Array.from({ length: channels }, (_, c) => buffer.getChannelData(c));
+    } else {
+      const duration = await track.computeDuration();                                   // the sound's own length: a video file is often a little longer than its audio
+      const sink = new mb.AudioBufferSink(track);
+      const parts = [];
+      for await (const { buffer, timestamp } of sink.buffers()) {
+        rate = buffer.sampleRate; channels = buffer.numberOfChannels;
+        parts.push({ at: Math.round(timestamp * rate), data: Array.from({ length: channels }, (_, c) => buffer.getChannelData(c).slice()) });
+      }
+      if (!parts.length) throw new Error('the audio track has no samples');
+      total = Math.max(parts.reduce((m, p) => Math.max(m, p.at + p.data[0].length), 0), Math.round(duration * rate));
+      data = Array.from({ length: channels }, () => new Float32Array(total));
+      for (const p of parts) p.data.forEach((d, c) => data[c].set(d, Math.max(0, p.at)));
     }
-    if (!parts.length) throw new Error('the audio track has no samples');
-    const total = Math.max(parts.reduce((m, p) => Math.max(m, p.at + p.data[0].length), 0), Math.round(duration * rate));
-    const data = Array.from({ length: channels }, () => new Float32Array(total));
-    for (const p of parts) p.data.forEach((d, c) => data[c].set(d, Math.max(0, p.at)));
     const pcm = { numberOfChannels: channels, sampleRate: rate, length: total, getChannelData: (c) => data[c] };
     const report = inspectSound(pcm, { window: windowSeconds });
     let waveformFile = null;

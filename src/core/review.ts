@@ -20,7 +20,7 @@ export interface ReviewReport {
   frames: number;
   /** Text cut off by an edge, outside the canvas, or with no size (with `strict`: every issue). */
   problems: IssueGroup[];
-  /** Text overlaps and fonts that are not available: often intentional, look at them on the contact sheet. */
+  /** Text overlaps, text in a vertical feed's covered edges, and fonts that are not available: often intentional, look at them on the contact sheet. */
   review: IssueGroup[];
   /** Every canvas layer as the determinism check saw it (a failing one is also in `problems` with `kind: 'canvas'`). */
   canvas: CanvasRow[];
@@ -116,7 +116,8 @@ export function groupIssues(perFrame: Array<{ frame: number; issues: string[] }>
  */
 export function splitIssues(groups: IssueGroup[], strict = false): { problems: IssueGroup[]; review: IssueGroup[] } {
   if (strict) return { problems: groups, review: [] };
-  const overlap = (g: IssueGroup): boolean => /\boverlap\b/.test(g.message);
+  // a vertical feed's covered edge: only a problem for a video meant for a feed, which the check cannot know
+  const overlap = (g: IssueGroup): boolean => /\boverlap\b|where a vertical feed lays/.test(g.message);
   return { problems: groups.filter((g) => !overlap(g)), review: groups.filter(overlap) };
 }
 

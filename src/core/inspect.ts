@@ -255,6 +255,16 @@ export function inspectScene(
       if (b.y < 0) over.push(`${Math.round(-b.y)}px beyond the top edge`);
       if (b.y + b.height > canvas.height) over.push(`${Math.round(b.y + b.height - canvas.height)}px beyond the bottom edge`);
       issues.push(`${who} is cut off by the canvas edge: ${over.join(', ')}`);
+    } else if (canvas.height >= canvas.width * 1.7) {
+      // a vertical feed (TikTok, Reels, Shorts) lays its buttons, caption and progress bar over the edges: about x 40–680, y 160–1050 of
+      // 720×1280 stays clear. Text standing there is hidden in the feed (a video meant for elsewhere may ignore it: a review item)
+      const sx = canvas.width / 720, sy = canvas.height / 1280, safe = { x0: 40 * sx, x1: 680 * sx, y0: 160 * sy, y1: 1050 * sy };
+      const over: string[] = [];
+      if (b.x < safe.x0 - 0.5) over.push(`${Math.round(safe.x0 - b.x)}px into the left edge`);
+      if (b.x + b.width > safe.x1 + 0.5) over.push(`${Math.round(b.x + b.width - safe.x1)}px into the right edge`);
+      if (b.y < safe.y0 - 0.5) over.push(`${Math.round(safe.y0 - b.y)}px into the top`);
+      if (b.y + b.height > safe.y1 + 0.5) over.push(`${Math.round(b.y + b.height - safe.y1)}px into the bottom`);
+      if (over.length) issues.push(`${who} is where a vertical feed lays its buttons and captions: ${over.join(', ')} (clear area x ${Math.round(safe.x0)}–${Math.round(safe.x1)}, y ${Math.round(safe.y0)}–${Math.round(safe.y1)})`);
     }
     // the same for the window of a clip: true composition (a text that moves through it, a carousel, a ticker, is on purpose)
     const win = clippedBy.get(l);

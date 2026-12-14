@@ -382,3 +382,39 @@ describe('analyzeAudio: what the review of 2026-10-20 found in the loudness note
   });
 });
 
+
+describe('inspectSound: where a sound starts, its hits, and its beat grid', () => {
+  const SR = 48000;
+  const mono = (seconds: number, f: (t: number) => number) => { const d = Float32Array.from({ length: Math.round(seconds * SR) }, (_, i) => f(i / SR)); return { numberOfChannels: 1, sampleRate: SR, length: d.length, getChannelData: () => d }; };
+  /** A tap: a short bright decaying tone at `at`. */
+  const tap = (at: number, amp = 0.5) => (t: number) => (t < at ? 0 : amp * Math.sin(2 * Math.PI * 1800 * (t - at)) * Math.exp(-(t - at) * 40));
+  const sum = (...fs: Array<(t: number) => number>) => (t: number) => fs.reduce((s, f) => s + f(t), 0);
+
+  it('says how much silence comes before the sound (a sound effect placed on a beat sounds that much late), and null for silence', () => {
+    expect(inspectSound(mono(1, tap(0.12))).start).toBeCloseTo(0.12, 2);
+    expect(inspectSound(mono(1, tap(0))).start).toBeLessThan(0.005);
+    expect(inspectSound(mono(1, () => 0)).start).toBeNull();
+  });
+
+  it('counts the separate hits of a short sound: five taps are five, a swell is one, a ding-dong is two', () => {
+    const five = inspectSound(mono(1.5, sum(...[0, 0.21, 0.42, 0.63, 0.84].map(a => tap(a))))).hits!;
+    expect(five).toHaveLength(5);
+    five.forEach((t, i) => expect(Math.abs(t - [0, 0.21, 0.42, 0.63, 0.84][i]!)).toBeLessThan(0.015));
+    expect(inspectSound(mono(1.5, t => Math.min(1, t / 1.2) * 0.5 * Math.sin(2 * Math.PI * 440 * t))).hits).toHaveLength(1);
+    expect(inspectSound(mono(1.5, sum(tap(0.05), tap(0.6, 0.4)))).hits).toHaveLength(2);
+  });
+
+  it('no hit list for a sound longer than 10 s (a track would list hundreds)', () => {
+    expect(inspectSound(mono(11, tap(0.1))).hits).toBeNull();
+  });
+
+  it('the beat grid of a track of 3 s or more; none for a short effect or a steady tone', () => {
+    const kick = (t: number) => { const dt = (t - 0.2 + 100 * 0.5) % 0.5; return t < 0.2 ? 0 : 0.6 * (Math.sin(2 * Math.PI * 60 * dt) * Math.exp(-dt * 20) + 0.4 * Math.sin(2 * Math.PI * 2500 * dt) * Math.exp(-dt * 300)); };
+    const g = inspectSound(mono(12, kick)).grid!;
+    expect(Math.abs(g.bpm - 120)).toBeLessThan(0.05);
+    expect(Math.abs(g.firstBeat - 0.2)).toBeLessThan(0.01);
+    expect(g.periodicity).toBeGreaterThan(0.4);
+    expect(inspectSound(mono(1, tap(0))).grid).toBeNull();
+    expect(inspectSound(mono(6, t => 0.4 * Math.sin(2 * Math.PI * 997 * t))).grid).toBeNull();
+  });
+});

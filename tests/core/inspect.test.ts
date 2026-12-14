@@ -54,6 +54,21 @@ describe('inspectScene', () => {
     expect(cut).toMatch(/120px.*right/);
   });
 
+  it('on a vertical canvas (9:16), text standing where a feed lays its buttons and captions is named, with how far in; not on a landscape canvas, not while it moves', async () => {
+    const V = { width: 720, height: 1280 };
+    const top = inspectScene(await scene([{ type: 'text', name: 'top', text: 'x', initial: { x: 100, y: 50 } }]), 0, 0, V);   // 200×100 at 100,50: 110 px into the top 160
+    expect(top.issues).toEqual(['text layer "top" is where a vertical feed lays its buttons and captions: 110px into the top (clear area x 40–680, y 160–1050)']);
+    const side = inspectScene(await scene([{ type: 'text', name: 'side', text: 'x', initial: { x: 510, y: 1000 } }]), 0, 0, V);  // to 710 and 1100: right and bottom
+    expect(side.issues[0]).toMatch(/30px into the right edge, 50px into the bottom/);
+    expect(inspectScene(await scene([{ type: 'text', name: 'mid', text: 'x', initial: { x: 100, y: 600 } }]), 0, 0, V).issues).toEqual([]);
+    expect(inspectScene(await scene([{ type: 'text', name: 'top', text: 'x', initial: { x: 100, y: 50 } }]), 0, 0, { width: 1280, height: 720 }).issues).toEqual([]);
+    const sliding = await scene([{ type: 'text', name: 'top', text: 'x', initial: { x: 100, y: 50 }, keyframes: [{ at: 0, to: { y: 600 }, duration: 2 }] }]);
+    expect(inspectScene(sliding, 15, 0.5, V).issues.filter(i => i.includes('vertical feed'))).toEqual([]);
+    const g = groupIssues([{ frame: 0, issues: top.issues }]);
+    expect(splitIssues(g).review.map(x => x.message)).toEqual(top.issues);              // a review item: a vertical video need not be for a feed
+    expect(splitIssues(g).problems).toEqual([]);
+  });
+
   it('flags overlapping text layers with the overlap share, but not text over a shape', async () => {
     const comp = await scene([
       { type: 'text', name: 'one', text: 'a', initial: { x: 100, y: 100 } },

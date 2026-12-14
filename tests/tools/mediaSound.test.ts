@@ -114,6 +114,21 @@ describe.skipIf(!chrome || !built || process.env.SKIP_BROWSER_TESTS)('sound: lou
     expect((await run(['sound', fx('colors.mp4'), '--force'])).code).toBe(2);
   }, 90_000);
 
+  it('a sound file is decoded as a movie decodes an audio asset: an mp3\'s ~25 ms encoder delay is not reported as silence before it starts; a track gets its tempo and first beat', async () => {
+    const tone = await run(['sound', join(root, 'tests/films/media/tone.mp3'), '--json']);
+    expect(tone.code, tone.err).toBe(0);
+    const t = JSON.parse(tone.out);
+    expect(t.duration).toBe(1);                                                        // mediabunny's own samples were 1.045 s, with the delay in front
+    expect(t.start).toBeLessThan(0.005);
+    expect(t.hits).toHaveLength(1);
+    const bgm = await run(['sound', join(root, 'tests/films/assets/bgm.mp3')]);
+    expect(bgm.code, bgm.err).toBe(0);
+    const m = bgm.out.match(/tempo\s+([\d.]+) bpm · first beat ([\d.]+) s/);
+    expect(m, bgm.out).not.toBeNull();
+    expect(Math.abs(Number(m![1]) - 120)).toBeLessThan(0.1);
+    expect(Number(m![2])).toBeCloseTo(0.036, 2);
+  }, 120_000);
+
   it('the waveform draws every channel: a sound only in the RIGHT channel is not an empty picture', async () => {
     const dir = tmp();
     try {

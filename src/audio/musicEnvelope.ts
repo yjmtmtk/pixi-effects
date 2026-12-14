@@ -21,6 +21,9 @@ export async function musicEnvelope(music: MusicOptions, options: EnvelopeOption
   for (const msg of messages) console.warn(msg);
   const sampleRate = 22050;
   const [left, right] = renderMusic(m, sampleRate, musicLength(m), false);
-  const env = computeEnvelope({ sampleRate, numberOfChannels: 2, length: left.length, getChannelData: c => (c === 0 ? left : right) }, options);
-  return { ...env, beats: musicBeatTimes(m, env.duration), bpm: Math.round(new TempoMap(m.tempo).bpmAt(0) * 100) / 100 };
+  const env = computeEnvelope({ sampleRate, numberOfChannels: 2, length: left.length, getChannelData: c => (c === 0 ? left : right) }, options, false);
+  const bpm = Math.round(new TempoMap(m.tempo).bpmAt(0) * 100) / 100;
+  // the score is the truth: a steady tempo is an exact grid from 0; a tempo that changes has no single grid
+  const steady = m.tempo.every(([, t]) => t === m.tempo[0]![1]);
+  return { ...env, beats: musicBeatTimes(m, env.duration), bpm, grid: steady ? { bpm, firstBeat: 0, periodicity: 1 } : null };
 }

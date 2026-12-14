@@ -4,6 +4,7 @@ import { playSpan, clockReach } from './audioRemap';
 import type { MixStats } from './AudioMixer';
 import { spectralCentroid } from './spectrum';
 import { findSilences, LOUDNESS_NOTES, measureLoudness } from '../audio/loudness';
+import { beatGrid, type BeatGrid } from '../audio/beatGrid';
 
 export interface AudioInspectOptions {
   /** Width of each loudness window in seconds. Default 0.1. */
@@ -289,12 +290,61 @@ export interface SoundReport {
   windows: Array<{ t: number; rmsDb: number }>;
   /** Advice (quiet or loud for web video, little headroom, silent stretches) and what would distort when encoded. */
   notes: string[];
+  /** Seconds of silence (under −45 dBFS) before the sound starts: a sound effect placed on a beat sounds that much late. Null: silent. */
+  start: number | null;
+  /** For a sound of 10 s or less: the starts of its separate hits, in seconds (a generated "single tap" can hold five). Null for longer. */
+  hits: number[] | null;
+  /** For a sound of 3 s or more: tempo, first beat and periodicity (see `audioEnvelope`'s `grid`; a periodicity under about 0.4 is no steady beat). Null for silence or a steady tone. */
+  grid: BeatGrid | null;
+}
+
+const START_DB = -45, HITS_MAX_SECONDS = 10;
+
+/**
+ * The starts of separate hits in mono samples: a 10 ms frame at least 10 dB above the mean power of the 50 ms before it, within 30 dB
+ * of the loudest frame, and 80 ms or more after the last start; the sound coming in (its first frame within 30 dB of the loudest)
+ * is one too. A swell or a decay is one hit; a ding-dong is two; noise that dips for
+ * 10 ms is not a new hit (the mean of the 50 ms before, not its quietest frame).
+ */
+export function soundHits(x: Float32Array, sampleRate: number): number[] {
+  const n = Math.max(1, Math.round(sampleRate / 100)), en: number[] = [];
+  for (let i = 0; i + n <= x.length; i += n) { let e = 0; for (let k = i; k < i + n; k++) e += x[k]! * x[k]!; en.push(e / n + 1e-12); }
+  if (!en.length) return [];
+  const db = en.map(e => 10 * Math.log10(e));
+  let top = -Infinity;
+  for (const v of db) if (v > top) top = v;
+  if (top < START_DB) return [];
+  const at: number[] = [];
+  for (let i = 0; i < db.length; i++) {
+    let sum = 0, cnt = 0;
+    for (let j = Math.max(0, i - 5); j < i; j++) { sum += en[j]!; cnt++; }
+    const before = cnt ? 10 * Math.log10(sum / cnt) : -Infinity;
+    if (db[i]! > top - 30 && db[i]! - before >= 10 && (!at.length || i - at[at.length - 1]! >= 8)) at.push(i);
+  }
+  // the sound coming in is a hit, however slowly it rises: a swell from silence never jumps 10 dB in 50 ms
+  const first = db.findIndex(v => v > top - 30);
+  if (first >= 0 && (!at.length || at[0]! - first >= 8)) at.unshift(first);
+  return at.map(i => Math.round((i * n) / sampleRate * 1000) / 1000);
 }
 
 /**
  * Measure the sound of any file, not only a movie's mix: its loudness, peak, clipping, silences and level over time, with the same code `movie.inspectAudio()` uses, so
  * `check` and the `pixi-effects sound` command give the same numbers for the same samples. Takes decoded PCM (an AudioBuffer works).
  */
+/** Where a file's sound starts, its hits (short sounds) and its beat grid (3 s or more), from the channels averaged. */
+function soundShape(pcm: PcmLike, duration: number): Pick<SoundReport, 'start' | 'hits' | 'grid'> {
+  const mono = new Float32Array(pcm.length);
+  for (let c = 0; c < pcm.numberOfChannels; c++) { const d = pcm.getChannelData(c); for (let i = 0; i < pcm.length; i++) mono[i]! += d[i]! / pcm.numberOfChannels; }
+  const floor = 10 ** (START_DB / 20);
+  let first = -1;
+  for (let i = 0; i < mono.length; i++) if (Math.abs(mono[i]!) > floor) { first = i; break; }
+  const start = first < 0 ? null : Math.round((first / pcm.sampleRate) * 1000) / 1000;
+  const hits = duration <= HITS_MAX_SECONDS ? soundHits(mono, pcm.sampleRate) : null;
+  const g = start === null ? null : beatGrid(mono, pcm.sampleRate);
+  const grid = g ? { bpm: Math.round(g.bpm * 1000) / 1000, firstBeat: Math.round(g.firstBeat * 1000) / 1000, periodicity: Math.round(g.periodicity * 100) / 100 } : null;
+  return { start, hits, grid };
+}
+
 export function inspectSound(pcm: PcmLike, opts: { window?: number } = {}): SoundReport {
   const duration = pcm.length / pcm.sampleRate;
   const r = analyzeAudio(pcm, [], null, duration, opts.window ? { window: opts.window } : {});
@@ -305,6 +355,7 @@ export function inspectSound(pcm: PcmLike, opts: { window?: number } = {}): Soun
   return {
     duration: Math.round(duration * 1000) / 1000, sampleRate: pcm.sampleRate, channels: pcm.numberOfChannels, peakDb: r.peakDb,
     loudness: r.loudness, windows: windows.map(w => ({ t: w.t, rmsDb: w.rmsDb })), notes: [...r.notes, ...r.issues],
+    ...soundShape(pcm, duration),
   };
 }
 

@@ -27,7 +27,7 @@ const USAGE = `usage:
   pixi-effects probe  <file|url>                            what is in a video or audio file (codecs, size, duration), with no ffmpeg; or a .glb / .gltf model (its clips and its size)
   pixi-effects trim   <file|url> <start> <end> -o <out>     cut a file (by copy when it can) and say the real times
   pixi-effects frames <file|url> [--at 1,50%,end] [--sheet] pictures of a video at those times
-  pixi-effects sound  <file|url> [--waveform]               loudness, peak, silences of a file's sound
+  pixi-effects sound  <file|url> [--waveform]               loudness, peak, silences, hits, tempo of a file's sound
   pixi-effects audio  <file|url> -o <out.m4a>               the sound of a file, copied out
   pixi-effects concat <a> <b> … -o <out>                    join clips by copy and say where each starts
   pixi-effects new    <name> [--size 1080x1920] [--duration 20]   a page to start from (<name>.html), 1280x720 and 6 s unless asked

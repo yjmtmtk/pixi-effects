@@ -63,7 +63,7 @@ export { musicEnvelope } from './audio/musicEnvelope';
 export { musicBuffer } from './audio/musicBuffer';
 export { musicEvents } from './audio/musicEvents';
 export type { MusicEvents, MusicNote, MusicTrackEvents, MusicDrumEvents, MusicDrumHit, MusicSummary } from './audio/musicEvents';
-export type { AudioEnvelope, EnvelopeOptions, AudioEnvelopeSource } from './audio/envelope';
+export type { AudioEnvelope, EnvelopeOptions, AudioEnvelopeSource, BeatGrid } from './audio/envelope';
 
 export { stagger } from './presets/stagger';
 export type { StaggerOptions } from './presets/stagger';

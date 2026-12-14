@@ -115,6 +115,81 @@ describe('computeEnvelope: beats', () => {
   });
 });
 
+/** Deterministic white noise in -1…1 (a fixed LCG), so the tests hear the same hats every run. */
+const noise = (() => { const n = new Float32Array(1 << 20); let x = 12345; for (let i = 0; i < n.length; i++) { x = (Math.imul(x, 1103515245) + 12345) >>> 0; n[i] = x / 2 ** 31 - 1; } return (t: number) => n[Math.round(t * SR) & 0xfffff]!; })();          // 23.8 s: longer than any test sound (a repeating table is itself a beat)
+/** A click-track kick on every beat from `first` (a 60 Hz thump and a short bright tick), from `start` seconds on. */
+const kickAt = (bpm: number, first: number, start = 0, amp = 0.6) => (t: number) => {
+  if (t < Math.max(start, first)) return 0;
+  const P = 60 / bpm, dt = (t - first) % P;
+  return amp * (Math.sin(2 * Math.PI * 60 * dt) * Math.exp(-dt * 20) + 0.4 * Math.sin(2 * Math.PI * 2500 * dt) * Math.exp(-dt * 300));
+};
+/** Loud hats and a strummed chord on the OFF-beats (half a beat after each beat): what pulls a full-band grid half a beat off. */
+const offBeats = (bpm: number, first: number, amp = 0.9) => (t: number) => {
+  const P = 60 / bpm, dt = (((t - first - P / 2) % P) + P) % P;
+  const strum = [330, 415, 494].reduce((s, hz) => s + Math.sin(2 * Math.PI * hz * dt), 0) / 3;
+  return amp * (noise(t) * Math.exp(-dt * 60) + 0.6 * strum * Math.exp(-dt * 12));
+};
+const mix = (...fs: Array<(t: number) => number>) => (t: number) => fs.reduce((s, f) => s + f(t), 0);
+/** How far a grid's beat is from the true beats (seconds, at most half a beat). */
+const phaseError = (grid: { firstBeat: number }, bpm: number, first: number) => { const P = 60 / bpm, d = (((grid.firstBeat - first) % P) + P) % P; return Math.min(d, P - d); };
+
+describe('computeEnvelope: the beat grid (tempo and first beat over the whole file)', () => {
+  it.each([97.3, 128, 84])('a click track at %s bpm: tempo within 0.02 bpm, the first beat within 10 ms', (bpm) => {
+    const env = computeEnvelope(signal(20, kickAt(bpm, 0.31)));
+    expect(env.grid).not.toBeNull();
+    expect(Math.abs(env.grid!.bpm - bpm)).toBeLessThan(0.02);
+    expect(Math.abs(env.bpm! - bpm)).toBeLessThan(0.02);
+    expect(phaseError(env.grid!, bpm, 0.31)).toBeLessThan(0.01);
+    expect(env.grid!.firstBeat).toBeGreaterThanOrEqual(0);
+    expect(env.grid!.firstBeat).toBeLessThan(60 / bpm);
+    expect(env.grid!.periodicity).toBeGreaterThan(0.4);
+  });
+
+  it('loud off-beat hats and strums do not pull the beat half a beat off, even when the kick enters only in bar 3', () => {
+    const bpm = 120;
+    const env = computeEnvelope(signal(20, mix(kickAt(bpm, 0.05, 4), offBeats(bpm, 0.05))));
+    expect(phaseError(env.grid!, bpm, 0.05)).toBeLessThan(0.015);
+  });
+
+  it('a dense eighth-note pattern at 120 reads as 120 (or its double), not 80', () => {
+    const env = computeEnvelope(signal(16, mix(kickAt(120, 0), (t) => 0.4 * noise(t) * Math.exp(-((t % 0.25) * 80)))));
+    const r = env.grid!.bpm / 120;
+    expect(Math.min(Math.abs(r - 1), Math.abs(r - 2))).toBeLessThan(0.01);
+  });
+
+  it('a tempo you give is the grid\'s; the measured one stays in bpm; a bad one is an error', () => {
+    const env = computeEnvelope(signal(16, kickAt(100, 0.2)), { bpm: 100 });
+    expect(env.grid!.bpm).toBe(100);
+    expect(phaseError(env.grid!, 100, 0.2)).toBeLessThan(0.01);
+    expect(Math.abs(env.bpm! - 100)).toBeLessThan(0.05);                                  // 16 s: a few hundredths (20 s and more: 0.02)
+    expect(() => computeEnvelope(signal(4, kickAt(100, 0)), { bpm: 0 })).toThrow(/bpm.*20 to 400/);
+  });
+
+  it('no grid for silence, a sound under about 3 s, or a steady tone, chord or drone (their tiny periodic flux is not a beat)', () => {
+    expect(computeEnvelope(signal(4, () => 0)).grid).toBeNull();
+    expect(computeEnvelope(signal(2, kickAt(120, 0))).grid).toBeNull();
+    expect(computeEnvelope(signal(8, sine(440))).grid).toBeNull();
+    expect(computeEnvelope(signal(8, t => 0.3 * (Math.sin(2 * Math.PI * 220 * t) + Math.sin(2 * Math.PI * 277 * t) + Math.sin(2 * Math.PI * 330 * t)))).grid).toBeNull();
+    expect(computeEnvelope(signal(8, t => 0.5 * Math.sin(2 * Math.PI * 220 * t) * (0.6 + 0.4 * Math.sin(2 * Math.PI * 0.25 * t)))).grid).toBeNull();
+  });
+
+  // (Steady white noise over the whole band at the kick's level does hide it: its random flux in every bin outweighs a kick's few.)
+  it('a quiet file is measured like a loud one (kicks at −40 dBFS), and soft kicks under a loud pad are still found', () => {
+    expect(Math.abs(computeEnvelope(signal(12, kickAt(120, 0.1, 0, 0.006))).grid!.bpm - 120)).toBeLessThan(0.05);
+    const under = computeEnvelope(signal(12, mix(kickAt(120, 0.1, 0, 0.15), sine(220, 0.5)))).grid!;
+    expect(Math.abs(under.bpm - 120)).toBeLessThan(0.05);
+    expect(phaseError(under, 120, 0.1)).toBeLessThan(0.015);
+  });
+
+  it('is deterministic', () => {
+    expect(computeEnvelope(signal(8, kickAt(111, 0.1))).grid).toEqual(computeEnvelope(signal(8, kickAt(111, 0.1))).grid);
+  });
+
+  it('bpmEnvelope has the exact grid of the tempo you chose', () => {
+    expect(bpmEnvelope(96, { duration: 4 }).grid).toEqual({ bpm: 96, firstBeat: 0, periodicity: 1 });
+  });
+});
+
 describe('bpmEnvelope: a stand-in with no audio file, on a tempo you choose', () => {
   it('has beats exactly on the beat, the tempo you asked for, and a pulse that decays after each', () => {
     const env = bpmEnvelope(120, { duration: 4, frameRate: 30 });

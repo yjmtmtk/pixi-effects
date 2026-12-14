@@ -44,6 +44,7 @@ interface AudioEnvelope
   duration: number
   frameRate: number
   frames: number
+  grid: BeatGrid | null
   series: Record<string, Float32Array<ArrayBufferLike>>
 type AudioEnvelopeSource = string | URL | Blob | ArrayBuffer | AudioBuffer
 interface AudioInspectOptions
@@ -81,6 +82,10 @@ interface AudioSourceReport
   sound: SoundMeasure
   source: string
   start: number
+interface BeatGrid
+  bpm: number
+  firstBeat: number
+  periodicity: number
 type BlendModeName = | 'normal' | 'add' | 'screen' | 'multiply' | 'overlay' | 'soft-light' | 'hard-light' | 'color-dodge' | 'color-burn' | 'darken' | 'lighten' | 'difference' | 'exclusion' |…
 function bpmEnvelope(bpm: number, options: { duration: number; frameRate?: number | undefined; swing?: number | undefined; }): AudioEnvelope
 interface CameraLayerSpec extends LayerCommon
@@ -186,6 +191,7 @@ interface EnvelopeOptions
   bands?: Record<string, [number, number]>
   beatBand?: string
   beatSensitivity?: number
+  bpm?: number
   frameRate?: number
 type Expr = string
 type FilterSpec = ChromaKeyFilterSpec | CustomFilterSpec | NamedFilterSpec
@@ -716,10 +722,13 @@ interface SoundMeasure
 interface SoundReport
   channels: number
   duration: number
+  grid: BeatGrid | null
+  hits: number[] | null
   loudness: { integratedLufs: number | null; truePeakDb: number; clippedSamples: number; silences: { start: number; end: …
   notes: string[]
   peakDb: number
   sampleRate: number
+  start: number | null
   windows: { t: number; rmsDb: number; }[]
 interface SplitOptions
   align?: "left" | "center" | "right"

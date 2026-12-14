@@ -10,7 +10,7 @@
  *   npx pixi-effects concat <a> <b> [<c> …] -o <out> [--force] [--json] join clips by copy (no re-encode): they must have the same codecs, shown size, rotation and sound; it says where each clip starts
  *   npx pixi-effects frames <file|url> [--at 1,3.5,50%,f120,end,"every 2s"] [--width 480] [--sheet] [-o dir] [--json]
  *                                                                        PNGs of the frames at those times (default: 0, 25%, 50%, 75%, end), and a contact sheet
- *   npx pixi-effects sound  <file|url> [--waveform] [-o dir] [--json]    loudness (LUFS), true peak, clipping, silences, level over time; a waveform picture
+ *   npx pixi-effects sound  <file|url> [--waveform] [-o dir] [--json]    loudness (LUFS), true peak, clipping, silences, level over time, start, hits, tempo; a waveform picture
  *
  * Every command prints a short report, or the same facts as JSON with --json. Exit code: 0 done · 1 a problem (the file, the browser, the job as asked) · 2 usage.
  * `probe` and `trim` (copy) read and write containers in Node and need no browser. `frames`, `sound` and `trim --exact` decode or re-encode, so they use the headless
@@ -64,7 +64,7 @@ const COMMANDS = {
     { flag: '--sheet', help: 'also one contact sheet of them all, with their times' },
     { flag: '--out', short: '-o', value: 'DIR', help: 'the folder to write into (default <name>-frames)' },
     JSON_OPT, CHROME_OPT] },
-  sound: { usage: '<file|url> [options]', positional: ['file'], about: 'loudness (LUFS), true peak, clipping, silences, level over time (uses Chrome)', options: [
+  sound: { usage: '<file|url> [options]', positional: ['file'], about: 'loudness (LUFS), true peak, clipping, silences, level over time, where it starts, its hits (10 s or less) and its tempo and first beat (3 s or more) (uses Chrome)', options: [
     { flag: '--waveform', help: 'also a picture of the waveform' },
     { flag: '--window', value: 'S', kind: 'num', help: 'the width of a level row in seconds (0.05 to 60; default: about 120 rows)' },
     { flag: '--out', short: '-o', value: 'DIR', help: 'the folder for the waveform picture' },
@@ -648,6 +648,9 @@ commands.frames = async ({ file, opts }, io, env = {}) => {
   return 0;
 };
 
+/** A sound file a movie loads as an audio asset (src/core/imageBudget.ts SOUND_EXTENSIONS): `sound` decodes it the same way. */
+const SOUND_FILE = /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus)([?#].*)?$/i;
+
 /** The longest sound `sound` decodes into memory (a stereo hour would be gigabytes). */
 export const SOUND_MAX_SECONDS = 600;
 
@@ -665,6 +668,12 @@ function soundText(r, file, waveform) {
     const where = d > 0 ? `${d} LU under −14` : d < -2 ? `${-d} LU over −14` : 'within the usual range';
     L.push(`  reference web video is typically −14 to −16 LUFS: this is ${where} · headroom ${ref.headroomDb} dB before the true peak reaches −1 dBTP${ref.raiseToTargetNeedsLimiter ? ' (raising it to −14 would need a limiter)' : ''}`);
   }
+  if (r.start !== null && r.start !== undefined) {
+    const hits = !r.hits ? '' : ` · ${r.hits.length <= 1 ? '1 hit' : `${r.hits.length} hits, at ${r.hits.slice(0, 12).map(t => round(t, 2)).join(' ')}${r.hits.length > 12 ? ' …' : ''} s`}`;
+    L.push(`  starts    ${r.start < 0.005 ? 'at once' : `after ${Math.round(r.start * 1000)} ms of silence (under −45 dBFS): placed on a beat, it sounds that much late`}${hits}`);
+  }
+  // a periodicity under about 0.4 is no steady beat (a tone through AAC measured 0.03): no line, the numbers stay in --json
+  if (r.grid && r.grid.periodicity >= 0.4) L.push(`  tempo     ${r.grid.bpm} bpm · first beat ${r.grid.firstBeat} s (beats at ${r.grid.firstBeat} + k × ${round(60 / r.grid.bpm, 4)} s) · periodicity ${r.grid.periodicity}`);
   for (const n of r.notes.slice(0, 3)) L.push(`  note      ${n}`);
   if (r.notes.length > 3) L.push(`  note      … ${r.notes.length - 3} more (--json)`);
   if (waveform) L.push(`  ${waveform}`);
@@ -679,7 +688,7 @@ commands.sound = async ({ file, opts }, io, env = {}) => {
   const { withBrowser } = await import(pathToFileURL(path.join(HERE, 'mediaBrowser.mjs')).href);
   const inputs = new Map([['s1', isUrl(file) ? file : path.resolve(file)]]);
   const window = opts.window ?? Math.max(1, probe.duration / 120);                  // a row per second for a short file, at most ~120 rows for a long one; --window sets it
-  const r = await withBrowser({ chrome: opts.chrome, inputs, outDir, requestLog: env.requestLog }, ({ call }) => call('sound', { id: 's1', waveform: !!opts.waveform, window }));
+  const r = await withBrowser({ chrome: opts.chrome, inputs, outDir, requestLog: env.requestLog }, ({ call }) => call('sound', { id: 's1', waveform: !!opts.waveform, window, asMovie: SOUND_FILE.test(file) }));
   const rows = r.windows;
   const span = (w) => w && { start: round(w.t, 3), end: round(Math.min(w.t + window, r.duration), 3), rmsDb: w.rmsDb };
   const loudest = rows.length ? rows.reduce((best, w) => (w.rmsDb > best.rmsDb ? w : best), rows[0]) : null;

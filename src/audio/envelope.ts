@@ -1,5 +1,8 @@
 import { fft } from '../core/spectrum';
 import { warnUnknownOptions } from '../core/options';
+import { beatGrid, type BeatGrid } from './beatGrid';
+
+export type { BeatGrid } from './beatGrid';
 
 /** The part of an `AudioBuffer` the analysis reads (so it can be tested with plain arrays). */
 export interface AudioLike {
@@ -18,6 +21,8 @@ export interface EnvelopeOptions {
   beatBand?: string;
   /** More (above 1) or fewer (below 1) beats. Default 1. */
   beatSensitivity?: number;
+  /** The tempo, when you know it (from the music's source): `grid` then uses it and only finds where the beats fall. */
+  bpm?: number;
 }
 
 /** What a piece of sound does over time, as numbers between 0 and 1, one per video frame, plus where its beats are. */
@@ -31,8 +36,11 @@ export interface AudioEnvelope {
   series: Record<string, Float32Array>;
   /** Times of the beats, in seconds. */
   beats: number[];
-  /** The tempo estimated from the beats (null if there are too few). */
+  /** The tempo the sound shows, measured over the whole file to a few hundredths of a BPM (null for silence, or too few beats). */
   bpm: number | null;
+  /** The beat grid: beats fall at `firstBeat + k × 60 / bpm`, measured over the whole file (first beat within about 10 ms on click
+   *  tracks; off-beat hi-hats do not pull it half a beat off). Null for silence, under about 3 s, or no repeating onsets. */
+  grid: BeatGrid | null;
   /** The value of a series at a time (seconds): interpolated between frames, held at the ends. `series` defaults to `'level'`. */
   at(time: number, series?: string): number;
 }
@@ -41,7 +49,7 @@ const DEFAULT_BANDS: Record<string, [number, number]> = { bass: [20, 150], mid: 
 const WINDOW = 2048;
 const RANGE_DB = 36;                         // 36 dB below the loudest is zero
 const MIN_BEAT_GAP = 0.2;                    // seconds
-const OPTION_KEYS = ['frameRate', 'bands', 'beatBand', 'beatSensitivity'] as const;
+const OPTION_KEYS = ['frameRate', 'bands', 'beatBand', 'beatSensitivity', 'bpm'] as const;
 
 function makeAt(frameRate: number, series: Record<string, Float32Array>): AudioEnvelope['at'] {
   return (time, name = 'level') => {
@@ -91,9 +99,9 @@ function tempo(beats: number[]): number | null {
 /**
  * Analyse a sound: its loudness and the energy in a few frequency bands, one value per video frame (0–1 on a log scale, all measured
  * against the loudest of them, so the balance between bands is kept and a quiet file looks like a loud one), and where its beats are.
- * Pure and deterministic: the same sound gives the same numbers.
+ * Pure and deterministic: the same sound gives the same numbers. `measureGrid: false` skips the beat grid (a caller that knows it).
  */
-export function computeEnvelope(audio: AudioLike, options: EnvelopeOptions = {}): AudioEnvelope {
+export function computeEnvelope(audio: AudioLike, options: EnvelopeOptions = {}, measureGrid = true): AudioEnvelope {
   warnUnknownOptions('audioEnvelope()', options, OPTION_KEYS);
   const frameRate = options.frameRate ?? 30;
   if (!(Number.isFinite(frameRate) && frameRate > 0)) throw new Error(`pixi-effects: audioEnvelope(): frameRate must be a positive number, got ${frameRate}`);
@@ -101,6 +109,7 @@ export function computeEnvelope(audio: AudioLike, options: EnvelopeOptions = {})
   for (const [name, range] of Object.entries(bands)) {
     if (!(Array.isArray(range) && range.length === 2 && range[0] >= 0 && range[0] < range[1])) throw new Error(`pixi-effects: audioEnvelope(): band "${name}" must be [from, to] in Hz with from < to, got ${JSON.stringify(range)}`);
   }
+  if (options.bpm !== undefined && !(Number.isFinite(options.bpm) && options.bpm >= 20 && options.bpm <= 400)) throw new Error(`pixi-effects: audioEnvelope(): bpm must be a tempo from 20 to 400, got ${options.bpm}`);
   const sr = audio.sampleRate, length = audio.length;
   const mono = new Float32Array(length);
   for (let c = 0; c < audio.numberOfChannels; c++) { const d = audio.getChannelData(c); for (let i = 0; i < length; i++) mono[i]! += d[i]! / audio.numberOfChannels; }
@@ -147,7 +156,9 @@ export function computeEnvelope(audio: AudioLike, options: EnvelopeOptions = {})
   const beatName = options.beatBand ?? (series.bass ? 'bass' : 'level');
   if (!series[beatName]) throw new Error(`pixi-effects: audioEnvelope(): beatBand "${beatName}" is not one of ${Object.keys(series).join(', ')}`);
   const beats = ref > 1e-7 ? pickBeats(series[beatName]!, frameRate, options.beatSensitivity ?? 1) : [];
-  return { frameRate, duration, frames, series, beats, bpm: tempo(beats), at: makeAt(frameRate, series) };
+  const g = measureGrid && ref > 1e-7 ? beatGrid(mono, sr, options.bpm) : null;
+  const grid = g ? { bpm: round(g.bpm, 3), firstBeat: round(g.firstBeat, 3), periodicity: round(g.periodicity, 2) } : null;
+  return { frameRate, duration, frames, series, beats, bpm: g ? round(g.measured, 2) : tempo(beats), grid, at: makeAt(frameRate, series) };
 }
 
 /**
@@ -180,10 +191,11 @@ export function bpmEnvelope(bpm: number, options: { duration: number; frameRate?
     series.bass![f] = b; series.mid![f] = m; series.treble![f] = h;
     series.level![f] = Math.max(b, m * 0.9, h * 0.55);
   }
-  return { frameRate, duration, frames, series, beats, bpm, at: makeAt(frameRate, series) };
+  return { frameRate, duration, frames, series, beats, bpm, grid: { bpm, firstBeat: 0, periodicity: 1 }, at: makeAt(frameRate, series) };
 }
 
 const round6 = (v: number): number => Math.round(v * 1e6) / 1e6;
+const round = (v: number, digits: number): number => Math.round(v * 10 ** digits) / 10 ** digits;
 
 /** What `audioEnvelope()` can read: a URL (string), a Blob / File, the raw bytes of a file, or an `AudioBuffer` you already decoded. */
 export type AudioEnvelopeSource = string | URL | Blob | ArrayBuffer | AudioBuffer;

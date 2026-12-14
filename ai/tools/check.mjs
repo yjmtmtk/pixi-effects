@@ -1046,7 +1046,7 @@ function finish(report, outDir, log) {
     }
     const rv = report.inspect.review;
     if (rv.length) {
-      L.push(`  review    ${rv.length} to look at — text overlaps are often intentional (ghost / glow copies, per-letter boxes, a wipe), and a font that is not available is drawn in a fallback; check them on the contact sheet, or use --strict to fail on them:`);
+      L.push(`  review    ${rv.length} to look at — text overlaps are often intentional (ghost / glow copies, per-letter boxes, a wipe), a font that is not available is drawn in a fallback, and a vertical feed's covered edges matter only for a video posted to one; check them on the contact sheet, or use --strict to fail on them:`);
       for (const i of rv.slice(0, 4)) L.push(line(i));
       if (rv.length > 4) L.push(`            … ${rv.length - 4} more (report.json)`);
     }
