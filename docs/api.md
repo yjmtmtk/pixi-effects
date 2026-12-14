@@ -50,6 +50,7 @@ interface MovieOptions {
   loader?:     HTMLElement | string | false;   // the page's loader (see pixi-effects/loader.css): shows how far init is (a bar, "BUILDING LAYERS 62%"), faded out when ready, stopped if init fails; default: a .pe-loader next to the canvas
   imageMemory?: number;             // MB of decoded photos kept at once (default 1024 on a desktop, 384 on a phone or tablet); when twice the photos are over it (held whole they count twice), photos load near their turn (see DSL reference: Assets)
   imageMaxSize?: number;            // the most pixels on a photo's long side (a whole number, 16 or more; default none): a larger photo is decoded smaller and drawn at its own size; with it the photos are the movie's own, never in Assets (see DSL reference: Assets)
+  sounds?:     string;              // where the recorded instruments of music come from: a folder or URL holding catalog.json, gm/ and kits/ ('./sounds/', made by `npx pixi-effects sounds fetch <page.html>`, for a page that works offline); default the pixi-effects-sounds package on jsDelivr (see DSL reference: music, Recorded instruments)
   keepAwake?:  boolean;             // keep the screen on while the movie plays or exports (default true: the browser's Screen Wake Lock; a phone dims and locks the screen for a canvas otherwise); false never asks; nothing happens where the browser has no Screen Wake Lock
 }
 ```
@@ -328,6 +329,10 @@ import * as mb from 'mediabunny'; useMediabunny(mb);                      // the
 
 When it cannot be loaded, `render()` (or `init` with a video) rejects with `could not load mediabunny from …`, saying what to add; the next call tries again.
 
+#### Where the recorded instruments' player comes from: `useSpessasynth(source)`
+
+A score with [recorded instruments](dsl.md#music-written-as-text-music) (`sound: 'recorded'`, or an instrument such as `cello`) plays them with [spessasynth_core](https://github.com/spessasus/spessasynth_core) (Apache-2.0), fetched at `init` the first time a score uses a recording; a synthesised score never fetches it and needs no import map entry. With nothing said the bare name `'spessasynth_core'` is imported (the template maps it to `https://cdn.jsdelivr.net/npm/spessasynth_core@4.4.16/+esm`); `useSpessasynth()` takes a URL, a function that returns the module, or the module itself, as `useMediabunny()` does. The recordings themselves come from `init({ sounds })` or the `pixi-effects-sounds` package on jsDelivr. When either cannot be loaded, `init` rejects with a sentence that names the URL and the way out (`npx pixi-effects sounds fetch <page.html>` saves the recordings next to the page).
+
 ### Poster time: `movie.init({ poster })`, `movie.poster`, `movie.posterImage()`
 
 A movie can say which moment stands for it before it plays, the way `<video poster>` names a picture, except that here it is a **time**, so the picture comes from the same data and needs no separate image file:
@@ -516,7 +521,7 @@ const music = { bpm: 96, tracks: [{ inst: 'bass', notes: 'c2:2 g1:2' }], drums: 
 const env = await musicEnvelope(music, { frameRate: 30 });                                                     // BEFORE movie.init; async: the synthesiser is its own chunk
 ```
 
-The [audio-reactive](#audio-reactive-audioenvelope-react-bpmenvelope) envelope of an audio layer's [`music`](dsl.md#music-written-as-text-music): it renders the score and analyses that very sound, so `env.series` (`level`, `bass`, `mid`, `treble`, or your `bands`) follows the notes. `env.beats` are exact (the kick hits, or every beat when the score has no kick) and `env.bpm` is the starting tempo. Options are `audioEnvelope`'s (`frameRate`, `bands`, `beatBand`, `beatSensitivity`). Throws, saying why, when the score cannot play (for example no `bpm`). The envelope covers the music and its tail; when the layer starts at `at`, pass `at` to `react()`.
+The [audio-reactive](#audio-reactive-audioenvelope-react-bpmenvelope) envelope of an audio layer's [`music`](dsl.md#music-written-as-text-music): it renders the score and analyses that very sound, so `env.series` (`level`, `bass`, `mid`, `treble`, or your `bands`) follows the notes. `env.beats` are exact (the kick hits, or every beat when the score has no kick) and `env.bpm` is the starting tempo. Options are `audioEnvelope`'s (`frameRate`, `bands`, `beatBand`, `beatSensitivity`), and `sounds` (where recorded instruments come from, as in `movie.init({ sounds })`: they are fetched first). Throws, saying why, when the score cannot play (for example no `bpm`). The envelope covers the music and its tail; when the layer starts at `at`, pass `at` to `react()`.
 
 ### `musicEvents()`
 
@@ -527,17 +532,17 @@ ev.tracks[0].notes[0];                                  // { beat: 0, time: 0, d
 ev.drums[0];                                            // { kind: 'kick', hits: [{ beat, time, bar, beatInBar, velocity }, ...] }
 ```
 
-What a [`music`](dsl.md#music-written-as-text-music) score plays, as data: every note and chord with its `beat` and `time` (seconds from the start of the music, the tempo map applied: add the audio layer's `at` for movie time; swing and humanize are not applied), `duration`, `bar` and `beatInBar` (from `meter`, default 4), the audible `midi` pitches (`transpose` is in), the `name` **as the score wrote it** (a transposed score still says `Am7` while `midi` sounds a tone higher: caption from `midi` if you transpose), and every drum hit with the pattern repeated out. Also `bpm`, `meter`, `beats`, `bars`, `seconds` and per track `beats` / `bars`. Use it to make the picture follow the score: light the keys of the chord that sounds, caption its name, flash on the snare. A score that cannot play throws with the reason; warnings are logged as for the layer.
+What a [`music`](dsl.md#music-written-as-text-music) score plays, as data: every note and chord with its `beat` and `time` (seconds from the start of the music, the tempo map applied: add the audio layer's `at` for movie time; swing and humanize are not applied), `duration`, `bar` and `beatInBar` (from `meter`, default 4), the audible `midi` pitches (`transpose` is in), the `name` **as the score wrote it** (a transposed score still says `Am7` while `midi` sounds a tone higher: caption from `midi` if you transpose), and every drum hit with the pattern repeated out. Also `bpm`, `meter`, `beats`, `bars`, `seconds` and per track `beats` / `bars`, `sound` (`'synth'` or `'recorded'`) and `recording` (the General MIDI name it plays, or null). Use it to make the picture follow the score: light the keys of the chord that sounds, caption its name, flash on the snare. A score that cannot play throws with the reason; warnings are logged as for the layer.
 
 ### `musicBuffer()`
 
 ```ts
 import { musicBuffer } from 'pixi-effects';
-const buffer = await musicBuffer(music, { sampleRate: 44100, duration?, loop? });                    // an AudioBuffer (stereo)
+const buffer = await musicBuffer(music, { sampleRate: 44100, duration?, loop?, sounds? });           // an AudioBuffer (stereo)
 const src = audioContext.createBufferSource(); src.buffer = buffer; src.connect(audioContext.destination); src.start();
 ```
 
-The sound of [`music`](dsl.md#music-written-as-text-music) as a Web Audio buffer, for a page that plays tunes without a movie (a jingle on a button, your own player). `duration` (seconds) cuts it or, with `loop: true`, repeats it up to that length; the default is the music's length plus its tail. Warnings are printed like for an audio layer; it throws, saying why, when the score cannot play. Async: the synthesiser is its own chunk.
+The sound of [`music`](dsl.md#music-written-as-text-music) as a Web Audio buffer, for a page that plays tunes without a movie (a jingle on a button, your own player). `duration` (seconds) cuts it or, with `loop: true`, repeats it up to that length; the default is the music's length plus its tail. Warnings are printed like for an audio layer; it throws, saying why, when the score cannot play. Async: the synthesiser is its own chunk, and recorded instruments are fetched first (from `sounds`, a folder or URL as in `movie.init({ sounds })`, else jsDelivr).
 
 ### `movie.toggleMute(): boolean`
 

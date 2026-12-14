@@ -778,6 +778,30 @@ return [
 ```
 
 ```js
+// @recipe music-pop-recorded
+// a pop song played by recorded instruments (sound: 'recorded'): piano tune and chords, finger bass, a clean and a distorted guitar, a real kit
+const verse = ['C', 'G', 'Am', 'F', 'C', 'G', 'Am', 'F'];
+const arp = { C: 'c3 g3 e4 g3', G: 'g2 d3 b3 d3', Am: 'a2 e3 c4 e3', F: 'f2 c3 a3 c3' };
+const eighths = (notes) => notes.split(' ').map(n => `${n}:0.5`).join(' ');
+return [
+  { type: 'shape', shape: 'rect', width: 'GW', height: 'GH', initial: { x: 'GW/2', y: 'GH/2', fill: '#16324f' } },
+  { type: 'text', text: 'UNPLUGGED', at: 0.3, style: { fontFamily: 'Inter, Arial, sans-serif', fontSize: 100, fontWeight: '800', fill: '#ffffff' }, initial: { x: 'GW/2', y: 'GH/2', anchorX: 0.5, anchorY: 0.5 },
+    keyframes: [{ at: 0, from: { alpha: 0 }, to: { alpha: 1 }, duration: 0.6 }] },
+  { type: 'audio', at: 0, volume: 0.8, music: {
+      bpm: 118, reverb: 0.2, seed: 3, sound: 'recorded', kit: 'acoustic',
+      tracks: [
+        { inst: 'piano', vol: 0.75, notes: '_:8 | e5:1.5 d5:0.5 c5:1 d5:1 | e5:1 d5:1 b4:2 | c5:1.5 b4:0.5 a4:1 c5:1 | a4:3 _:1 | e5:1.5 d5:0.5 c5:1 e5:1 | g5:1 f5:0.5 e5:0.5 d5:2 | c5:1 e5:1 d5:1 c5:1 | c5:4' },
+        { inst: 'piano', vol: 0.45, notes: 'C:4 G:4 | ' + verse.map(c => `${c}:1.5 ${c}:1 ${c}:1.5`).join(' | ') },
+        { inst: 'bass', vol: 0.8, notes: '_:8 | ' + verse.map(c => { const n = arp[c].split(' ')[0].replace(/\d/, d => d - 1); return `${n}:1.5 ${n}:0.5 ${n}:2`; }).join(' | ') },
+        { inst: 'guitar', vol: 0.4, pan: -0.5, chorus: 0.3, notes: '_:8 | ' + verse.map(c => eighths(`${arp[c]} ${arp[c]}`)).join(' | ') },
+        { inst: 'guitar', vol: 0.35, pan: 0.5, drive: 0.6, notes: '_:24 | ' + ['F5@3', 'G5@3', 'C5@3', 'C5@3'].map(c => eighths(Array(8).fill(c).join(' '))).join(' | ') },
+      ],
+      drums: [{ to: 8, hat: 'o.o.o.o.o.o.o.o.' }, { from: 8, kick: 'x.....x.x.......', snare: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.' }],
+  } },
+];
+```
+
+```js
 // @recipe music-rock
 // two overdriven guitars on power chords, left and right; a real kit
 const riff = 'E5@2:0.5 E5@2:0.5 E5@2:0.5 E5@2:0.5 E5@2:0.5 E5@2:0.5 E5@2:0.5 E5@2:0.5 | E5@2:0.5 E5@2:0.5 E5@2:0.5 E5@2:0.5 G5@2:1 A5@2:1 | ' +

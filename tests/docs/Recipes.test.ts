@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
+import { serveTinyBankAsEverything } from '../audio/support/tinyBank';
+import { DEFAULT_SOUNDS } from '../../src/audio/music/sounds';
+import { GM_NAMES, RECORDED_KITS } from '../../src/audio/music/catalog';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('pixi.js', async () => {
@@ -80,6 +83,9 @@ describe('skills/pixi-effects/reference/recipes.md', () => {
   for (const r of recipes) {
     it(`recipe "${r.name}" builds and binds with no warnings`, async () => {
       if (/type: 'canvas'/.test(r.code)) installCanvas(fakeGl(), fake2d());       // a canvas layer says so when a browser gives no 2D context, and happy-dom's gives none
+      // recorded instruments: every recording plays the tiny bank's piano / kit, served in place of the CDN (the build fetches them)
+      const restoreFetch = /sound: 'recorded'/.test(r.code) ? serveTinyBankAsEverything(DEFAULT_SOUNDS, { instruments: GM_NAMES, kits: RECORDED_KITS }) : null;
+      onTestFinished(() => restoreFetch?.());
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const out = new Function('kenBurns', 'withFade', 'orbit', 'splitText', 'measureText', 'wiggle', 'stagger', 'animateText', 'followPath', 'cameraPath', 'particles', 'deck', 'react', 'bpmEnvelope', 'random', 'rand', 'noise', 'noise2', 'samplePath', 'ease', r.code)(kenBurns, withFade, orbit, splitText, measureText, wiggle, stagger, animateText, followPath, cameraPath, particles, deck, react, bpmEnvelope, random, rand, noise, noise2, samplePath, ease) as
         LayerSpec[] | { layers: LayerSpec[]; transitions?: unknown[]; duration?: number; components?: unknown; markers?: unknown };

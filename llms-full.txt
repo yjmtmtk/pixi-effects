@@ -147,6 +147,8 @@ Keyframe kinds: `set` (jump at `at`; undone when you seek back), `to` (animate t
 **Or a sound effect with no file — `sfx`:** `{ type: 'audio', sfx: 'swoosh', at: 2 }` is the whole thing. Presets, default length in s: `click` 0.04 · `pop` 0.12 · `swoosh` 0.5 (loudest 0.16 s in, moves left → right) · `swipe` 0.22 · `hit` 0.7 · `riser` 1 (loudest at its END: `at = hit − duration`) · `chime` 1.4 · `beep` 0.16 · `coin` 0.4 · `glitch` 0.35 · `typewriter` 0.06. **The mix's loudness in one line:** `movie.init({ loudness: -16 })` brings the whole mix to -16 LUFS (web video), up or down; `check` says when a mix is quiet. Knobs: `sfx: { preset, pitch /* semitones ±24 */, brightness /* −1 dark … 1 bright */, seed /* another take */ }`. **The layer's `duration` IS the sound's length** (omit it; set it to stretch, e.g. a riser; at most 10 s); `volume` is its level (1 = the preset's standard level, peaking at −12 … −18 dBFS by preset; above 1 is allowed: a sparse track of clicks measured −32 LUFS at 0.5 and needed about 2 to reach −24 LUFS). No `loop`: one layer per hit (a JS loop). Custom sound: `sfx: { voices: [{ wave: 'noise' | 'sine' | 'square' | 'saw' | 'triangle', freq: 440 | [from, to], filter: { type: 'lowpass' | 'highpass' | 'bandpass', freq: [from, to] }, envelope: 'fall' | 'bell' | 'swell' | 'hold', pan: [-1, 1] }] }`. The export (mp4 / webm / mov) encodes this same mix (lossy AAC / Opus), on time within a few ms.
 **Or music with no file — `music`:** `{ type: 'audio', music: { bpm: 118, kit: 'acoustic', tracks: [{ inst: 'piano', notes: 'Am:4 F:4 C:4 G:4' }, { inst: 'bass', notes: 'a1:2 a1:2 f1:4 …' }], drums: { kick: 'x...x...', snare: '....x...', hat: 'x.x.x.x.' } } }`. **Choose the style first** (rock, house, trap, cinematic, lo-fi, chip, ambient, …: the style table and the `music-*` recipes in `recipes.md`), then its tempo, harmony, kit and instruments; do not default to soft seventh chords — a tune written as text (notes in LOWERCASE `c4:2` in beats, chords start with a CAPITAL `Am7` `G7` `C@4` `Am7/e` (`g7` is a very high note, not G7), `[c4 e4 g4]`, rest `_`, hold `~`, `!` accent; `|` ignored). Instruments `keys piano organ pluck guitar strings brass choir flute pad saw supersaw square lead bass sub 808 bell musicbox marimba`; per-track effects `drive crush resonance chorus delay sidechain` (`tone` also takes `[beat, value]` points: a filter sweep), `glide` (mono voices) and `arp: 'up'` (chords as arpeggios), `width` (square's pulse); `kit: 'classic' | '808' | 'acoustic' | 'lofi' | 'chip'` on the score or a drum section; drums `kick snare hat openhat clap rim tom crash shaker sleigh` as 16th-note step strings (`x` hit, `o` soft, `.` none; a list of `{ from, to, … }` for sections). Score options `bpm` (or `[[beat, bpm], …]` for a ritardando) `meter` (beats in a bar, default 4: names the bars in `check`'s read-back, no effect on the sound) `swing reverb (0–0.6) humanize drumVol grid transpose tail seed`; track options `vol` (or `[[beat, level], …]` for a fade) `pan step strum legato tone reverb attack release ring transpose`. A plain capital letter is a major chord (`G`, `Bb`, `F#`; `Ebmaj7`, `F#m7`), `E5` is root and fifth only (e3 b3), every chord token is struck again (`~` holds), a track can start late with a rest (`_:32 e4:1 …`), `f#3` / `bb2` are sharps and flats, c4 is middle C, chord names are voiced around octave 3 (good ranges for notes: bass c1–c3, keys / pluck c3–c6, pad c2–c5, lead c4–c6, bell c5–c7). **Drums repeat by themselves** (one bar is enough) and `drums: { from: 32, to: 64, … }` counts BEATS, not bars (`drums` is one object, or a list of them for sections). `check` reads the score back (bars per track, what starts in each bar and on which beat: `Am(2)`; drum span): trust that over counting by hand; `await musicEvents(music)` gives the same as data. Lasts its notes + tail, ends with the movie, `loop: true` repeats; peaks −6 dBFS at `volume: 1`. `await musicEnvelope(music, { frameRate })` → an envelope for `react()`; `await musicBuffer(music)` → a Web Audio `AudioBuffer` to play yourself.
 
+**Recorded instruments:** `sound: 'recorded'` on the score or a track plays `piano keys organ pluck guitar bass strings brass choir flute marimba bell musicbox` from recordings of real instruments (the synth voices stay synthesised; the default is still `'synth'`), and `inst` may be any General MIDI name, always recorded (`cello`, `trumpet`, `alto-sax`, `harp` …: `npx pixi-effects sounds list`); recorded kits `standard room power electronic tr-808 jazz brush orchestra`. Same notes and effects; `glide attack release ring width` do nothing on them. The files a score uses are fetched at init (a page needs `"spessasynth_core"` in its import map: the template has it); offline: `npx pixi-effects sounds fetch page.html` and `init({ sounds: './sounds/' })`.
+
 **shape** — `shape: 'rect' | 'circle' | 'ellipse' | 'arc' | 'line' | 'polygon' | 'path'`:
 
 | shape | geometry (top level **or** in `initial`) |
@@ -1240,6 +1242,30 @@ return [
         { inst: 'saw',      vol: 0.55, delay: 0.3, glide: 0.03, notes: '_:16 | e5:1 d5:0.5 c5:0.5 e5:2 | c5:1 a4:1 e5:2 | g5:1 e5:0.5 d5:0.5 c5:2 | d5:3 b4:1' },
       ],
       drums: [{ from: 8, kick: 'x...x...x...x...', snare: '....x.......x...', hat: 'x.x.x.x.x.x.x.xo' }],
+  } },
+];
+```
+
+```js
+// @recipe music-pop-recorded
+// a pop song played by recorded instruments (sound: 'recorded'): piano tune and chords, finger bass, a clean and a distorted guitar, a real kit
+const verse = ['C', 'G', 'Am', 'F', 'C', 'G', 'Am', 'F'];
+const arp = { C: 'c3 g3 e4 g3', G: 'g2 d3 b3 d3', Am: 'a2 e3 c4 e3', F: 'f2 c3 a3 c3' };
+const eighths = (notes) => notes.split(' ').map(n => `${n}:0.5`).join(' ');
+return [
+  { type: 'shape', shape: 'rect', width: 'GW', height: 'GH', initial: { x: 'GW/2', y: 'GH/2', fill: '#16324f' } },
+  { type: 'text', text: 'UNPLUGGED', at: 0.3, style: { fontFamily: 'Inter, Arial, sans-serif', fontSize: 100, fontWeight: '800', fill: '#ffffff' }, initial: { x: 'GW/2', y: 'GH/2', anchorX: 0.5, anchorY: 0.5 },
+    keyframes: [{ at: 0, from: { alpha: 0 }, to: { alpha: 1 }, duration: 0.6 }] },
+  { type: 'audio', at: 0, volume: 0.8, music: {
+      bpm: 118, reverb: 0.2, seed: 3, sound: 'recorded', kit: 'acoustic',
+      tracks: [
+        { inst: 'piano', vol: 0.75, notes: '_:8 | e5:1.5 d5:0.5 c5:1 d5:1 | e5:1 d5:1 b4:2 | c5:1.5 b4:0.5 a4:1 c5:1 | a4:3 _:1 | e5:1.5 d5:0.5 c5:1 e5:1 | g5:1 f5:0.5 e5:0.5 d5:2 | c5:1 e5:1 d5:1 c5:1 | c5:4' },
+        { inst: 'piano', vol: 0.45, notes: 'C:4 G:4 | ' + verse.map(c => `${c}:1.5 ${c}:1 ${c}:1.5`).join(' | ') },
+        { inst: 'bass', vol: 0.8, notes: '_:8 | ' + verse.map(c => { const n = arp[c].split(' ')[0].replace(/\d/, d => d - 1); return `${n}:1.5 ${n}:0.5 ${n}:2`; }).join(' | ') },
+        { inst: 'guitar', vol: 0.4, pan: -0.5, chorus: 0.3, notes: '_:8 | ' + verse.map(c => eighths(`${arp[c]} ${arp[c]}`)).join(' | ') },
+        { inst: 'guitar', vol: 0.35, pan: 0.5, drive: 0.6, notes: '_:24 | ' + ['F5@3', 'G5@3', 'C5@3', 'C5@3'].map(c => eighths(Array(8).fill(c).join(' '))).join(' | ') },
+      ],
+      drums: [{ to: 8, hat: 'o.o.o.o.o.o.o.o.' }, { from: 8, kick: 'x.....x.x.......', snare: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.' }],
   } },
 ];
 ```
@@ -3126,6 +3152,16 @@ A tune with no audio file: notes, chords and drum patterns written as strings, p
 
 **Drums.** `drums` is an object of patterns, or a list of them with `from` / `to` (beats) so a groove can start late or stop (`[{ kick: 'x...' }, { from: 8, snare: '....x...' }]`). A pattern is a string of steps: `x` hit, `o` soft hit, `.` nothing (`|` and spaces are ignored); one step is 1/`grid` of a beat, so with the default grid 4 a 16-step string is one bar of 4/4, and a longer string (32 steps) is a longer figure that repeats. **The pattern repeats by itself** from `from` to `to`: you write one bar, not eight. `from` and `to` are **beats** from the start of the music (not bars): bar 9 of a 4/4 piece is `from: 32`; leave `to` out to play to the end. Drums: `kick snare hat openhat clap rim tom crash shaker sleigh` (`sleigh` is a jingle of small bells). **Kits** change how they sound: `kit` on the score, or on one drum section (`{ from: 32, kit: 'acoustic', … }`): `classic` (the default, a clean electronic kit), `808` (the drum machine of hip-hop and trap: a long booming kick, metallic hats), `acoustic` (a real kit for rock, pop, jazz: beater click, snare wires, toms that sound like timpani at low tempi), `lofi` (the classic kit through a dusty 8-bit sampler), `chip` (a game console's noise channel).
 
+**Recorded instruments.** `sound: 'recorded'` on the score (or on one track) plays the instruments from recordings of real ones (GeneralUser GS, a free General MIDI sound bank) instead of the synthesiser: the same notes, `vol`, `pan`, `sidechain`, effects and `reverb`. The synthesiser stays the default and is the right choice for synth styles; recordings are for piano, guitars, strings, brass and wind that should sound real. Each name maps to a recording: `piano` → `acoustic-grand-piano`, `keys` → `electric-piano-1`, `organ` → `drawbar-organ`, `pluck` → `acoustic-guitar-nylon`, `guitar` → `electric-guitar-clean` (with `drive` 0.5 or more → `distortion-guitar`, not driven again), `bass` → `electric-bass-finger`, `strings` → `string-ensemble-1`, `brass` → `brass-section`, `choir` → `choir-aahs`, `flute`, `marimba`, `bell` → `tubular-bells`, `musicbox` → `music-box`; the synth voices (`pad`, `saw`, `supersaw`, `square`, `lead`, `sub`, `808`) stay synthesised. `inst` may also be any of the 128 General MIDI names, always recorded: `cello`, `violin`, `trumpet`, `alto-sax`, `harp`, `nylon-guitar`, `vibraphone`, `koto` … (`npx pixi-effects sounds list` prints them with their sizes). Recorded kits: `kit: 'standard'`, `'room'`, `'power'`, `'electronic'`, `'tr-808'`, `'jazz'`, `'brush'`, `'orchestra'`; with `sound: 'recorded'` the kits `acoustic` and `classic` become `standard` and `808` becomes `tr-808` (`lofi` and `chip` stay synthesised). On a recording `glide`, `attack`, `release`, `ring` and `width` do nothing (a warning says so), and a note outside the keys a recording has is silent (a warning names it). Only the files a score uses are downloaded, once per page, while the movie loads: an instrument is 10–430 KB (about 70 KB typically; the string ensembles are the largest), a kit 0.5–0.7 MB, so a pop band of piano, bass, two guitars and a kit is about 1.3 MB. They come from the `pixi-effects-sounds` package on jsDelivr, played by `spessasynth_core`, which the page's import map names (`"spessasynth_core": "https://cdn.jsdelivr.net/npm/spessasynth_core@4.4.16/+esm"`, already in the template). For a page that works offline, `npx pixi-effects sounds fetch my-video.html` saves them in `sounds/` beside it and prints the line to add: `movie.init({ sounds: './sounds/' })`. Same score, same sound, as with the synthesiser (the same bytes in Chrome, Safari and Firefox); `check` names the recording each track plays and what the page downloads.
+
+```ts
+music: { bpm: 96, sound: 'recorded', kit: 'acoustic', tracks: [
+  { inst: 'piano', notes: 'C:4 Am:4 F:4 G:4' },
+  { inst: 'cello', vol: 0.6, notes: 'c3:4 a2:4 f2:4 g2:4' },          // a General MIDI name: always recorded
+  { inst: 'saw', sound: 'synth', vol: 0.3, notes: '_:12 g4:2 b4:2' },   // one track can stay synthesised
+], drums: { kick: 'x...x...', snare: '....x...' } }
+```
+
 **Other meters.** The notation counts beats (the quarter note is 1), so 3/4 is bars of 3 beats. 6/8 is bars of 3 beats too: a dotted quarter is `:1.5`, an eighth `:0.5`; set `grid: 2` so a drum step is an eighth note (a 6-step pattern is one bar; the same `grid: 2` gives 6 eighth steps per bar in 3/4), and leave `swing` at 0. `grid: 3` is for triplet eighths in 4/4 (a shuffle).
 
 **Comping on named beats, and swing.** There is no "on beats 2 and 4" option: write the rests, `_:1 Dm7:0.5 _:0.5 _:1 Dm7:0.5 _:0.5` is a short chord on beats 2 and 4 of one bar. `swing` delays only notes that start on an off-beat eighth (`.5`) or sixteenth, so notes on whole beats stay straight; for a swung comp put the chords on the "and" (`_:1.5 Dm7:0.5 ...`).
@@ -4778,6 +4814,7 @@ interface MovieOptions {
   loader?:     HTMLElement | string | false;   // the page's loader (see pixi-effects/loader.css): shows how far init is (a bar, "BUILDING LAYERS 62%"), faded out when ready, stopped if init fails; default: a .pe-loader next to the canvas
   imageMemory?: number;             // MB of decoded photos kept at once (default 1024 on a desktop, 384 on a phone or tablet); when twice the photos are over it (held whole they count twice), photos load near their turn (see DSL reference: Assets)
   imageMaxSize?: number;            // the most pixels on a photo's long side (a whole number, 16 or more; default none): a larger photo is decoded smaller and drawn at its own size; with it the photos are the movie's own, never in Assets (see DSL reference: Assets)
+  sounds?:     string;              // where the recorded instruments of music come from: a folder or URL holding catalog.json, gm/ and kits/ ('./sounds/', made by `npx pixi-effects sounds fetch <page.html>`, for a page that works offline); default the pixi-effects-sounds package on jsDelivr (see DSL reference: music, Recorded instruments)
   keepAwake?:  boolean;             // keep the screen on while the movie plays or exports (default true: the browser's Screen Wake Lock; a phone dims and locks the screen for a canvas otherwise); false never asks; nothing happens where the browser has no Screen Wake Lock
 }
 ```
@@ -5056,6 +5093,10 @@ import * as mb from 'mediabunny'; useMediabunny(mb);                      // the
 
 When it cannot be loaded, `render()` (or `init` with a video) rejects with `could not load mediabunny from …`, saying what to add; the next call tries again.
 
+#### Where the recorded instruments' player comes from: `useSpessasynth(source)`
+
+A score with [recorded instruments](dsl.md#music-written-as-text-music) (`sound: 'recorded'`, or an instrument such as `cello`) plays them with [spessasynth_core](https://github.com/spessasus/spessasynth_core) (Apache-2.0), fetched at `init` the first time a score uses a recording; a synthesised score never fetches it and needs no import map entry. With nothing said the bare name `'spessasynth_core'` is imported (the template maps it to `https://cdn.jsdelivr.net/npm/spessasynth_core@4.4.16/+esm`); `useSpessasynth()` takes a URL, a function that returns the module, or the module itself, as `useMediabunny()` does. The recordings themselves come from `init({ sounds })` or the `pixi-effects-sounds` package on jsDelivr. When either cannot be loaded, `init` rejects with a sentence that names the URL and the way out (`npx pixi-effects sounds fetch <page.html>` saves the recordings next to the page).
+
 ### Poster time: `movie.init({ poster })`, `movie.poster`, `movie.posterImage()`
 
 A movie can say which moment stands for it before it plays, the way `<video poster>` names a picture, except that here it is a **time**, so the picture comes from the same data and needs no separate image file:
@@ -5244,7 +5285,7 @@ const music = { bpm: 96, tracks: [{ inst: 'bass', notes: 'c2:2 g1:2' }], drums: 
 const env = await musicEnvelope(music, { frameRate: 30 });                                                     // BEFORE movie.init; async: the synthesiser is its own chunk
 ```
 
-The [audio-reactive](#audio-reactive-audioenvelope-react-bpmenvelope) envelope of an audio layer's [`music`](dsl.md#music-written-as-text-music): it renders the score and analyses that very sound, so `env.series` (`level`, `bass`, `mid`, `treble`, or your `bands`) follows the notes. `env.beats` are exact (the kick hits, or every beat when the score has no kick) and `env.bpm` is the starting tempo. Options are `audioEnvelope`'s (`frameRate`, `bands`, `beatBand`, `beatSensitivity`). Throws, saying why, when the score cannot play (for example no `bpm`). The envelope covers the music and its tail; when the layer starts at `at`, pass `at` to `react()`.
+The [audio-reactive](#audio-reactive-audioenvelope-react-bpmenvelope) envelope of an audio layer's [`music`](dsl.md#music-written-as-text-music): it renders the score and analyses that very sound, so `env.series` (`level`, `bass`, `mid`, `treble`, or your `bands`) follows the notes. `env.beats` are exact (the kick hits, or every beat when the score has no kick) and `env.bpm` is the starting tempo. Options are `audioEnvelope`'s (`frameRate`, `bands`, `beatBand`, `beatSensitivity`), and `sounds` (where recorded instruments come from, as in `movie.init({ sounds })`: they are fetched first). Throws, saying why, when the score cannot play (for example no `bpm`). The envelope covers the music and its tail; when the layer starts at `at`, pass `at` to `react()`.
 
 ### `musicEvents()`
 
@@ -5255,17 +5296,17 @@ ev.tracks[0].notes[0];                                  // { beat: 0, time: 0, d
 ev.drums[0];                                            // { kind: 'kick', hits: [{ beat, time, bar, beatInBar, velocity }, ...] }
 ```
 
-What a [`music`](dsl.md#music-written-as-text-music) score plays, as data: every note and chord with its `beat` and `time` (seconds from the start of the music, the tempo map applied: add the audio layer's `at` for movie time; swing and humanize are not applied), `duration`, `bar` and `beatInBar` (from `meter`, default 4), the audible `midi` pitches (`transpose` is in), the `name` **as the score wrote it** (a transposed score still says `Am7` while `midi` sounds a tone higher: caption from `midi` if you transpose), and every drum hit with the pattern repeated out. Also `bpm`, `meter`, `beats`, `bars`, `seconds` and per track `beats` / `bars`. Use it to make the picture follow the score: light the keys of the chord that sounds, caption its name, flash on the snare. A score that cannot play throws with the reason; warnings are logged as for the layer.
+What a [`music`](dsl.md#music-written-as-text-music) score plays, as data: every note and chord with its `beat` and `time` (seconds from the start of the music, the tempo map applied: add the audio layer's `at` for movie time; swing and humanize are not applied), `duration`, `bar` and `beatInBar` (from `meter`, default 4), the audible `midi` pitches (`transpose` is in), the `name` **as the score wrote it** (a transposed score still says `Am7` while `midi` sounds a tone higher: caption from `midi` if you transpose), and every drum hit with the pattern repeated out. Also `bpm`, `meter`, `beats`, `bars`, `seconds` and per track `beats` / `bars`, `sound` (`'synth'` or `'recorded'`) and `recording` (the General MIDI name it plays, or null). Use it to make the picture follow the score: light the keys of the chord that sounds, caption its name, flash on the snare. A score that cannot play throws with the reason; warnings are logged as for the layer.
 
 ### `musicBuffer()`
 
 ```ts
 import { musicBuffer } from 'pixi-effects';
-const buffer = await musicBuffer(music, { sampleRate: 44100, duration?, loop? });                    // an AudioBuffer (stereo)
+const buffer = await musicBuffer(music, { sampleRate: 44100, duration?, loop?, sounds? });           // an AudioBuffer (stereo)
 const src = audioContext.createBufferSource(); src.buffer = buffer; src.connect(audioContext.destination); src.start();
 ```
 
-The sound of [`music`](dsl.md#music-written-as-text-music) as a Web Audio buffer, for a page that plays tunes without a movie (a jingle on a button, your own player). `duration` (seconds) cuts it or, with `loop: true`, repeats it up to that length; the default is the music's length plus its tail. Warnings are printed like for an audio layer; it throws, saying why, when the score cannot play. Async: the synthesiser is its own chunk.
+The sound of [`music`](dsl.md#music-written-as-text-music) as a Web Audio buffer, for a page that plays tunes without a movie (a jingle on a button, your own player). `duration` (seconds) cuts it or, with `loop: true`, repeats it up to that length; the default is the music's length plus its tail. Warnings are printed like for an audio layer; it throws, saying why, when the score cannot play. Async: the synthesiser is its own chunk, and recorded instruments are fetched first (from `sounds`, a folder or URL as in `movie.init({ sounds })`, else jsDelivr).
 
 ### `movie.toggleMute(): boolean`
 
