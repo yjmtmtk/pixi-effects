@@ -706,12 +706,14 @@ interface SfxVoice
   to?: number
   wave: "saw" | "square" | "sine" | "triangle" | "noise"
 interface ShaderLayerSpec extends LayerCommon
-  fragment: string
+  fragment?: string
+  glsl?: string
   height?: string | number
   resolution?: number
   transparent?: boolean
   type: "shader"
   uniforms?: Record<string, string | number | number[]>
+  wgsl?: string
   width?: string | number
 type ShapeLayerSpec = | RectShapeSpec | CircleShapeSpec | EllipseShapeSpec | ArcShapeSpec | LineShapeSpec | PolygonShapeSpec | PathShapeSpec
 interface SlideTransition extends TransitionCommon
@@ -1083,7 +1085,7 @@ image layer: asset colorSpace scaleMode anchorX anchorY
 video layer: asset loop audio volume speed anchorX anchorY
 audio layer: volume asset loop sfx music speed
 composition layer: width height layers transitions speed clip use params frameRate loop markers
-shader layer: fragment uniforms width height resolution transparent
+shader layer: glsl wgsl fragment uniforms width height resolution transparent
 rect shape: shape fillGradient colorSpace strokeCap strokeJoin trimStart trimEnd trimEach width height cornerRadius anchorX anchorY
 circle shape: shape fillGradient colorSpace strokeCap strokeJoin trimStart trimEnd trimEach radius anchorX anchorY
 ellipse shape: shape fillGradient colorSpace strokeCap strokeJoin trimStart trimEnd trimEach radiusX radiusY anchorX anchorY

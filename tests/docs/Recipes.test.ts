@@ -109,7 +109,9 @@ describe('skills/pixi-effects/reference/recipes.md', () => {
       comp.bindTimeline(createTimeline({ paused: true }));
 
       // (GSAP's own "Invalid property" notes appear because the test env does not register PixiPlugin; only ours matter.)
-      expect(warn.mock.calls.map(c => String(c[0])).filter(m => m.startsWith('pixi-effects:'))).toEqual([]);
+      // the mocked PixiJS has no WebGPU renderer, so a wgsl layer says it needs one (the browser tests draw the recipe on WebGPU); every other warning counts
+      const needsGpu = (m: string) => /wgsl:/.test(r.code) && m.includes('WGSL needs WebGPU');
+      expect(warn.mock.calls.map(c => String(c[0])).filter(m => m.startsWith('pixi-effects:') && !needsGpu(m))).toEqual([]);
     });
   }
 });

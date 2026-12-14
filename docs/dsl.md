@@ -604,11 +604,11 @@ For rect / circle / ellipse, `anchorX` / `anchorY` (default `0.5` each; not avai
 
 ### `shader`
 
-A fragment shader as a layer: write a Shadertoy `mainImage` and it is drawn into a picture that is a layer like any other (it moves, fades, masks, filters, blends, goes into 2.5D and receives lights). Use it for what is drawn by a formula: flowing colour fields, plasma, noise, waves, patterns.
+A fragment shader as a layer: write a Shadertoy `mainImage` and it is drawn into a picture that is a layer like any other (it moves, fades, masks, filters, blends, goes into 2.5D and receives lights). Use it for what is drawn by a formula: flowing colour fields, plasma, noise, waves, patterns. Write it in **GLSL** (`glsl:`, works on every backend) or in **WGSL** (`wgsl:`, needs WebGPU; see [WGSL](#a-shader-in-wgsl) below).
 
 ```ts
 { type: 'shader', name: 'plasma',
-  fragment: `
+  glsl: `
     void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       vec2 uv = fragCoord / iResolution.xy;
       float v = sin(uv.x * 10.0 + iTime) + sin(uv.y * 8.0 - iTime * 1.3);
@@ -618,7 +618,7 @@ A fragment shader as a layer: write a Shadertoy `mainImage` and it is drawn into
   keyframes: [{ at: 0, to: { 'uniforms.speed': 3, 'uniforms.tint.2': 0.8 }, duration: 4 }] }
 ```
 
-Fields: `fragment` (the GLSL, required), `uniforms` (below), `width` / `height` (px, expressions allowed; default the composition's size), `resolution` (default 1; `0.5` draws a quarter of the pixels and scales up: the way out for a heavy shader), `transparent` (default `false`), and everything every layer has.
+Fields: `glsl` (the GLSL) or `wgsl` (the WGSL), exactly one of them, `uniforms` (below), `width` / `height` (px, expressions allowed; default the composition's size), `resolution` (default 1; `0.5` draws a quarter of the pixels and scales up: the way out for a heavy shader), `transparent` (default `false`), and everything every layer has. `fragment` is the old name of `glsl`: it still works in 1.x, is deprecated, and goes in 2.0.
 
 Rules:
 1. **Write `mainImage`** — `void mainImage(out vec4 fragColor, in vec2 fragCoord)`, GLSL ES 3.00. `fragCoord` is in the layer's pixels, origin at the **bottom left** (Shadertoy's convention). `iResolution` (a `vec3`: width, height, 1), **`iTime`** (the layer's own seconds, from 0 at its start; inside a time-remapped composition, that composition's clock) and `iFrame` (an `int`) are declared for you, and so is every name in `uniforms`. Do not write `#version`, `precision`, `main()`, `gl_FragColor` (write the colour into `fragColor`), `texture2D` (it is `texture`), `varying` or `attribute`: each warns with what to write.
@@ -630,6 +630,28 @@ Rules:
 7. **Deterministic, with one caveat**: a frame is a pure function of `iTime`, `iFrame` and the uniforms, so playback, seeking and export agree. Different GPUs can round differently, so an export from another machine can differ in the last bits.
 8. **Size and place**: with `width` / `height` smaller than the composition the layer's **top-left corner** sits at `initial.x` / `initial.y` (like an image; a shader layer has no anchor to set). **A mask or matte cuts the picture the shader drew over its whole size, it does not move it**: a ripple centred in the shader's own frame stays there, so to show the middle of a pattern through a disc at x = 410, put the pattern's centre at x = 410 (a `vec2` uniform: `uniforms: { centre: [410, 360] }`) or size and place the layer to match. With `resolution` below 1, `iResolution` and `fragCoord` are in the **scaled** buffer's pixels (half size at 0.5), so a pixel-unit uniform (a centre, a radius) must be multiplied by `resolution`; `fragCoord / iResolution.xy` needs no correction.
 9. **Cost** (a prototype measurement at 1080p, on one machine, an Apple M1 Pro; the released layer is not re-measured): a 160×90 shader with an 8-step loop, 20 layers, cost 11 ms (WebGPU) to 17 ms (WebGL) a frame more than 20 plain rectangles; one full-size 1920×1080 layer cost about 10 ms more. Every layer pays a fixed cost (about 0.5 to 0.85 ms), so use a few big shaders rather than many small ones, and `resolution` for heavy ones. All shader layers share **one** WebGL2 context (so there is no limit from the browser's number of contexts); a shader layer needs WebGL2 (without it the build warns and draws the checkerboard).
+
+#### A shader in WGSL
+
+The same layer written in WGSL, the language of WebGPU. Everything above holds (uniforms, keyframes, `resolution`, `transparent`, masks, 2.5D, the checkerboard and your line numbers on a compile error), with these differences:
+
+```ts
+{ type: 'shader', name: 'plasma',
+  wgsl: `
+    fn mainImage(fragCoord: vec2f) -> vec4f {
+      let uv = fragCoord / iResolution.xy;
+      let v = sin(uv.x * 10.0 + iTime) + sin(uv.y * 8.0 - iTime * 1.3);
+      return vec4f(mix(tint, vec3f(0.1, 0.0, 0.3), 0.5 + 0.25 * v), 1.0);
+    }`,
+  uniforms: { tint: '#ff8040', speed: 1 },                                   // usable as tint (a vec3f) and speed (an f32)
+  keyframes: [{ at: 0, to: { 'uniforms.speed': 3, 'uniforms.tint.2': 0.8 }, duration: 4 }] }
+```
+
+1. **Write `fn mainImage(fragCoord: vec2f) -> vec4f`** and return the colour. `fragCoord` is the same as in GLSL (the layer's pixels, origin at the bottom left). `iResolution` (`vec3f`), `iTime` (`f32`), `iFrame` (`i32`) and every name in `uniforms` (a number is an `f32`, 2 to 4 numbers a `vec2f` / `vec3f` / `vec4f`, a colour a `vec3f`) are there to read. Do not write `@fragment`, `@vertex`, `@group`, `@binding`, `var<uniform>` or a declaration of those names: the layer makes them, and each warns. Your own helper functions, `const`s and structs are fine.
+2. **It needs WebGPU.** pixi-effects draws with WebGPU where the browser has it and with WebGL where it does not; on WebGL a `wgsl` layer warns (write it as `glsl` to draw it there) and is the checkerboard. Write `glsl` when the movie must play everywhere; write `wgsl` when it is rendered where WebGPU is certain. It is drawn by the movie's own WebGPU renderer, not by a second context.
+3. **Loops**: `loop { }`, `while`, or a `for` whose bound is not a constant warn, as in GLSL.
+4. **Names the layer uses**: a uniform cannot be called `gfu`, `uTexture`, `uSampler`, `mainVertex`, `peShader` or `pePos`, nor a WGSL keyword or type (`loop`, `var`, `filter`, `f32`, `vec3f`, …); such a name warns with what was wrong.
+5. Code written as GLSL under `wgsl:` (or WGSL under `glsl:`) warns and names the right key.
 
 ### `canvas`
 

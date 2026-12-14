@@ -1461,7 +1461,7 @@ A shader is a layer drawn by a formula: write a Shadertoy `mainImage`. `iTime` i
 // @recipe shader-plasma
 return { duration: 6, layers: [
   { type: 'shader', name: 'plasma',
-    fragment: `
+    glsl: `
       void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         vec2 uv = fragCoord / iResolution.xy;
         float v = sin(uv.x * 9.0 + iTime * speed) + sin(uv.y * 7.0 - iTime * speed * 1.3) + sin((uv.x + uv.y) * 5.0 + iTime);
@@ -1471,6 +1471,29 @@ return { duration: 6, layers: [
     uniforms: { tint: '#ff7a3d', speed: 0.6 },
     keyframes: [{ at: 0, to: { 'uniforms.speed': 2, 'uniforms.tint.2': 0.9 }, duration: 6, ease: 'sine.inOut' }] },
   { type: 'text', text: 'PLASMA', style: { fontSize: 140, fill: '#ffffff', fontWeight: 'bold', letterSpacing: 12 }, initial: { x: 'GW/2', y: 'GH/2', anchorX: 0.5, anchorY: 0.5 } },
+] };
+```
+
+---
+
+## The same field in WGSL (a `wgsl` shader layer)
+
+Where the movie is drawn with WebGPU, a shader can be WGSL: `fn mainImage(fragCoord: vec2f) -> vec4f` returns the colour; `iResolution`, `iTime`, `iFrame` and the uniforms are there to read, as in GLSL. On WebGL (a browser without WebGPU) it warns and is a checkerboard, so write `glsl` when the movie must play everywhere.
+
+```js
+// @recipe shader-wgsl
+return { duration: 6, layers: [
+  { type: 'shader', name: 'plasma',
+    wgsl: `
+      fn mainImage(fragCoord: vec2f) -> vec4f {
+        let uv = fragCoord / iResolution.xy;
+        let v = sin(uv.x * 9.0 + iTime * speed) + sin(uv.y * 7.0 - iTime * speed * 1.3) + sin((uv.x + uv.y) * 5.0 + iTime);
+        let deep = vec3f(0.04, 0.02, 0.18);
+        return vec4f(mix(deep, tint, 0.5 + 0.25 * v), 1.0);
+      }`,
+    uniforms: { tint: '#ff7a3d', speed: 0.6 },
+    keyframes: [{ at: 0, to: { 'uniforms.speed': 2, 'uniforms.tint.2': 0.9 }, duration: 6, ease: 'sine.inOut' }] },
+  { type: 'text', text: 'WGSL', style: { fontSize: 140, fill: '#ffffff', fontWeight: 'bold', letterSpacing: 12 }, initial: { x: 'GW/2', y: 'GH/2', anchorX: 0.5, anchorY: 0.5 } },
 ] };
 ```
 

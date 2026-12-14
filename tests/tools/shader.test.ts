@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 
 // the first test of a file starts a browser tab and loads the page; under the whole suite's load that can pass the 5 s default
 vi.setConfig({ testTimeout: 60000 });
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -242,6 +242,19 @@ describe.skipIf(!chrome || !built || process.env.SKIP_BROWSER_TESTS)('a wgsl sha
       const o = await cdp.eval('orders([0, 7, 15, 22, 30, 38, 45, 52, 59])');
       expect(o.bwdMax).toBe(0); expect(o.jmpMax).toBe(0);
       expect(mine(await cdp.eval('__logs'))).toEqual([]);
+    });
+  });
+
+  it('the shader-wgsl recipe compiles with no warning and draws the picture of its GLSL twin, the shader-plasma recipe', async () => {
+    const md = readFileSync(join(root, 'skills/pixi-effects/reference/recipes.md'), 'utf8');
+    const shaderOf = (id: string) => (new Function(md.split(`// @recipe ${id}\n`)[1]!.split('```')[0]!)() as { layers: Array<Record<string, unknown>> }).layers[0]!;
+    await withGpu(async (cdp) => {
+      await mk(cdp, [shaderOf('shader-plasma')]);
+      const a = await cdp.eval('snap(40)');
+      await mk(cdp, [shaderOf('shader-wgsl')]);
+      const b = await cdp.eval('snap(40)');
+      expect(mine(await cdp.eval('__logs'))).toEqual([]);
+      expect(await cdp.eval(`diff(${JSON.stringify(a)}, ${JSON.stringify(b)})`)).toBeLessThanOrEqual(2);
     });
   });
 

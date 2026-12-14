@@ -5,6 +5,7 @@ Status: rewritten 2026-10-15, current release 1.8.1 (a keyframe value `'+20'` (n
 ## Planned for 2.0 (decided with the owner, 2026-11-22)
 
 - **Remove `Presenter`** (`pixi-effects/present`'s fullscreen talk mode: keys, page overview G, presenter view P) **and the Controller's Present button / `presentButton` option.** A deck stays: `deck()`, `stops`, the Controller playing stop to stop, `stopImages`, `inspectStops`, `exportPDF` and `render talk.pdf` are kept. Through 1.x it works as documented; the docs mark it deprecated and stop recommending it.
+- **Remove the shader layer's `fragment` key** (decided 2026-12-15, with the `glsl` / `wgsl` keys of 1.9.0): `glsl` is its name. Through 1.x `fragment` works as `glsl`, without a warning; the docs mark it deprecated.
 
 ## The gate every item passes
 

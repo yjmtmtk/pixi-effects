@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **A shader layer in WGSL: `wgsl: 'fn mainImage(fragCoord: vec2f) -> vec4f { … }'`.** The same layer as the GLSL one (`iResolution`, `iTime`, `iFrame` and the `uniforms` to read, keyframes on `'uniforms.speed'`, `resolution`, `transparent`, masks, 2.5D, a checkerboard and your own line numbers on a compile error), drawn by the movie's own WebGPU renderer: no second context and no copy back. It needs WebGPU: where the movie draws with WebGL it warns once (write it as `glsl` to draw it there) and is the checkerboard. The checks know WGSL: a missing or wrong `mainImage`, `@fragment` / `@group` / `var<uniform>` written by hand, a redeclared `iTime`, `loop` / `while` / a `for` with no constant bound, a uniform name WGSL cannot use, and GLSL written under `wgsl` (or WGSL under `glsl`) each warn with what to write. New recipe: `shader-wgsl`.
+- **`glsl` is the name of the GLSL code key.** `fragment` still works as before, with no warning, and is deprecated: it goes in 2.0. Writing two of `glsl`, `fragment` and `wgsl` warns and draws the checkerboard.
+
 ## 1.8.1
 
 - **A warning for `'+20'` in a keyframe.** A plus with no `=` is the number 20, not a move from where the layer is; in a keyframe's `to` / `from` / `set` it now says so and names the `'+=20'` to write (found while making the 1.8 promo, where `from: { y: '+20' }` silently placed text at y 20). Nothing is read differently.
