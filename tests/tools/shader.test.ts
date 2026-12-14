@@ -218,3 +218,128 @@ describe.skipIf(!chrome || !built || process.env.SKIP_BROWSER_TESTS).each([['the
     });
   }, 120000);
 });
+
+// ── WGSL: drawn by PixiJS's own WebGPU renderer ───────────────────────────────────────────────────────────────────────────────────────
+const WGRAD = 'fn mainImage(f: vec2f) -> vec4f { let uv = f / iResolution.xy; return vec4f(uv.x, uv.y, 0.5 + 0.5 * sin(iTime * 3.0), 1.0); }';
+const wsolid = (r: number, g: number, b: number, a = 1, extra: Record<string, unknown> = {}) => ({ type: 'shader', wgsl: `fn mainImage(f: vec2f) -> vec4f { return vec4f(${r.toFixed(3)}, ${g.toFixed(3)}, ${b.toFixed(3)}, ${a.toFixed(3)}); }`, ...extra });
+const gradAt = (x: number, y: number, t: number) => [(x + 0.5) / 320 * 255, (1 - (y + 0.5) / 180) * 255, (0.5 + 0.5 * Math.sin(t * 3)) * 255];
+
+describe.skipIf(!chrome || !built || process.env.SKIP_BROWSER_TESTS)('a wgsl shader layer on WebGPU, on a real browser', () => {
+  const withGpu = async <T,>(fn: (cdp: any) => Promise<T>) => open(async (cdp) => {
+    await mk(cdp, []);
+    expect(String(await cdp.eval('backend')).toLowerCase()).toContain('webgpu');
+    return fn(cdp);
+  });
+
+  it('a gradient of uv and iTime: the pixels are what the formula says (fragCoord from the bottom left, at pixel centres), every seek order agrees', async () => {
+    await withGpu(async (cdp) => {
+      await mk(cdp, [{ type: 'shader', wgsl: WGRAD }], { duration: 2 });
+      for (const [f, t] of [[0, 0], [15, 0.5], [45, 1.5]] as Array<[number, number]>) {
+        const u = await cdp.eval(`snap(${f})`);
+        near(await rgb(cdp, u, 80, 135), gradAt(80, 135, t), 3, `frame ${f}`);
+        near(await rgb(cdp, u, 300, 10), gradAt(300, 10, t), 3, `frame ${f}, top right`);
+      }
+      const o = await cdp.eval('orders([0, 7, 15, 22, 30, 38, 45, 52, 59])');
+      expect(o.bwdMax).toBe(0); expect(o.jmpMax).toBe(0);
+      expect(mine(await cdp.eval('__logs'))).toEqual([]);
+    });
+  });
+
+  it('glsl is the same GLSL layer as fragment, and the WGSL layer draws the picture the GLSL one draws', async () => {
+    await withGpu(async (cdp) => {
+      await mk(cdp, [{ type: 'shader', glsl: GRAD }]);
+      const a = await cdp.eval('snap(15)');
+      await mk(cdp, [{ type: 'shader', wgsl: WGRAD }]);
+      const b = await cdp.eval('snap(15)');
+      expect(await cdp.eval(`diff(${JSON.stringify(a)}, ${JSON.stringify(b)})`)).toBeLessThanOrEqual(2);
+      expect(mine(await cdp.eval('__logs'))).toEqual([]);
+    });
+  });
+
+  it('a compile error warns with the author\'s line number, and the layer is a checkerboard', async () => {
+    await withGpu(async (cdp) => {
+      await mk(cdp, [{ type: 'shader', wgsl: 'fn mainImage(f: vec2f) -> vec4f {\n  return vec4f(undefinedThing, 0.0, 0.0, 1.0);\n}' }]);
+      const logs = mine(await cdp.eval('__logs'));
+      expect(logs.some(l => /did not compile/.test(l) && /line 2:/.test(l)), JSON.stringify(logs)).toBe(true);
+      const u = await cdp.eval('snap(0)');
+      near(await rgb(cdp, u, 10, 10), [0x22, 0, 0x22], 2, 'dark square'); near(await rgb(cdp, u, 40, 10), [255, 0, 255], 2, 'magenta square');
+    });
+  });
+
+  it('sizes, places and transparency: a small layer at x, y; a transparent one blends over what is behind it', async () => {
+    await withGpu(async (cdp) => {
+      await mk(cdp, [
+        { type: 'shape', shape: 'rect', width: 320, height: 180, anchorX: 0, anchorY: 0, initial: { x: 0, y: 0, fill: '#00ff00' } },
+        wsolid(1, 0, 0, 1, { width: 100, height: 100, initial: { x: 10, y: 10 } }),
+        wsolid(0, 0, 1, 0.5, { transparent: true, width: 120, height: 60, initial: { x: 150, y: 100 } }),
+      ]);
+      const u = await cdp.eval('snap(0)');
+      near(await rgb(cdp, u, 50, 50), [255, 0, 0], 2, 'the red layer');
+      near(await rgb(cdp, u, 200, 120), [0, 128, 128], 3, 'half blue over green');
+      near(await rgb(cdp, u, 300, 20), [0, 255, 0], 2, 'the backdrop');
+    });
+  });
+
+  it('uniforms move with keyframes: a number, a component of a vector, a component of a colour; every seek order agrees', async () => {
+    await withGpu(async (cdp) => {
+      await mk(cdp, [{ type: 'shader', wgsl: 'fn mainImage(f: vec2f) -> vec4f { return vec4f(speed, pos.y, tint.z, 1.0); }', uniforms: { speed: 0, pos: [0, 0], tint: '#ff0000' },
+        keyframes: [{ at: 0, to: { 'uniforms.speed': 1, 'uniforms.pos.1': 1, 'uniforms.tint.2': 1 }, duration: 2, ease: 'none' }] }], { duration: 2 });
+      near(await rgb(cdp, await cdp.eval('snap(0)'), 100, 100), [0, 0, 0], 2, 'start');
+      near(await rgb(cdp, await cdp.eval('snap(30)'), 100, 100), [127.5, 127.5, 127.5], 3, 'halfway');
+      const o = await cdp.eval('orders([0, 10, 20, 30, 40, 50, 59])');
+      expect(o.bwdMax).toBe(0); expect(o.jmpMax).toBe(0);
+      expect(mine(await cdp.eval('__logs'))).toEqual([]);
+    });
+  });
+
+  it('fragCoord is the layer\'s own pixels: resolution 0.5 and a parent scaled to half give the same gradient, a frame at iFrame', async () => {
+    await withGpu(async (cdp) => {
+      await mk(cdp, [{ type: 'shader', wgsl: WGRAD, resolution: 0.5 }]);
+      near(await rgb(cdp, await cdp.eval('snap(0)'), 80, 135), gradAt(80, 135, 0), 5, 'half resolution');
+      await mk(cdp, [{ type: 'composition', width: 320, height: 180, initial: { x: 0, y: 0, scale: 0.5 }, layers: [{ type: 'shader', wgsl: WGRAD }] }]);
+      near(await rgb(cdp, await cdp.eval('snap(0)'), 40, 67), gradAt(80, 135, 0), 5, 'a parent at scale 0.5');
+      await mk(cdp, [{ type: 'shader', wgsl: 'fn mainImage(f: vec2f) -> vec4f { return vec4f(f32(iFrame) / 60.0, 0.0, 0.0, 1.0); }' }], { duration: 2 });
+      near(await rgb(cdp, await cdp.eval('snap(30)'), 100, 100), [127.5, 0, 0], 3, 'iFrame 30');
+    });
+  });
+
+  it('a mask cuts it, it can be threeD and a mask itself, a filter works on it', async () => {
+    await withGpu(async (cdp) => {
+      await mk(cdp, [backdropOf('#00ff00'), wsolid(1, 0, 0, 1, { mask: { type: 'shape', shape: 'circle', radius: 40, initial: { x: 160, y: 90, fill: '#ffffff' } } })]);
+      let u = await cdp.eval('snap(0)');
+      near(await rgb(cdp, u, 160, 90), [255, 0, 0], 2, 'inside the mask'); near(await rgb(cdp, u, 10, 10), [0, 255, 0], 2, 'outside the mask');
+      await mk(cdp, [backdropOf('#000000'), wsolid(1, 0, 0, 1, { threeD: true, width: 160, height: 90, initial: { x: 160, y: 90, rotationY: 50, pivotX: 80, pivotY: 45 } })]);
+      near(await rgb(cdp, await cdp.eval('snap(0)'), 160, 90), [255, 0, 0], 2, 'threeD, tilted');
+      const disc = 'fn mainImage(f: vec2f) -> vec4f { return vec4f(1.0, 1.0, 1.0, select(0.0, 1.0, length(f - vec2f(160.0, 90.0)) < 40.0)); }';
+      await mk(cdp, [backdropOf('#00ff00'), { type: 'shape', shape: 'rect', width: 320, height: 180, anchorX: 0, anchorY: 0, initial: { x: 0, y: 0, fill: '#ff0000' }, mask: { type: 'shader', transparent: true, wgsl: disc } }]);
+      u = await cdp.eval('snap(0)');
+      near(await rgb(cdp, u, 160, 90), [255, 0, 0], 2, 'inside the wgsl mask'); near(await rgb(cdp, u, 160, 40), [0, 255, 0], 2, 'outside the wgsl mask');
+      await mk(cdp, [wsolid(1, 0, 0, 1, { filters: [{ type: 'colorMatrix', matrix: [-1, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 1, 0] }] })]);
+      near(await rgb(cdp, await cdp.eval('snap(0)'), 100, 100), [0, 255, 255], 3, 'a colour matrix on it');
+      expect(mine(await cdp.eval('__logs'))).toEqual([]);
+    });
+  });
+
+  it('building again and again keeps it working; destroying the movie says nothing; it exports to an mp4', async () => {
+    await withGpu(async (cdp) => {
+      for (let i = 0; i < 4; i++) await mk(cdp, [{ type: 'shader', wgsl: WGRAD }], { duration: 1 });
+      near(await rgb(cdp, await cdp.eval('snap(0)'), 80, 135), gradAt(80, 135, 0), 3, 'after four rebuilds');
+      expect(mine(await cdp.eval('__logs'))).toEqual([]);
+      expect(await cdp.eval('renderBlob()')).toBeGreaterThan(2000);
+      expect((await cdp.eval('destroyMovie()')).filter((l: string) => l.includes('pixi-effects'))).toEqual([]);
+    });
+  }, 120000);
+});
+
+describe.skipIf(!chrome || !built || process.env.SKIP_BROWSER_TESTS)('a wgsl shader layer where there is no WebGPU', () => {
+  it('says once that WGSL needs WebGPU and to write glsl, and draws a checkerboard', async () => {
+    await open(async (cdp) => {
+      await mk(cdp, [{ type: 'shader', wgsl: WGRAD }]);
+      const logs: string[] = (await cdp.eval('__logs')).filter((l: string) => l.includes('pixi-effects:'));   // mine() leaves out lines that name WebGPU
+      expect(logs.filter(l => /WGSL needs WebGPU/.test(l) && /glsl:/.test(l)), JSON.stringify(logs)).toHaveLength(1);
+      const u = await cdp.eval('snap(0)');
+      near(await rgb(cdp, u, 10, 10), [0x22, 0, 0x22], 2, 'dark square'); near(await rgb(cdp, u, 40, 10), [255, 0, 255], 2, 'magenta square');
+    }, '?backend=webgl');
+  });
+});
+const backdropOf = (color: string) => ({ type: 'shape', shape: 'rect', width: 320, height: 180, anchorX: 0, anchorY: 0, initial: { x: 0, y: 0, fill: color } });

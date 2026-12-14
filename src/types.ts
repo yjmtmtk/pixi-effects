@@ -652,8 +652,12 @@ export interface LightLayerSpec extends LayerCommon {
  */
 export interface ShaderLayerSpec extends LayerCommon {
   type: 'shader';
-  /** A Shadertoy fragment shader: write `void mainImage(out vec4 fragColor, in vec2 fragCoord)` (GLSL ES 3.00). `iResolution`, `iTime` (this layer's own seconds) and `iFrame` are declared for you, and so is every name in `uniforms`. */
-  fragment: string;
+  /** A Shadertoy fragment shader in GLSL: write `void mainImage(out vec4 fragColor, in vec2 fragCoord)` (GLSL ES 3.00). `iResolution`, `iTime` (this layer's own seconds) and `iFrame` are declared for you, and so is every name in `uniforms`. Write one of `glsl` and `wgsl`. */
+  glsl?: string;
+  /** The same shader in WGSL, drawn by PixiJS's WebGPU renderer (on WebGL it warns and is a checkerboard; a render without a browser has only this one): write `fn mainImage(fragCoord: vec2f) -> vec4f`. The same names are declared for you (`iResolution` vec3f, `iTime` f32, `iFrame` i32, the uniforms as f32 / vec2f / vec3f / vec4f). */
+  wgsl?: string;
+  /** @deprecated The old name of `glsl`: it works the same in every 1.x release and is removed in 2.0. */
+  fragment?: string;
   /** Numbers (`float`), arrays of 2–4 numbers (`vec2` … `vec4`) and colours (`'#ff8040'` → `vec3`), animated with keyframes as `'uniforms.speed'` (a component of a vector or a colour: `'uniforms.tint.0'`). */
   uniforms?: Record<string, number | number[] | string>;
   /** Layer size in px (expressions allowed). Default: the composition's size. */

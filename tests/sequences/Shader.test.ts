@@ -99,6 +99,24 @@ describe('the shader layer', () => {
     expect(gl.count('deleteProgram')).toBeGreaterThanOrEqual(1);
   });
 
+  it('the glsl key is the same layer as fragment: one program from the wrapped source', async () => {
+    const gl = fakeGl(); installCanvas(gl);
+    await build([{ type: 'shader', name: 's', glsl: GOOD, uniforms: { speed: 0.5 } }]);
+    expect(gl.count('createProgram')).toBe(1);
+    expect(gl.last('shaderSource')![1] as string).toContain('#line 1\nvoid mainImage');
+  });
+
+  it('a wgsl layer where the movie has no WebGPU renderer says once to write glsl, never asks for WebGL2, and draws a checkerboard', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const gl = fakeGl(); const c2 = fake2d(); const spy = installCanvas(gl, c2);
+    const comp = await build([{ type: 'shader', name: 'w', wgsl: 'fn mainImage(fragCoord: vec2f) -> vec4f { return vec4f(fragCoord / iResolution.xy, 0.0, 1.0); }' }]);
+    await layer(comp, 'w').awaitFrameAt(1);
+    await layer(comp, 'w').awaitFrameAt(2);
+    expect(warn.mock.calls.map(c => String(c[0])).filter(m => m.includes('WGSL needs WebGPU') && m.includes('glsl:'))).toHaveLength(1);
+    expect(spy.mock.calls.filter(c => c[0] === 'webgl2')).toHaveLength(0);
+    expect(c2.calls.filter(c => c[0] === 'fillRect').length).toBeGreaterThan(4);
+  });
+
   it('a shader written wrong in a way that is only visible in the text still builds (the warnings are the static ones)', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const gl = fakeGl(); installCanvas(gl);
