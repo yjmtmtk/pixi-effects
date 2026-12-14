@@ -6,7 +6,8 @@
 // Needs ffmpeg (libvorbis). PE_SOUNDS_SOURCE=<a .sf2/.sf3> uses that file instead of downloading (the tests use a tiny bank).
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import * as spessasynth from 'spessasynth_core';
 import { AudioFiles, BasicSoundBank, SoundBankLoader, type BasicPreset } from 'spessasynth_core';
@@ -20,6 +21,9 @@ import { RecordedTrack } from '../src/audio/music/recorded';
 const SOURCE_URL = 'https://github.com/mrbumpy409/GeneralUser-GS/raw/97049183643d5fc5a9322a69c5b09efb667c6c3a/GeneralUser-GS.sf2';
 const SOURCE_SHA256 = '9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe';
 const SR = 48000;
+/** Where ffmpeg reads and writes one sample at a time. */
+const scratch = mkdtempSync(join(tmpdir(), 'pe-sounds-build-'));
+process.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
 const FAMILY_REFERENCE: Record<RecordingFamily, InstrumentName> = { keyboard: 'piano', guitar: 'guitar', bass: 'bass', strings: 'strings', wind: 'flute', brass: 'brass', other: 'piano' };
 
 interface Entry { file: string; program: number; bytes: number; gain: number }
@@ -79,10 +83,12 @@ function cut(bytes: Uint8Array, program: number, kit: boolean): Uint8Array | nul
   for (const s of bank.samples) {
     if (s.sampleRate === 0 || s.sampleLength < 2 || AudioFiles.isCompressed(s.getRawData())) continue;   // already Ogg (an SF3 source): kept as it is
     const pcm = s.getAudioData();
-    const ogg = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'f32le', '-ar', String(s.sampleRate), '-ac', '1', '-i', 'pipe:0',
-      '-c:a', 'libvorbis', '-q:a', quality, '-fflags', '+bitexact', '-flags:a', '+bitexact', '-f', 'ogg', 'pipe:1'],
-    { input: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength), maxBuffer: 1 << 28 });
-    s.setRawData(new Uint8Array(ogg), s.sampleLength);
+    // through files, not pipes: fed through stdin, ffmpeg sometimes waited for ever on a sample (the first full builds hung there)
+    const raw = join(scratch, 'in.f32'), ogg = join(scratch, 'out.ogg');
+    writeFileSync(raw, Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+    execFileSync('ffmpeg', ['-nostdin', '-y', '-loglevel', 'error', '-f', 'f32le', '-ar', String(s.sampleRate), '-ac', '1', '-i', raw,
+      '-c:a', 'libvorbis', '-q:a', quality, '-fflags', '+bitexact', '-flags:a', '+bitexact', '-f', 'ogg', ogg], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 120_000 });
+    s.setRawData(new Uint8Array(readFileSync(ogg)), s.sampleLength);
   }
   return new Uint8Array(bank.writeSF3());
 }
