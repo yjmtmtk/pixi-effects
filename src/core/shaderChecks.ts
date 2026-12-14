@@ -98,11 +98,20 @@ const stripComments = (code: string): string => code.replace(/\/\*[\s\S]*?\*\//g
 /** What is wrong with a shader layer as written (static: nothing is compiled here). */
 export function shaderProblems(spec: LayerSpec): string[] {
   const out: string[] = [];
-  const raw = spec as unknown as { fragment?: unknown; uniforms?: unknown; resolution?: unknown; transparent?: unknown };
-  if (typeof raw.fragment !== 'string' || raw.fragment.trim() === '') {
-    out.push('fragment is the GLSL of the shader: write { type: \'shader\', fragment: \'void mainImage(out vec4 fragColor, in vec2 fragCoord) { fragColor = vec4(fragCoord / iResolution.xy, 0.0, 1.0); }\' }');
+  const raw = spec as unknown as { glsl?: unknown; fragment?: unknown; wgsl?: unknown; uniforms?: unknown; resolution?: unknown; transparent?: unknown };
+  const given = CODE_KEYS.filter(k => raw[k] !== undefined);
+  const picked = shaderCode(spec);
+  if (given.length > 1) {
+    out.push(`write only one of glsl, fragment and wgsl (this layer has ${given.join(' and ')}): glsl for GLSL (fragment is its old name), wgsl for WGSL; the layer is drawn as a checkerboard`);
+  } else if (!picked) {
+    out.push('the shader\'s code is missing: write { type: \'shader\', glsl: \'void mainImage(out vec4 fragColor, in vec2 fragCoord) { fragColor = vec4(fragCoord / iResolution.xy, 0.0, 1.0); }\' } ' +
+      'or, for WebGPU, { type: \'shader\', wgsl: \'fn mainImage(fragCoord: vec2f) -> vec4f { return vec4f(fragCoord / iResolution.xy, 0.0, 1.0); }\' }');
+  } else if (picked.lang === 'wgsl') {
+    out.push(...wgslProblems(picked.code));
+  } else if (/\bfn\s+mainImage\s*\(/.test(stripComments(picked.code))) {
+    out.push(`this is WGSL (fn mainImage): write it as wgsl: '…' instead of ${given[0]}: '…'`);
   } else {
-    const code = stripComments(raw.fragment);
+    const code = stripComments(picked.code);
     if (!/\bvoid\s+mainImage\s*\(/.test(code)) {
       out.push('there is no mainImage: write void mainImage(out vec4 fragColor, in vec2 fragCoord) { … } (Shadertoy style; the layer calls it for every pixel)' +
         (/\bvoid\s+main\s*\(/.test(code) ? ' and not main()' : ''));
@@ -138,12 +147,16 @@ export function shaderProblems(spec: LayerSpec): string[] {
       }
     }
   }
+  const ident = picked?.lang === 'wgsl' ? isWgslIdent : isIdent;
+  const lang = picked?.lang === 'wgsl' ? 'WGSL' : 'GLSL';
   if (raw.uniforms !== undefined) {
     if (raw.uniforms === null || typeof raw.uniforms !== 'object' || Array.isArray(raw.uniforms)) {
       out.push('uniforms is an object of names to values: { speed: 1, tint: \'#ff8040\', pos: [0.5, 0.5] }');
     } else {
       for (const [name, v] of Object.entries(raw.uniforms as Record<string, unknown>)) {
-        if (!isIdent(name)) out.push(`uniform "${name}" is not a name GLSL can use (letters, digits and _, not starting with a digit; not a GLSL keyword or reserved word such as sample, smooth, filter, input; not iResolution / iTime / iFrame)`);
+        if (!ident(name)) out.push(lang === 'GLSL'
+          ? `uniform "${name}" is not a name GLSL can use (letters, digits and _, not starting with a digit; not a GLSL keyword or reserved word such as sample, smooth, filter, input; not iResolution / iTime / iFrame)`
+          : `uniform "${name}" is not a name WGSL can use here (letters, digits and _, not starting with a digit or __; not a WGSL keyword, reserved word or type such as loop, var, filter, f32, vec3f; not iResolution / iTime / iFrame or a name the layer uses: ${WGSL_INTERNAL.join(', ')})`);
         else if (uniformType(v) === null) out.push(`uniform "${name}": ${JSON.stringify(v)} is not a number, 2 to 4 numbers or a '#rrggbb' colour`);
       }
     }
@@ -152,5 +165,133 @@ export function shaderProblems(spec: LayerSpec): string[] {
     out.push(`resolution ${JSON.stringify(raw.resolution)} is not a number above 0 and at most 2 (0.5 draws a quarter of the pixels and scales up); 1 is used`);
   }
   if (raw.transparent !== undefined && typeof raw.transparent !== 'boolean') out.push('transparent is true or false (true uses the shader\'s alpha; the default draws opaque)');
+  return out;
+}
+
+// ---------------------------------------------------------------- the language, and WGSL
+
+const CODE_KEYS = ['glsl', 'fragment', 'wgsl'] as const;
+
+/** The code of a shader layer and its language: `glsl` (or its old name `fragment`) is GLSL, `wgsl` is WGSL. Null when none or more than one is given. */
+export function shaderCode(spec: LayerSpec): { lang: 'glsl' | 'wgsl'; code: string } | null {
+  const raw = spec as unknown as Record<string, unknown>;
+  const given = CODE_KEYS.filter(k => raw[k] !== undefined);
+  if (given.length !== 1) return null;
+  const code = raw[given[0]!];
+  if (typeof code !== 'string' || code.trim() === '') return null;
+  return { lang: given[0] === 'wgsl' ? 'wgsl' : 'glsl', code };
+}
+
+/** Names the generated WGSL uses: a uniform of one of these names would clash. */
+export const WGSL_INTERNAL = ['peShader', 'PeShader', 'pePos', 'pe_main', 'gfu', 'uTexture', 'uSampler', 'GlobalFilterUniforms', 'VSOutput', 'mainVertex', 'filterVertexPosition', 'filterTextureCoord', 'mainImage'] as const;
+const WGSL_RESERVED = new Set(`alias break case const const_assert continue continuing default diagnostic discard else enable false fn for if let loop override requires return struct switch true var while
+  NULL Self abstract active alignas alignof as asm asm_fragment async attribute auto await become binding_array cast catch class co_await co_return co_yield coherent column_major common compile
+  compile_fragment concept const_cast consteval constexpr constinit crate debugger decltype delete demote demote_to_helper do dynamic_cast enum explicit export extends extern external fallthrough
+  filter final finally friend from fxgroup get goto groupshared highp impl implements import inline instanceof interface layout lowp macro macro_rules match mediump meta mod module move mut mutable
+  namespace new nil noexcept noinline nointerpolation noperspective null nullptr of operator package packoffset partition pass patch pixelfragment precise precision premerge priv protected pub public
+  readonly ref regardless register reinterpret_cast require resource restrict self set shared sizeof smooth snorm static static_assert static_cast std subroutine super target template this thread_local
+  throw trait try type typedef typeid typename typeof union unless unorm unsafe unsized use using varying virtual volatile wgsl where with writeonly yield
+  bool f16 f32 i32 u32 vec2 vec3 vec4 mat2x2 mat2x3 mat2x4 mat3x2 mat3x3 mat3x4 mat4x2 mat4x3 mat4x4 vec2f vec3f vec4f vec2i vec3i vec4i vec2u vec3u vec4u vec2h vec3h vec4h
+  mat2x2f mat2x3f mat2x4f mat3x2f mat3x3f mat3x4f mat4x2f mat4x3f mat4x4f array atomic ptr sampler sampler_comparison texture_2d texture_3d texture_cube`.split(/\s+/));
+const isWgslIdent = (name: string): boolean =>
+  IDENT.test(name) && name !== '_' && !name.startsWith('__') && !WGSL_RESERVED.has(name) && !(SHADER_BUILTINS as readonly string[]).includes(name) && !(WGSL_INTERNAL as readonly string[]).includes(name);
+
+const WGSL_TYPE: Record<UniformKind, string> = { float: 'f32', vec2: 'vec2<f32>', vec3: 'vec3<f32>', vec4: 'vec4<f32>' };
+
+/** The uniforms the WGSL layer declares, in order (a name WGSL does not allow, or a value that is not a uniform, is left out). */
+export function wgslUniforms(uniforms: Record<string, unknown>): Array<{ name: string; kind: UniformKind; type: string }> {
+  const out: Array<{ name: string; kind: UniformKind; type: string }> = [];
+  for (const [name, v] of Object.entries(uniforms ?? {})) {
+    const kind = uniformType(v);
+    if (kind && isWgslIdent(name)) out.push({ name, kind, type: WGSL_TYPE[kind] });
+  }
+  return out;
+}
+
+// the filter's own header: the global filter uniforms and the input texture PixiJS binds (unused), and its vertex stage
+const WGSL_FILTER_HEAD = `struct GlobalFilterUniforms {
+  uInputSize: vec4<f32>, uInputPixel: vec4<f32>, uInputClamp: vec4<f32>, uOutputFrame: vec4<f32>, uGlobalFrame: vec4<f32>, uOutputTexture: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> gfu: GlobalFilterUniforms;
+@group(0) @binding(1) var uTexture: texture_2d<f32>;
+@group(0) @binding(2) var uSampler: sampler;
+struct VSOutput { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, };
+fn filterVertexPosition(aPosition: vec2<f32>) -> vec4<f32> {
+  var position = aPosition * gfu.uOutputFrame.zw + gfu.uOutputFrame.xy;
+  position.x = position.x * (2.0 / gfu.uOutputTexture.x) - 1.0;
+  position.y = position.y * (2.0 * gfu.uOutputTexture.z / gfu.uOutputTexture.y) - gfu.uOutputTexture.z;
+  return vec4<f32>(position, 0.0, 1.0);
+}
+fn filterTextureCoord(aPosition: vec2<f32>) -> vec2<f32> { return aPosition * (gfu.uOutputFrame.zw * gfu.uInputSize.zw); }
+@vertex
+fn mainVertex(@location(0) aPosition: vec2<f32>) -> VSOutput { return VSOutput(filterVertexPosition(aPosition), filterTextureCoord(aPosition)); }
+`;
+
+/**
+ * The whole WGSL module: the filter's header, the built-ins and the uniforms (a struct PixiJS fills, copied into private variables of the
+ * same names, so the author writes iTime and speed as in GLSL), the author's code, then the entry point that calls mainImage with fragCoord
+ * in the layer's pixels from the bottom left. `userLine` is the line (1-based) where the author's first line sits.
+ */
+export function wrapWgsl(user: string, uniforms: Record<string, unknown>, transparent: boolean): { source: string; userLine: number } {
+  const us = wgslUniforms(uniforms);
+  const fields = [['iResolution', 'vec3<f32>'], ['iTime', 'f32'], ['iFrame', 'i32'], ...us.map(u => [u.name, u.type])];
+  const head = WGSL_FILTER_HEAD +
+    `struct PeShader { ${fields.map(([n, t]) => `${n}: ${t},`).join(' ')} };\n` +
+    '@group(1) @binding(0) var<uniform> peShader: PeShader;\n' +
+    fields.map(([n, t]) => `var<private> ${n}: ${t};`).join('\n') + '\n';
+  const foot = `
+@fragment
+fn pe_main(@builtin(position) pePos: vec4<f32>) -> @location(0) vec4<f32> {
+  ${fields.map(([n]) => `${n} = peShader.${n};`).join(' ')}
+  let c = mainImage(vec2<f32>(pePos.x, iResolution.y - pePos.y));
+  return ${transparent ? 'vec4<f32>(c.rgb * c.a, c.a)' : 'vec4<f32>(c.rgb, 1.0)'};
+}
+`;
+  return { source: head + user + '\n' + foot, userLine: head.split('\n').length };
+}
+
+/** WebGPU compilation messages as short sentences with the author's line numbers (errors only). */
+export function wgslErrors(messages: ReadonlyArray<{ lineNum: number; message: string; type: string }>, userLine: number, userLines: number): string[] {
+  const out: string[] = [];
+  for (const m of messages) {
+    if (m.type !== 'error') continue;
+    if (!m.lineNum) { out.push(m.message); continue; }
+    const n = m.lineNum - userLine + 1;
+    if (n < 1) out.push(`in the declarations made from your uniforms: ${m.message} (a uniform name WGSL does not allow?)`);
+    else if (n > userLines) out.push(`in the entry point made for you, which calls mainImage: ${m.message} (write fn mainImage(fragCoord: vec2f) -> vec4f)`);
+    else out.push(`line ${n}: ${m.message}`);
+  }
+  return out;
+}
+
+function wgslProblems(raw: string): string[] {
+  const out: string[] = [];
+  const code = stripComments(raw);
+  if (/\bvoid\s+mainImage\s*\(/.test(code)) return [`this is GLSL (void mainImage): write it as glsl: '…' instead of wgsl: '…'`];
+  if (!/\bfn\s+mainImage\s*\(/.test(code)) {
+    out.push('there is no mainImage: write fn mainImage(fragCoord: vec2f) -> vec4f { … } (the layer calls it for every pixel and draws the colour it returns)');
+  } else if (!/\bfn\s+mainImage\s*\(\s*\w+\s*:\s*vec2(?:f|<\s*f32\s*>)\s*,?\s*\)\s*->\s*vec4(?:f|<\s*f32\s*>)/.test(code)) {
+    out.push('the signature of mainImage must be fn mainImage(fragCoord: vec2f) -> vec4f: one vec2f, the position in the layer\'s pixels from the bottom left, and the colour returned');
+  }
+  if (/@(?:fragment|vertex|compute)\b/.test(code)) out.push('the @fragment entry point is written for you (it calls your mainImage): remove your @fragment / @vertex functions');
+  if (/@group\s*\(|@binding\s*\(|var\s*<\s*uniform\b/.test(code)) out.push('bindings are made for you: declare values in uniforms (they are named the same in the code) and remove @group / @binding / var<uniform>');
+  for (const b of SHADER_BUILTINS) {
+    if (new RegExp(`\\b(?:var|let|const|override)(?:\\s*<[^>]*>)?\\s+${b}\\b`).test(code)) out.push(`${b} is declared for you: remove your declaration of ${b}`);
+  }
+  const missing = SHADER_MISSING.filter(n => new RegExp(`\\b${n}\\b`).test(code));
+  if (missing.length) out.push(`${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} not provided in this version (the shader has iResolution, iTime, iFrame and your uniforms); the shader will not compile`);
+  if (/\bloop\s*\{/.test(code)) out.push('a loop { } may never end and a GPU cannot be stopped: use a for loop with a constant bound');
+  if (/\bwhile\b/.test(code)) out.push('a while loop may never end and a GPU cannot be stopped: use a for loop with a constant bound');
+  const consts = new Set([...code.matchAll(/\bconst\s+(\w+)/g)].map(m => m[1]!));
+  const constant = (expr: string): boolean => {
+    const rest = expr.replace(/0[xX][0-9a-fA-F]+[iu]?|\d+\.?\d*(?:[eE][-+]?\d+)?[iufh]?|\.\d+(?:[eE][-+]?\d+)?[fh]?|[A-Za-z_]\w*/g, t => (/^[A-Za-z_]/.test(t) && !consts.has(t) ? '?' : ''));
+    return /^[\s+\-*/%()]*$/.test(rest);
+  };
+  for (const m of code.matchAll(/\bfor\s*\(\s*(?:var|let)\s+\w+(?:\s*:\s*\w+)?\s*=\s*[^;]+;\s*\w+\s*(?:<=|>=|<|>|!=)\s*([^;]+?)\s*;/g)) {
+    const bound = m[1]!;
+    const ands = bound.split('&&'), ors = bound.split('||');
+    const ok = ors.length > 1 ? ors.every(part => constant(part.split('&&')[0]!.replace(/<.*$/, ''))) : ands.length > 1 ? ands.some(constant) || constant(ands[0]!) : constant(bound);
+    if (!ok) { out.push(`a for loop with the bound "${bound}" may run for ever: use a constant bound (a number or a const) and break out early`); break; }
+  }
   return out;
 }
