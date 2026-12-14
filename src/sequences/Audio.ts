@@ -103,7 +103,7 @@ export class AudioSequence extends Sequence {
     this.duration = length;
     const loop = !!spec.loop;
     this._source = 'music';
-    this._music = summarizeMusic(music);
+    this._music = { ...summarizeMusic(music), ...(rec ? { downloads: { base: rec.base, files: rec.sizes } } : {}) };
     this._synth = { key: musicKey(music, length, loop, rec?.version), render: sr => renderMusic(music, sr, length, loop, rec), renderAsync: (sr, pace) => renderMusicAsync(music, sr, length, loop, rec, pace) };
   }
 

@@ -28,6 +28,10 @@ export interface RecordingEntry {
 export interface Recordings {
   /** The `pixi-effects-sounds` version they came from (part of the render cache key). */
   version: string;
+  /** The folder or URL they came from (with a closing `/`). */
+  base: string;
+  /** The size of each file in bytes, by name (what the page downloads: `check` reads it back). */
+  sizes: Record<string, number>;
   get(name: string): RecordingEntry;
 }
 
@@ -64,14 +68,16 @@ function once<T>(cache: Map<string, Promise<T>>, key: string, make: () => Promis
  * `catalog.json`, `gm/` and `kits/`), each file once per base. Rejects with a sentence when one cannot load. An empty list loads nothing.
  */
 export async function loadRecordings(names: string[], base: string = DEFAULT_SOUNDS): Promise<Recordings> {
-  if (names.length === 0) return { version: '', get: (name) => { throw new Error(`pixi-effects: the recording "${name}" was not loaded`); } };
+  if (names.length === 0) return { version: '', base: '', sizes: {}, get: (name) => { throw new Error(`pixi-effects: the recording "${name}" was not loaded`); } };
   const root = base.endsWith('/') ? base : `${base}/`;
   const player = await loadPlayer();
   const catalog = await once(catalogs, root, async () => (await (await fetchOk(`${root}catalog.json`, names[0]!)).json()) as SoundsCatalog);
   const got = new Map<string, RecordingEntry>();
+  const sizes: Record<string, number> = {};
   await Promise.all(names.map(async (name) => {
     const kit = Object.prototype.hasOwnProperty.call(catalog.kits, name);
     const e = kit ? catalog.kits[name] : catalog.instruments[name];
+    if (e) sizes[name] = e.bytes;
     if (!e) throw new Error(`pixi-effects: the recording "${name}" is not in pixi-effects-sounds ${catalog.version} (from ${root}catalog.json). ${HOW_FILES}`);
     got.set(name, await once(entries, root + name, async () => {
       const bytes = await (await fetchOk(root + e.file, name)).arrayBuffer();
@@ -79,7 +85,7 @@ export async function loadRecordings(names: string[], base: string = DEFAULT_SOU
     }));
   }));
   return {
-    version: catalog.version,
+    version: catalog.version, base: root, sizes,
     get: (name) => { const r = got.get(name); if (!r) throw new Error(`pixi-effects: the recording "${name}" was not loaded`); return r; },
   };
 }

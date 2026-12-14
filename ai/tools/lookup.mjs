@@ -134,6 +134,10 @@ export function searchDocs(root, word) {
   });
 }
 
+/** A question about instruments or recordings: the recorded ones are listed by a command, not in the docs. */
+const aboutRecordings = (word) => /instrument|recorded|recording|soundfont|\bsounds\b/i.test(String(word));
+const RECORDINGS_LINE = 'the recorded instruments: pixi-effects sounds list (names and sizes) · pixi-effects sounds fetch <page.html> saves the ones a page uses next to it';
+
 /** The lines `help` prints for those hits (the whole answer stays under MAX_OUTPUT_LINES), with the next step at the end. */
 export function formatHelp(hits, word, root = PACKAGE_ROOT) {
   const out = [];
@@ -148,6 +152,7 @@ export function formatHelp(hits, word, root = PACKAGE_ROOT) {
   }
   const md = readIf(path.join(root, RECIPES));
   const ids = md ? parseRecipes(md).filter(s => String(word).toLowerCase().split(/\s+/).every(t => s.title.toLowerCase().includes(t) || s.ids.some(id => id.includes(t)))).flatMap(s => s.ids).slice(0, 6) : [];
+  if (aboutRecordings(word)) out.push(RECORDINGS_LINE);
   out.push(`next: pixi-effects help <another word>${ids.length ? ` · recipes about it: ${ids.map(i => `pixi-effects recipe ${i}`).join(', ')}` : ' · pixi-effects recipe (the tested pieces to copy)'}`);
   return out.slice(0, MAX_OUTPUT_LINES);
 }
@@ -239,6 +244,7 @@ export function runLookup(cmd, args, { cwd = process.cwd(), root = PACKAGE_ROOT 
       ].join('\n'));
     }
     const hits = searchDocs(root, word);
+    if (!hits.length && aboutRecordings(word)) return ok(RECORDINGS_LINE);
     if (!hits.length) return fail(`nothing in the docs about "${word}": try another word (pixi-effects help lists some), or pixi-effects recipe`);
     return ok(formatHelp(hits, word, root).join('\n'));
   }

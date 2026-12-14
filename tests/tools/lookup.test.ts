@@ -231,7 +231,7 @@ describe('the command: pixi-effects recipe | help | new', () => {
 
   it('the usage and the unknown-command message name the new commands', () => {
     expect(cli([]).stdout + cli([]).stderr).toMatch(/recipe/);
-    expect(cli(['zzz']).stderr).toMatch(/check, render, view, probe, trim, frames, sound, audio, concat, recipe, help, new/);
+    expect(cli(['zzz']).stderr).toMatch(/check, render, view, sounds, probe, trim, frames, sound, audio, concat, recipe, help, new/);
     expect(cli(['recepie']).stderr).toMatch(/did you mean "recipe"/);
   });
 });
@@ -244,5 +244,10 @@ describe('quickstart: the first page, as a command (an agent typed `npx pixi-eff
     expect(r.stdout.length).toBeGreaterThan(500);
     expect(lookup.LOOKUP_COMMANDS).toContain('quickstart');
     expect(cli([]).stdout + cli([]).stderr, 'the usage lists it').toMatch(/quickstart/);
+  });
+
+  it('help about instruments or recordings points at sounds list', () => {
+    for (const word of ['instruments', 'recorded']) expect(lookup.runLookup('help', [word]).stdout).toContain('the recorded instruments: pixi-effects sounds list');
+    expect(lookup.runLookup('help', ['mask']).stdout).not.toContain('sounds list');
   });
 });

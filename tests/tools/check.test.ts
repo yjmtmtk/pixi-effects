@@ -458,6 +458,32 @@ describe('check: where the time went while the page loaded', () => {
     expect(waltz(true)[1]).toBe('            pad    3.33 bars (not a whole number of bars: a bar is short) | C | – | – | –');
     expect(waltz(false)[1]).toBe('            pad    3.33 bars | C | – | – | –');
     expect(tool.formatMusic([{ layer: 'layer "pop"', source: 'sfx "pop"' }])).toEqual([]);
+    // recorded instruments: the recording a track plays (and why, when the score did not name it), the recorded kit, and what the page downloads
+    const recorded = tool.formatMusic([{ layer: 'layer "r"', source: 'music', music: {
+      bpm: 100, meter: 4, meterSet: true, beats: 8, bars: 2, seconds: 4.8, tail: 2,
+      tracks: [
+        { inst: 'piano', recording: 'acoustic-grand-piano', recordingNote: null, beats: 8, bars: 2, events: 2, perBar: ['C', 'G'] },
+        { inst: 'guitar', recording: 'distortion-guitar', recordingNote: 'distortion-guitar (drive 0.7 chose it, so it is not driven again)', beats: 8, bars: 2, events: 1, perBar: ['E5', ''] },
+        { inst: 'cello', recording: 'cello', recordingNote: null, beats: 8, bars: 2, events: 1, perBar: ['c3', ''] },
+        { inst: 'bass', recording: null, recordingNote: null, beats: 8, bars: 2, events: 2, perBar: ['c2', 'g1'] },
+      ],
+      drums: [{ from: 0, to: 8, kinds: ['kick'], recordedKit: 'standard' }],
+      recordings: ['acoustic-grand-piano', 'cello', 'distortion-guitar', 'standard'],
+      downloads: { base: 'https://cdn.example/s/', files: { 'acoustic-grand-piano': 300_000, cello: 100_000, 'distortion-guitar': 50_000, standard: 250_000 } },
+    } }, { layer: 'layer "r2"', source: 'music', music: {
+      bpm: 100, meter: 4, meterSet: true, beats: 4, bars: 1, seconds: 2.4, tail: 2,
+      tracks: [{ inst: 'cello', recording: 'cello', recordingNote: null, beats: 4, bars: 1, events: 1, perBar: ['c3'] }], drums: [],
+      recordings: ['cello'], downloads: { base: 'https://cdn.example/s/', files: { cello: 100_000 } },
+    } }]);
+    expect(recorded.slice(1, 6)).toEqual([
+      '            recorded acoustic-grand-piano (piano) 2 bars | C | G',
+      '            recorded distortion-guitar (drive 0.7 chose it, so it is not driven again) 2 bars | E5 | –',
+      '            recorded cello 2 bars | c3 | –',
+      '            synth bass 2 bars | c2 | g1',
+      '            drums  recorded kit standard · kick · beats 0–8 (bars 1–2)',
+    ]);
+    // the same file in two layers is downloaded once: one line for the page
+    expect(recorded.filter((l: string) => l.includes('downloads'))).toEqual(['  downloads 4 recordings, 0.70 MB from https://cdn.example/s/']);
     expect(tool.formatMusic(undefined)).toEqual([]);
   });
 

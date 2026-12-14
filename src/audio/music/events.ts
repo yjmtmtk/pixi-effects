@@ -65,6 +65,8 @@ export interface MusicSummary {
   drums: Array<{ from: number; to: number; kinds: string[]; recordedKit: string | null }>;
   /** The recorded instruments and kits the score plays ([] for a synth score). */
   recordings: string[];
+  /** Where they were downloaded from and each file's size in bytes (set by the audio layer once they are loaded). */
+  downloads?: { base: string; files: Record<string, number> };
 }
 
 const round = (x: number, digits = 4): number => Math.round(x * 10 ** digits) / 10 ** digits;

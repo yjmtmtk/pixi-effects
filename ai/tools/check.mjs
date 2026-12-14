@@ -34,9 +34,12 @@ export function formatMusic(sources) {
   const out = [];
   const pad = '            ';
   const num = x => String(Math.round(x * 100) / 100);
+  const downloads = new Map();                                                   // base → name → bytes: a file two layers use is downloaded once
   for (const s of sources ?? []) {
     const m = s.music;
     if (!m) continue;
+    if (m.downloads) for (const [name, bytes] of Object.entries(m.downloads.files)) (downloads.get(m.downloads.base) ?? downloads.set(m.downloads.base, new Map()).get(m.downloads.base)).set(name, bytes);
+    const mixed = (m.recordings ?? []).length > 0;
     const assumed = m.meterSet === false ? ` (no meter set: ${m.meter} assumed; a waltz is meter: 3)` : '';
     out.push(`  music     ${s.layer} · ${num(m.bpm)} bpm · ${num(m.beats)} beats = ${num(m.bars)} bars of ${m.meter} beats${assumed} · ${num(Math.round(m.seconds * 10) / 10)} s (+ ${num(m.tail)} s tail)`);
     for (const t of m.tracks) {
@@ -45,12 +48,18 @@ export function formatMusic(sources) {
       const note = t.beats < m.beats - 1e-4 ? ` (ends early: silent from beat ${num(t.beats)})` : !whole && m.meterSet !== false ? ' (not a whole number of bars: a bar is short)' : '';
       const cell = names => { const n = names.match(/\[[^\]]*\]\S*|\S+/g) ?? []; return n.length === 0 ? '–' : n.length > 4 ? `${n.slice(0, 4).join(' ')} …` : n.join(' '); };
       const shown = t.perBar.slice(0, 16).map(cell).join(' | ');
-      out.push(`${pad}${t.inst.padEnd(6)} ${num(t.bars)} bar${t.bars === 1 ? '' : 's'}${note} | ${shown}${t.perBar.length > 16 ? ` | … (${t.perBar.length - 16} more)` : ''}`);
+      // a recorded track says which recording (and why, when the score named a synth instrument); in a score with recordings a synth track says so too
+      const label = t.recording ? `recorded ${t.recordingNote ?? (t.inst !== t.recording ? `${t.recording} (${t.inst})` : t.recording)}` : mixed ? `synth ${t.inst}` : t.inst.padEnd(6);
+      out.push(`${pad}${label} ${num(t.bars)} bar${t.bars === 1 ? '' : 's'}${note} | ${shown}${t.perBar.length > 16 ? ` | … (${t.perBar.length - 16} more)` : ''}`);
     }
     for (const d of m.drums) {
       if (!d.kinds.length) continue;
-      out.push(`${pad}drums  ${d.kinds.join(', ')} · beats ${num(d.from)}–${num(d.to)} (bars ${Math.floor(d.from / m.meter + 1e-9) + 1}–${Math.max(1, Math.ceil(d.to / m.meter - 1e-9))})`);
+      out.push(`${pad}drums  ${d.recordedKit ? `recorded kit ${d.recordedKit} · ` : ''}${d.kinds.join(', ')} · beats ${num(d.from)}–${num(d.to)} (bars ${Math.floor(d.from / m.meter + 1e-9) + 1}–${Math.max(1, Math.ceil(d.to / m.meter - 1e-9))})`);
     }
+  }
+  for (const [base, files] of downloads) {
+    const bytes = [...files.values()].reduce((a, b) => a + b, 0);
+    out.push(`  downloads ${files.size} recording${files.size === 1 ? '' : 's'}, ${(bytes / 1e6).toFixed(2)} MB from ${base}`);
   }
   return out;
 }

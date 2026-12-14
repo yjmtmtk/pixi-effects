@@ -487,6 +487,7 @@ interface MusicSummary
   bars: number
   beats: number
   bpm: number
+  downloads?: { base: string; files: Record<string, number>; }
   drums: { from: number; to: number; kinds: string[]; recordedKit: string | null; }[]
   meter: number
   meterSet: boolean

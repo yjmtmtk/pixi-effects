@@ -6,7 +6,7 @@
  *   npx pixi-effects render my-video.html -o my-video.mp4           export the file
  *   npx pixi-effects view   my-video.html                           open it in a browser with a timeline
  *
- * Everything after the command goes to the tool unchanged (`check.mjs`, `render.mjs`, `view.mjs`, `media.mjs`, `lookup.mjs`), and so do the exit code and the output.
+ * Everything after the command goes to the tool unchanged (`check.mjs`, `render.mjs`, `view.mjs`, `sounds.mjs`, `media.mjs`, `lookup.mjs`), and so do the exit code and the output.
  * Every command reads its line the same way (args.mjs): `pixi-effects <command> --help` lists every option. `pixi-effects --version` prints the version.
  * It is the package's only bin (the older `pixi-effects-check|render|view` are gone).
  */
@@ -19,7 +19,7 @@ import { EXIT_CODES, nearest as nearestOf } from './args.mjs';
 
 const MEDIA = ['probe', 'trim', 'frames', 'sound', 'audio', 'concat'];          // footage tools: one file, `media.mjs`, which gets the command word too
 
-const TOOLS = { check: 'check.mjs', render: 'render.mjs', view: 'view.mjs' };
+const TOOLS = { check: 'check.mjs', render: 'render.mjs', view: 'view.mjs', sounds: 'sounds.mjs' };
 const USAGE = `usage:
   pixi-effects check  <page.html> [--at 3,6] [--out dir]    review a video page: warnings, layout, sound, contact sheet, real export
   pixi-effects render <page.html> -o <file.mp4>             export the video
@@ -30,6 +30,7 @@ const USAGE = `usage:
   pixi-effects sound  <file|url> [--waveform]               loudness, peak, silences, hits, tempo of a file's sound
   pixi-effects audio  <file|url> -o <out.m4a>               the sound of a file, copied out
   pixi-effects concat <a> <b> … -o <out>                    join clips by copy and say where each starts
+  pixi-effects sounds list [word] | sounds fetch <page.html | names…> [--out dir]   recorded instruments for music
   pixi-effects new    <name> [--size 1080x1920] [--duration 20]   a page to start from (<name>.html), 1280x720 and 6 s unless asked
   pixi-effects quickstart                                   the first page to read (2 KB): the workflow and the rules that cause most failures
   pixi-effects recipe [id]                                  the tested recipes; with an id, one of them with its code
