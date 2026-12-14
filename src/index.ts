@@ -1,7 +1,9 @@
 export { Movie } from './core/Movie';
 export type { Stop, StopSpec } from './core/stops';
 export { useMediabunny } from './core/mediabunny';
+export { useSpessasynth } from './audio/music/player';
 export type { MediabunnyModule, MediabunnySource } from './core/mediabunny';
+export type { SpessasynthModule, SpessasynthSource } from './audio/music/player';
 export type { LoaderOption } from './core/loader';
 export type { LoadProgressState, LoadStage } from './core/loadProgress';
 export type {

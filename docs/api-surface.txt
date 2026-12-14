@@ -737,6 +737,8 @@ interface SoundReport
   sampleRate: number
   start: number | null
   windows: { t: number; rmsDb: number; }[]
+type SpessasynthModule = typeof Spessasynth
+type SpessasynthSource = SpessasynthModule | string | (() => Promise<SpessasynthModule>)
 interface SplitOptions
   align?: "left" | "center" | "right"
   by?: "chars" | "words" | "lines"
@@ -842,6 +844,7 @@ interface TransitionCommon
   to: string
 type TransitionSpec = | CrossfadeTransition | WipeTransition | IrisTransition | SlideTransition | DipTransition | ZoomTransition | DissolveTransition | LumaTransition
 function useMediabunny(from: MediabunnySource): void
+function useSpessasynth(from: SpessasynthSource): void
 interface VideoLayerSpec extends LayerCommon
   anchorX?: PropValue
   anchorY?: PropValue

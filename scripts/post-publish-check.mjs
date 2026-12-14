@@ -31,6 +31,11 @@ const codes = await Promise.all(FILES.map(async f => [f, (await fetch(`https://c
 const missing = codes.filter(([, c]) => c !== 200);
 say(missing.length === 0, `jsDelivr serves ${FILES.length} files of pixi-effects@${version}${missing.length ? `; missing: ${missing.map(([f, c]) => `${f} (${c})`).join(', ')}` : ''}`);
 
+// the recorded instruments this release pins (src/audio/music/sounds.ts): its catalogue and one file answer
+const sounds = /SOUNDS_VERSION = '([^']+)'/.exec(readFileSync('src/audio/music/sounds.ts', 'utf8'))?.[1];
+const soundCodes = await Promise.all(['catalog.json', 'gm/acoustic-grand-piano.sf3'].map(async f => (await fetch(`https://cdn.jsdelivr.net/npm/pixi-effects-sounds@${sounds}/${f}`, { method: 'HEAD' }).catch(() => ({ status: 0 }))).status));
+say(soundCodes.every(c => c === 200), `jsDelivr serves pixi-effects-sounds@${sounds} (catalog.json, gm/acoustic-grand-piano.sf3: ${soundCodes.join(', ')})`);
+
 if (!failed) {
   for (const [file, ...rest] of CDN_TESTS) {
     const r = spawnSync('npx', ['vitest', 'run', file, ...rest], { stdio: 'inherit' });

@@ -118,7 +118,8 @@
     "build:sounds": "vite-node scripts/build-sounds.ts"
   },
   "dependencies": {
-    "mediabunny": "^1.61.3"
+    "mediabunny": "^1.61.3",
+    "spessasynth_core": "^4.4.16"
   },
   "peerDependencies": {
     "@pixi/3d": "^0.1.0",
@@ -139,7 +140,6 @@
     "happy-dom": "^15.0.0",
     "pixi-filters": "^6.1.5",
     "pixi.js": "^8.23.0",
-    "spessasynth_core": "^4.4.16",
     "tsup": "^8.0.0",
     "typescript": "^5.5.0",
     "vitest": "^2.1.0"

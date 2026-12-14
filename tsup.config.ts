@@ -15,6 +15,6 @@ export default defineConfig({
   splitting: true,
   treeshake: true,
   target: 'es2022',
-  external: ['pixi.js', 'mediabunny', 'pixi-filters', '@pixi/3d', '@pixi/3d/extras'],
+  external: ['pixi.js', 'mediabunny', 'spessasynth_core', 'pixi-filters', '@pixi/3d', '@pixi/3d/extras'],
   onSuccess: 'cp src/loader.css dist/loader.css',        // the loader's stylesheet is shipped as it is: `pixi-effects/loader.css`
 });
