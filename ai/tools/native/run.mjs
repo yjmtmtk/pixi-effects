@@ -18,7 +18,7 @@ import { installHooks, inside } from './hooks.mjs';
 import { refusals, refusalsInTree } from './refuse.mjs';
 import { endAll as endVideos } from './mediabunny.mjs';
 import { drawFrames } from './frames.mjs';
-import { ffmpegArgs, spawnEncoder, writeAudioFile } from './encode.mjs';
+import { ffmpegArgs, spawnEncoder, writeAudioFile, HARDWARE_ENCODER } from './encode.mjs';
 
 const QUALITIES = ['very-low', 'low', 'medium', 'high', 'very-high'];
 const GENERIC_FONTS = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'emoji', 'math', 'fangsong', 'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded']);
@@ -62,7 +62,8 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
   const t0 = Date.now();
 
   const page = readPage(fs.readFileSync(pagePath, 'utf8'));
-  const deps = await findNativeDeps();
+  const hardware = opts.hardware === 'prefer-hardware';
+  const deps = await findNativeDeps({ hardware });
   if (!deps.ok) { result.problems.push(...deps.problems); return result; }
 
   const peUrl = resolveInstalled('pixi-effects');
@@ -77,7 +78,7 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
   try { api = await installShim({ webgpu: deps.webgpu, canvas: deps.canvas, pixi, pageFile: pagePath, root, query: opts.query ?? '', canvases: page.canvases }); }
   catch (e) { if (/^native rendering/.test(e?.message)) { result.problems.push(e.message); return result; } throw e; }
   globalThis.document.title = page.title;
-  result.adapter = api.adapterLabel;
+  result.adapter = api.adapterLabel + (hardware ? `; ${HARDWARE_ENCODER}` : '');
   result.notes.push(...await registerPageFonts(page.stylesheets, page.inlineStyles, api));
 
   // every module of the page gets its address on the page origin and goes through the import map (hooks.mjs)
@@ -198,7 +199,7 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
       const frames = plan.range.toFrame - plan.range.fromFrame;
       await drawFrames(m, plan, async (pixels, format) => {
         left();
-        encoder ??= spawnEncoder(ffmpegArgs({ format: 'mp4', width: renderer.canvas.width, height: renderer.canvas.height, frameRate: m.frameRate, pixFmt: format, scale: plan.scale, quality, videoBitrate: bitrateWord ? null : opts.videoBitrate, audioFile: plan.audio ? audioFile : null, sampleRate, frames, out: partial }));
+        encoder ??= spawnEncoder(ffmpegArgs({ format: 'mp4', width: renderer.canvas.width, height: renderer.canvas.height, frameRate: m.frameRate, pixFmt: format, scale: plan.scale, quality, videoBitrate: bitrateWord ? null : opts.videoBitrate, audioFile: plan.audio ? audioFile : null, sampleRate, frames, out: partial, hardware }));
         await encoder.write(pixels);
       }, (done, total) => progress((done / total) * 100));
       await encoder.finish();

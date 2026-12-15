@@ -1,12 +1,16 @@
 /**
  * Encoding for native rendering: one ffmpeg reads the raw frames on stdin and the movie's mix from a float file, and writes the mp4 (H.264
  * yuv420p tagged bt709, AAC), or only the sound (wav, ogg). The quality words are the ones `movie.render()` takes: for the picture they
- * become an x264 CRF, for the sound mediabunny's own bitrates (what Chrome's export uses).
+ * become an x264 CRF (or, with `hardware`, VideoToolbox's constant quality), for the sound mediabunny's own bitrates (what Chrome's export uses).
  */
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 
 const CRF = { 'very-low': 32, low: 28, medium: 23, high: 18, 'very-high': 14 };
+// --hardware prefer-hardware: VideoToolbox's constant quality (-q:v), each word the value whose SSIM matched the x264 CRF above on motion
+// graphics and on camera footage (2026-12-16; the files are about three times larger at the same SSIM: the hardware encoder spends more bits)
+const VT_QUALITY = { 'very-low': 47, low: 57, medium: 67, high: 77, 'very-high': 82 };
+export const HARDWARE_ENCODER = 'h264_videotoolbox';
 // mediabunny's Quality(q)._toAudioBitrate(codec), pinned (tests/tools/native/encode.test.ts checks them against it)
 const AUDIO_BITRATE = {
   aac: { 'very-low': 96000, low: 96000, medium: 128000, high: 192000, 'very-high': 192000 },
@@ -23,7 +27,7 @@ export function audioBitrate(codec, quality = 'high') {
 const twice = (b) => { const m = String(b).match(/^(\d+(?:\.\d+)?)([kKmM]?)$/); return m ? `${Number(m[1]) * 2}${m[2]}` : String(b); };
 
 /** The ffmpeg arguments for one native render (pure: the tests read them). */
-export function ffmpegArgs({ format, width, height, frameRate, pixFmt = 'rgba', scale = 1, quality = 'high', videoBitrate = null, audioFile = null, sampleRate = 48000, frames, out }) {
+export function ffmpegArgs({ format, width, height, frameRate, pixFmt = 'rgba', scale = 1, quality = 'high', videoBitrate = null, audioFile = null, sampleRate = 48000, frames, out, hardware = false }) {
   const head = ['-hide_banner', '-loglevel', 'error', '-y'];
   const audioIn = audioFile ? ['-f', 'f32le', '-ar', String(sampleRate), '-ac', '2', '-i', audioFile] : [];
   if (format === 'wav') return [...head, ...audioIn, '-c:a', 'pcm_s16le', out];
@@ -31,14 +35,16 @@ export function ffmpegArgs({ format, width, height, frameRate, pixFmt = 'rgba', 
   if (format !== 'mp4') throw new Error(`native rendering writes mp4, wav or ogg, not ${format}`);
   // a smaller picture has even sides (H.264 needs them), rounded as the library rounds them
   const size = scale < 1 ? `${Math.max(2, Math.round((width * scale) / 2) * 2)}:${Math.max(2, Math.round((height * scale) / 2) * 2)}:` : '';
-  const rate = videoBitrate ? ['-b:v', String(videoBitrate), '-maxrate', String(videoBitrate), '-bufsize', twice(videoBitrate)] : ['-crf', String(CRF[quality] ?? CRF.high)];
+  const video = hardware
+    ? ['-c:v', HARDWARE_ENCODER, ...(videoBitrate ? ['-b:v', String(videoBitrate)] : ['-q:v', String(VT_QUALITY[quality] ?? VT_QUALITY.high)])]
+    : ['-c:v', 'libx264', '-preset', 'medium', ...(videoBitrate ? ['-b:v', String(videoBitrate), '-maxrate', String(videoBitrate), '-bufsize', twice(videoBitrate)] : ['-crf', String(CRF[quality] ?? CRF.high)])];
   return [
     ...head,
     '-f', 'rawvideo', '-pix_fmt', pixFmt, '-s', `${width}x${height}`, '-r', String(frameRate), '-i', 'pipe:0',
     ...audioIn,
     '-vf', `scale=${size}out_color_matrix=bt709:out_range=tv,format=yuv420p`,
     '-map', '0:v', ...(audioFile ? ['-map', '1:a'] : []),
-    '-c:v', 'libx264', '-preset', 'medium', ...rate, '-g', String(Math.max(1, Math.round(2 * frameRate))),
+    ...video, '-g', String(Math.max(1, Math.round(2 * frameRate))),
     '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
     ...(audioFile ? ['-c:a', 'aac', '-b:a', String(audioBitrate('aac', quality))] : []),
     '-frames:v', String(frames), '-movflags', '+faststart', out,

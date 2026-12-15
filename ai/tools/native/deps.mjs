@@ -25,13 +25,25 @@ export function ffmpegVersion() {
   return r.stdout.split('\n')[0] ?? 'ffmpeg';
 }
 
+/** `ffmpeg -encoders`' list, or null when there is no ffmpeg to run. */
+export function ffmpegEncoders() {
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' });
+  return r.error || r.status !== 0 ? null : r.stdout;
+}
+
+/** The hardware H.264 encoder native rendering uses (VideoToolbox, on macOS) when this ffmpeg has it, else null. */
+export function hardwareEncoder(list = ffmpegEncoders) {
+  return / h264_videotoolbox /.test(list() ?? '') ? 'h264_videotoolbox' : null;
+}
+
 const isNotFound = (e) => e && (e.code === 'ERR_MODULE_NOT_FOUND' || e.code === 'MODULE_NOT_FOUND');
 
 /**
- * Find the packages and ffmpeg. `extra`: more packages the page imports (a pixi-filters filter, PixiJS 3D) that must be installed too.
+ * Find the packages and ffmpeg. `extra`: more packages the page imports (a pixi-filters filter, PixiJS 3D) that must be installed too;
+ * `hardware`: --hardware prefer-hardware, which needs ffmpeg's VideoToolbox encoder.
  * Returns `{ ok, problems, webgpu, canvas }`: the loaded modules when they load, and one sentence per kind of problem.
  */
-export async function findNativeDeps({ importer = (spec) => import(spec), ffmpegVersion: version = ffmpegVersion, extra = [] } = {}) {
+export async function findNativeDeps({ importer = (spec) => import(spec), ffmpegVersion: version = ffmpegVersion, extra = [], hardware = false, encoders = ffmpegEncoders } = {}) {
   const problems = [];
   const missing = [];
   const loaded = {};
@@ -45,5 +57,6 @@ export async function findNativeDeps({ importer = (spec) => import(spec), ffmpeg
   for (const spec of extra) if (!missing.includes(spec)) missing.push(spec);
   if (missing.length) problems.unshift(installLine(missing));
   if (!version()) problems.push('native rendering needs ffmpeg on the PATH (macOS: brew install ffmpeg; Debian/Ubuntu: apt install ffmpeg)');
+  else if (hardware && !hardwareEncoder(encoders)) problems.push('--hardware prefer-hardware: this ffmpeg has no hardware H.264 encoder (native rendering uses h264_videotoolbox, on macOS); leave --hardware out to encode with libx264');
   return { ok: problems.length === 0, problems, webgpu: loaded.webgpu, canvas: loaded['@napi-rs/canvas'] };
 }

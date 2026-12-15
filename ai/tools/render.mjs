@@ -24,6 +24,7 @@ import { readArgs, helpText, missing, exitWith, UsageError } from './args.mjs';
 const FORMATS = ['mp4', 'webm', 'mov', 'mkv', 'wav', 'ogg', 'pdf'];
 const SOUND_ONLY = ['wav', 'ogg'];
 const QUALITIES = ['very-low', 'low', 'medium', 'high', 'very-high'];
+const HARDWARE = ['prefer-hardware', 'prefer-software', 'no-preference'];
 
 /** 'clip.WEBM' → 'webm'; no extension → null; any other extension is an error. */
 export function formatFromPath(file) {
@@ -61,6 +62,7 @@ export const SPEC = {
     { flag: '--video-codec', value: 'C', help: 'avc hevc vp9 av1 vp8' },
     { flag: '--video-bitrate', value: 'B', help: 'a quality (very-low … very-high) or bits a second (8M, 800k)' },
     { flag: '--audio-codec', value: 'C', help: 'the audio codec (aac, opus, …)' },
+    { flag: '--hardware', value: 'H', help: "prefer-hardware prefer-software no-preference: where the picture is encoded (with --native, prefer-hardware is ffmpeg's h264_videotoolbox on macOS: less CPU, larger files; default libx264)" },
     { flag: '--all-stops', help: 'with a PDF: a page for every stop, not only the last of each page' },
     { flag: '--query', value: '"a=1&b=2"', help: 'added to the page address' },
     { flag: '--var', value: 'NAME=VALUE', help: 'a variable of the movie (repeatable)' },
@@ -78,7 +80,7 @@ export const SPEC = {
 export const USAGE = helpText(SPEC);
 
 export function parseRenderArgs(argv) {
-  const o = { native: false, range: null, scene: null, scale: null, draft: false, qualityGiven: false, page: null, out: null, format: null, quality: 'high', videoCodec: null, videoBitrate: null, audioCodec: null, allStops: false, motionBlur: null, shutter: null, query: null, vars: [], size: null, strict: false, quiet: false, timeout: 900, root: null, chrome: null };
+  const o = { native: false, range: null, scene: null, scale: null, draft: false, qualityGiven: false, page: null, out: null, format: null, quality: 'high', videoCodec: null, videoBitrate: null, audioCodec: null, hardware: null, allStops: false, motionBlur: null, shutter: null, query: null, vars: [], size: null, strict: false, quiet: false, timeout: 900, root: null, chrome: null };
   const r = readArgs(argv, SPEC);
   if (r.help) return { ...o, help: true };
   const bad = (m) => { throw new UsageError(`render: ${m}`); };
@@ -95,6 +97,10 @@ export function parseRenderArgs(argv) {
       o.videoBitrate = v;
       if (!/^(very-low|low|medium|high|very-high|\d+(\.\d+)?\s*[kKmM]?)$/.test(o.videoBitrate)) bad(`--video-bitrate must be a quality (very-low, low, medium, high, very-high) or bits a second (8000000, 8M, 800k), got "${o.videoBitrate}"`);
     } else if (a === '--video-codec') o.videoCodec = v;
+    else if (a === '--hardware') {
+      o.hardware = v;
+      if (!HARDWARE.includes(v)) bad(`--hardware must be prefer-hardware, prefer-software or no-preference (got "${v}")`);
+    }
     else if (a === '--audio-codec') o.audioCodec = v;
     else if (a === '--motion-blur') {
       o.motionBlur = Number(v);
@@ -136,8 +142,8 @@ export function parseRenderArgs(argv) {
     o.format ??= (o.out ? formatFromPath(o.out) : null) ?? 'mp4';
   } catch (e) { throw e instanceof UsageError ? e : new UsageError(`render: ${e.message}`); }
   if (o.range && o.scene !== null) bad('--range and --scene cannot be used together: a scene is a range');
-  if (SOUND_ONLY.includes(o.format) && (o.scale !== null || o.draft || o.motionBlur !== null || o.videoCodec || o.videoBitrate)) bad(`--scale, --draft, --motion-blur, --video-codec and --video-bitrate are for a picture: ${o.format} writes only the sound`);
-  if (o.format === 'pdf' && (o.range || o.scene !== null || o.scale !== null || o.draft)) bad('--range, --scene, --scale and --draft are not for a PDF (a PDF is the pages of a deck)');
+  if (SOUND_ONLY.includes(o.format) && (o.scale !== null || o.draft || o.motionBlur !== null || o.videoCodec || o.videoBitrate || o.hardware)) bad(`--scale, --draft, --motion-blur, --video-codec, --video-bitrate and --hardware are for a picture: ${o.format} writes only the sound`);
+  if (o.format === 'pdf' && (o.range || o.scene !== null || o.scale !== null || o.draft || o.hardware)) bad('--range, --scene, --scale, --draft and --hardware are not for a PDF (a PDF is the pages of a deck)');
   if (o.native) {
     const chrome = (what) => bad(`${what} is for the Chrome render (without --native): native rendering writes mp4, wav and ogg`);
     if (!['mp4', 'wav', 'ogg'].includes(o.format)) chrome(`${o.format}`);
@@ -155,12 +161,12 @@ const UPLOAD = '/__pixi_effects_out';
 const kb = n => (n >= 1048576 ? `${(n / 1048576).toFixed(2)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 /** The page's side: render, and PUT the Blob to our server (so a long video never goes through base64). */
-const renderScript = (format, quality, videoCodec, audioCodec, motionBlur, shutter, allStops, part = {}, videoBitrate = null) => `(() => {
+export const renderScript = (format, quality, videoCodec, audioCodec, motionBlur, shutter, allStops, part = {}, videoBitrate = null) => `(() => {
   window.__r = { state: 'running', progress: 0 };
   movie.on('renderprogress', e => { window.__r.progress = Math.round(e.progress * 100); });
   (async () => {
     try {
-      const video = { ${[videoBitrate ? `bitrate: ${JSON.stringify(/^\d+(\.\d+)?$/.test(videoBitrate) ? Number(videoBitrate) : videoBitrate)}` : part.draft && !part.qualityGiven ? null : `bitrate: ${JSON.stringify(quality)}`, videoCodec ? `codec: ${JSON.stringify(videoCodec)}` : null].filter(Boolean).join(', ')} };
+      const video = { ${[videoBitrate ? `bitrate: ${JSON.stringify(/^\d+(\.\d+)?$/.test(videoBitrate) ? Number(videoBitrate) : videoBitrate)}` : part.draft && !part.qualityGiven ? null : `bitrate: ${JSON.stringify(quality)}`, videoCodec ? `codec: ${JSON.stringify(videoCodec)}` : null, part.hardware ? `hardware: ${JSON.stringify(part.hardware)}` : null].filter(Boolean).join(', ')} };
       const audio = { bitrate: ${JSON.stringify(quality)}${audioCodec ? `, codec: ${JSON.stringify(audioCodec)}` : ''} };
       const blob = ${JSON.stringify(format)} === 'pdf'
         ? await (${LOAD_PRESENT}).catch(e => { throw new Error('a PDF needs pixi-effects/present in the page (add "pixi-effects/present": ".../dist/present.js" to its import map, from the same version as the library): ' + ((e && e.message) || e)); }).then(p => p.exportPDF(movie, { which: ${allStops ? "'stops'" : "'pages'"}, title: document.title }))
@@ -283,7 +289,7 @@ export async function runRender(opts, log = console.log, progress = () => {}) {
     }
     Object.assign(result, { duration: info.duration, frames: info.totalFrames, width: info.width, height: info.height, frameRate: info.frameRate });
 
-    await cdp.eval(renderScript(opts.format, opts.quality, opts.videoCodec, opts.audioCodec, opts.motionBlur, opts.shutter, opts.allStops, { range: opts.range, scene: opts.scene, scale: opts.scale, draft: opts.draft, qualityGiven: opts.qualityGiven }, opts.videoBitrate));
+    await cdp.eval(renderScript(opts.format, opts.quality, opts.videoCodec, opts.audioCodec, opts.motionBlur, opts.shutter, opts.allStops, { range: opts.range, scene: opts.scene, scale: opts.scale, draft: opts.draft, qualityGiven: opts.qualityGiven, hardware: opts.hardware }, opts.videoBitrate));
     let state;
     for (;;) {
       left();

@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 
 const E: any = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/encode.mjs')).href);
 const hasFfmpeg = spawnSync('ffmpeg', ['-version']).status === 0 && spawnSync('ffprobe', ['-version']).status === 0;
+const hasVideoToolbox = hasFfmpeg && / h264_videotoolbox /.test(spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout);
 const base = { format: 'mp4', width: 1280, height: 720, frameRate: 30, pixFmt: 'bgra', frames: 90, out: 'o.mp4' };
 const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
 
@@ -41,6 +42,16 @@ describe('ffmpegArgs', () => {
     const o = E.ffmpegArgs({ format: 'ogg', audioFile: 'a.f32', out: 'o.ogg' });
     expect(after(o, '-c:a')).toBe('libopus'); expect(after(o, '-b:a')).toBe('130000');
   });
+  it('hardware (VideoToolbox): the quality ladder as its constant quality, matched to the x264 ladder by SSIM, or a bitrate', () => {
+    const a = E.ffmpegArgs({ ...base, hardware: true });
+    expect(after(a, '-c:v')).toBe('h264_videotoolbox'); expect(after(a, '-q:v')).toBe('77');
+    expect(a).not.toContain('-crf'); expect(a).not.toContain('-preset'); expect(a).not.toContain('libx264');
+    expect(after(a, '-g')).toBe('60'); expect(after(a, '-frames:v')).toBe('90');
+    expect(after(a, '-vf')).toBe('scale=out_color_matrix=bt709:out_range=tv,format=yuv420p');
+    expect(['very-low', 'low', 'medium', 'high', 'very-high'].map(q => after(E.ffmpegArgs({ ...base, hardware: true, quality: q }), '-q:v'))).toEqual(['47', '57', '67', '77', '82']);
+    const b = E.ffmpegArgs({ ...base, hardware: true, videoBitrate: '8M' });
+    expect(after(b, '-b:v')).toBe('8M'); expect(b).not.toContain('-q:v');
+  });
   it("the audio bitrates are mediabunny's (what Chrome's export uses)", () => {
     expect(['very-low', 'low', 'medium', 'high', 'very-high'].map(q => E.audioBitrate('aac', q))).toEqual([96000, 96000, 128000, 192000, 192000]);
     expect(['very-low', 'low', 'medium', 'high', 'very-high'].map(q => E.audioBitrate('opus', q))).toEqual([19000, 36000, 69000, 130000, 247000]);
@@ -61,6 +72,22 @@ describe.skipIf(!hasFfmpeg)('a real encode', () => {
       expect(s).toMatchObject({ codec_name: 'h264', pix_fmt: 'yuv420p', width: 64, height: 32, nb_read_frames: '10' });
       const px = spawnSync('ffmpeg', ['-v', 'error', '-i', out, '-vf', 'select=eq(n\\,5)', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1']).stdout;
       expect(Math.abs(px[32 * 3 * 16 + 0] - 0)).toBeLessThanOrEqual(3); expect(Math.abs(px[32 * 3 * 16 + 2] - 255)).toBeLessThanOrEqual(3);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it.skipIf(!hasVideoToolbox)('hardware: 10 raw frames become 10 frames of H.264 from VideoToolbox that decode to the colour written', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pe-enc-'));
+    try {
+      const out = join(dir, 'o.mp4');
+      const enc = E.spawnEncoder(E.ffmpegArgs({ format: 'mp4', width: 160, height: 96, frameRate: 30, pixFmt: 'rgba', frames: 10, out, hardware: true }));
+      const frame = new Uint8Array(160 * 96 * 4); for (let i = 0; i < frame.length; i += 4) { frame[i + 2] = 255; frame[i + 3] = 255; }
+      for (let k = 0; k < 10; k++) await enc.write(frame);
+      await enc.finish();
+      const s = probe(out, 'stream=codec_name,pix_fmt,width,height,nb_read_frames').streams[0];
+      expect(s).toMatchObject({ codec_name: 'h264', pix_fmt: 'yuv420p', width: 160, height: 96, nb_read_frames: '10' });
+      expect(probe(out, 'stream_tags=encoder').streams[0].tags.encoder).toMatch(/h264_videotoolbox/);
+      const px = spawnSync('ffmpeg', ['-v', 'error', '-i', out, '-vf', 'select=eq(n\\,5)', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1']).stdout;
+      const at = (48 * 160 + 80) * 3;
+      expect(px[at]).toBeLessThanOrEqual(6); expect(px[at + 2]).toBeGreaterThanOrEqual(249);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   it('a second of a mix beside 30 frames: AAC at 48 kHz, as long as the picture', async () => {

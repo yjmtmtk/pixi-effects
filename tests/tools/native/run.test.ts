@@ -15,6 +15,7 @@ const root = resolve(__dirname, '../../..');
 const films = join(root, 'tests/films');
 const dawn = spawnSync(process.execPath, ['-e', "import('webgpu').then(async w => { const a = await w.create([]).requestAdapter(); console.log(a ? 'yes' : 'no'); process.exit(0); }).catch(() => { console.log('no'); process.exit(0); })"], { encoding: 'utf8' }).stdout.trim() === 'yes';
 const ffmpeg = spawnSync('ffmpeg', ['-version']).status === 0;
+const hasVideoToolbox = ffmpeg && / h264_videotoolbox /.test(spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout);
 const enabled = dawn && ffmpeg && existsSync(join(root, 'dist/index.js'));
 const template = readFileSync(join(root, 'skills/pixi-effects/template.html'), 'utf8');
 const harness = template.match(/<script>\s*\/\/ Harness[\s\S]*?<\/script>/)![0];
@@ -77,6 +78,15 @@ describe.skipIf(!enabled)('render --native', () => {
     expect(r.code, r.stderr).toBe(0);
     expect(r.stderr).not.toMatch(/page: (warn|error)/);
     expect((await pictureFrames(readFileSync(o))).frames).toBe(30);
+  }, 120_000);
+  it.skipIf(!hasVideoToolbox)('--hardware prefer-hardware: encoded by VideoToolbox, every frame there, said on the result line', async () => {
+    const file = page(movieScript("{ layers: [{ type: 'shape', shape: 'rect', width: 320, height: 180, initial: { x: 160, y: 90, fill: '#2040ff' } }] }"));
+    const o = out('hw.mp4');
+    const r = await render([file, '--hardware', 'prefer-hardware', '-o', o]);
+    expect(r.code, r.stderr).toBe(0);
+    expect((await pictureFrames(readFileSync(o))).frames).toBe(30);
+    expect(r.stdout).toMatch(/· native \(Dawn .+; h264_videotoolbox\)$/m);
+    expect(spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream_tags=encoder', '-of', 'csv=p=0', o], { encoding: 'utf8' }).stdout).toMatch(/h264_videotoolbox/);
   }, 120_000);
   it('a module that throws: its message, exit 1, no file', async () => {
     const o = out('throws.mp4');

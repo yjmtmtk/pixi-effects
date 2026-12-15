@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`pixi-effects render --hardware H`** (`prefer-hardware`, `prefer-software`, `no-preference`): where the picture is encoded, the words `movie.render({ video: { hardware } })` takes, now from a script too. With `--native`, `prefer-hardware` encodes with ffmpeg's `h264_videotoolbox` (macOS) instead of libx264: on an M1 Pro 30–50 % less CPU time and 35–50 % less memory, as fast or slightly faster, files 3–64 % larger at the same quality (each `--quality` is the VideoToolbox constant quality whose SSIM matched libx264's). Where ffmpeg has no such encoder the command stops and says to leave `--hardware` out.
+
 ## 1.11.1
 
 - **Fixed:** a 10-bit HDR video (HLG or PQ, HEVC) drew nothing, in playback and in the export, with no warning: Chrome gives its frames GPU-backed, with no `allocationSize()`, and the frame cache took the error for a passing hiccup. They are drawn now. A video whose frames fail every time says so once, as a warning naming the layer, instead of only at debug level.

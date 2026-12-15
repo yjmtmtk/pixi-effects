@@ -71,6 +71,18 @@ describe('render.mjs — pure helpers', () => {
     expect(() => tool.formatFromPath('x.gif')).toThrow(/mp4, webm, mov, mkv, wav, ogg or pdf/);
   });
 
+  it("--hardware: the words movie.render({ video: { hardware } }) takes, for a picture; the Chrome render passes it on", () => {
+    expect(tool.parseRenderArgs(['p.html']).hardware).toBe(null);
+    for (const w of ['prefer-hardware', 'prefer-software', 'no-preference']) expect(tool.parseRenderArgs(['p.html', '--hardware', w]).hardware).toBe(w);
+    expect(tool.parseRenderArgs(['p.html', '--native', '--hardware', 'prefer-hardware']).hardware).toBe('prefer-hardware');
+    expect(() => tool.parseRenderArgs(['p.html', '--hardware', 'gpu'])).toThrow(/--hardware must be prefer-hardware, prefer-software or no-preference \(got "gpu"\)/);
+    expect(() => tool.parseRenderArgs(['p.html', '-o', 'a.wav', '--hardware', 'prefer-hardware'])).toThrow(/--hardware.*for a picture/);
+    expect(() => tool.parseRenderArgs(['p.html', '-o', 'a.pdf', '--hardware', 'prefer-hardware'])).toThrow(/--hardware.*not for a PDF/);
+    expect(tool.renderScript('mp4', 'high', null, null, null, null, false, { hardware: 'prefer-hardware' })).toContain('hardware: "prefer-hardware"');
+    expect(tool.renderScript('mp4', 'high', null, null, null, null, false, {})).not.toContain('hardware');
+    expect(tool.USAGE).toContain('--hardware');
+  });
+
   it('--native: mp4, wav and ogg with the options that apply; what is Chrome\'s is refused with a sentence', () => {
     expect(tool.parseRenderArgs(['p.html', '--native']).native).toBe(true);
     expect(tool.parseRenderArgs(['p.html', '--native', '-o', 'a.wav']).format).toBe('wav');
