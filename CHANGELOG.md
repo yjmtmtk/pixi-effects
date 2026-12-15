@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.11.0
 
 - **`render --native` draws video layers.** ffmpeg decodes them where mediabunny does in the browser (a stand-in module the native run gives for `mediabunny`): the frames Chrome's export draws (the file's own timestamps, the frame that starts at or before the layer's time, a phone video's rotation not applied), `loop`, `speed`, `time` keyframes, a video as a mask, the video's sound in the mix; the colour matrix the file names, BT.709 when it names none. A frame is known by its own time, so an open GOP (leading B-frames), a frame the decoder drops and a file cut with an edit list keep every frame in its place. A test film with every one of these is within 0.9/255 of Chrome's export. Nothing is refused but a GLSL shader.
 - **Fixed in `render --native`:** a page whose import map points a package at a file of its own (`"@pixi/3d": "./node_modules/@pixi/3d/dist/pixijs-3d.mjs"`) got a second copy of it in the library's own imports and drew no 3D (it warned `parser id conflict`); the library's bare imports now go through the page's import map, as in the browser. A mono sound file was 3 dB quieter than in Chrome (ffmpeg's up-mix); it decodes as one channel, as a browser decodes it, from the file's first sound stream. With the module hooks off-thread (an older Node, or `PE_NATIVE_HOOKS=register`) a page whose import map points at a CDN did not start; `useMediabunny('https://…')` did not load.
