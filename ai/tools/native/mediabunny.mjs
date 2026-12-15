@@ -51,16 +51,22 @@ async function fileOf(blob) {
 
 const ratio = (s) => { const [n, d] = String(s ?? '').split(/[/:]/).map(Number); return n > 0 && d > 0 ? n / d : null; };
 
-/** The first stream of a kind, and its packets' times in seconds (presentation order), from ffprobe. */
+/**
+ * The first stream of a kind, from ffprobe: its packets' times in seconds (presentation order), the times of its key frames (where a
+ * decode can start) and its end. A packet an edit list cuts (flag D) is decoded but never shown: it is not a frame; a key frame among them
+ * is still a place to start.
+ */
 async function probeStream(file, kind) {
-  const info = await ffprobe(file, ['-select_streams', `${kind}:0`, '-show_streams', '-show_entries', 'packet=pts,duration']);
+  const info = await ffprobe(file, ['-select_streams', `${kind}:0`, '-show_streams', '-show_entries', 'packet=pts,duration,flags']);
   const s = info.streams?.[0];
   if (!s) return null;
   const tb = ratio(s.time_base) ?? 1 / 90000;
   const packets = (info.packets ?? []).filter((p) => p.pts !== undefined && p.pts !== 'N/A')
-    .map((p) => ({ t: Number(p.pts) * tb, d: Number(p.duration ?? 0) * tb })).sort((a, b) => a.t - b.t);
-  const last = packets[packets.length - 1];
-  return { stream: s, times: packets.map((p) => p.t), end: last ? last.t + last.d : Number(s.duration ?? 0) };
+    .map((p) => ({ t: Number(p.pts) * tb, d: Number(p.duration ?? 0) * tb, key: /K/.test(p.flags ?? ''), cut: /D/.test(p.flags ?? '') }))
+    .sort((a, b) => a.t - b.t);
+  const shown = packets.filter((p) => !p.cut);
+  const last = shown[shown.length - 1];
+  return { stream: s, times: shown.map((p) => p.t), keys: packets.filter((p) => p.key).map((p) => p.t), end: last ? last.t + last.d : Number(s.duration ?? 0) };
 }
 
 export const ALL_FORMATS = [];
@@ -90,7 +96,7 @@ export class Input {
 
 class VideoTrack {
   constructor(input, file, probe) {
-    this.input = input; this.file = file; this.times = probe.times; this._end = probe.end;
+    this.input = input; this.file = file; this.times = probe.times; this.keys = probe.keys; this._end = probe.end;
     const s = probe.stream;
     const sar = ratio(s.sample_aspect_ratio) ?? 1;
     this.codedWidth = s.width; this.codedHeight = s.height;
@@ -182,6 +188,31 @@ function reader(stream, size) {
   };
 }
 
+/**
+ * The presentation times (seconds) of the frames ffmpeg writes, in order, from its showinfo lines on stderr (each line comes before its
+ * frame's bytes); the other warnings and errors are kept for a message.
+ */
+function frameTimes(stream) {
+  let text = '', base = null, ended = false, waiting = null, err = '';
+  const queue = [];
+  const wake = () => { if (waiting && (queue.length || ended)) { const w = waiting; waiting = null; w(); } };
+  const line = (l) => {
+    const config = /\[Parsed_showinfo_\d+ @ [^\]]+\] \[info\] config in time_base: (\d+)\/(\d+)/.exec(l);
+    if (config) { base = Number(config[1]) / Number(config[2]); return; }
+    const frame = /\[Parsed_showinfo_\d+ @ [^\]]+\] \[info\] n:\s*\d+ pts:\s*(-?\d+)/.exec(l);
+    if (frame) { queue.push(Number(frame[1]) * base); return; }
+    if (/\[(warning|error|fatal|panic)\]/.test(l)) err = `${err}${l.replace(/^(\[[^\]]+ @ [^\]]+\] )?\[\w+\] /, '')}\n`.slice(-800);
+  };
+  stream.setEncoding('utf8');
+  stream.on('data', (d) => { text += d; const lines = text.split(/\r?\n/); text = lines.pop(); lines.forEach(line); wake(); });
+  stream.on('end', () => { if (text) line(text); ended = true; wake(); });
+  stream.on('error', () => { ended = true; wake(); });
+  return {
+    next: async () => { if (!queue.length && !ended) await new Promise((r) => { waiting = r; }); return queue.length ? queue.shift() : null; },
+    error: () => err.trim(),
+  };
+}
+
 export class VideoSampleSink {
   constructor(track) { this.track = track; this._start = null; }
 
@@ -193,25 +224,50 @@ export class VideoSampleSink {
     return k;
   }
 
-  /** One ffmpeg from frame `k` (count frames, or to the end), and a function that reads its frames. */
-  async _open(k, count) {
+  /**
+   * One ffmpeg that writes the frames from frame `k` on (`count` of them, or to the end), and a function that reads the next frame and
+   * its index. It starts decoding at a key frame (`back` key frames before the last one at or before frame k; past the first, at the
+   * file's start) and drops the frames before frame k by their times, so a frame is known by its own time, never by counting: an open
+   * GOP's leading frames, which the decoder drops when it starts at their key frame, and a frame it cannot decode do not shift the others.
+   */
+  async _open(k, count, back = 0) {
     const tr = this.track;
     this._start ??= tr.input._start();
     const fileStart = await this._start;
     const w = tr.displayWidth, h = tr.displayHeight;
-    // -ss on the input counts from the file's start time; a frame at that time is kept, the one before it dropped: seek a hair before it
-    const at = tr.times[k] - fileStart - 0.0005;
-    const args = ['-hide_banner', '-loglevel', 'error', '-noautorotate', ...(k > 0 && at > 0 ? ['-ss', at.toFixed(6)] : []), '-i', tr.file,
-      '-map', '0:v:0', '-an', '-sn', '-fps_mode', 'passthrough', ...(count ? ['-frames:v', String(count)] : []),
-      '-vf', `scale=${w}:${h}:flags=bicubic:in_color_matrix=${tr.matrix}:in_range=${tr.range},format=rgba`, '-f', 'rawvideo', 'pipe:1'];
+    let j = -1;
+    for (let i = 0; i < tr.keys.length && tr.keys[i] <= tr.times[k] + EPS; i++) j = i;
+    const key = j - back >= 0 ? tr.keys[j - back] : null;
+    // a fast seek lands on a key frame at or before the time (it may land later: the caller then starts one key frame earlier)
+    const at = key === null ? 0 : key - fileStart - 0.0005;
+    const from = tr.times[k] - EPS;
+    const args = ['-hide_banner', '-loglevel', 'level+info', '-nostats', '-noautorotate', ...(at > 0 ? ['-noaccurate_seek', '-ss', at.toFixed(6)] : []),
+      '-copyts', '-i', tr.file, '-map', '0:v:0', '-an', '-sn', '-fps_mode', 'passthrough', ...(count ? ['-frames:v', String(count)] : []),
+      '-vf', `select=gte(t\\,${from.toFixed(9)}),showinfo,scale=${w}:${h}:flags=bicubic:in_color_matrix=${tr.matrix}:in_range=${tr.range},format=rgba`,
+      '-f', 'rawvideo', 'pipe:1'];
     const p = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
     live.add(p);
-    let err = '';
-    p.stderr.on('data', (d) => { err = (err + d).slice(-800); });
-    const exited = new Promise((r) => { p.on('close', (code) => { live.delete(p); r({ code, err }); }); p.on('error', (e) => { live.delete(p); r({ code: -1, err: e.message }); }); });
-    const next = reader(p.stdout, w * h * 4);
+    const times = frameTimes(p.stderr);
+    const exited = new Promise((r) => { p.on('close', (code) => { live.delete(p); r({ code, err: times.error() }); }); p.on('error', (e) => { live.delete(p); r({ code: -1, err: e.message }); }); });
+    const bytes = reader(p.stdout, w * h * 4);
+    const next = async () => {
+      const rgba = await bytes();
+      if (!rgba) return null;
+      const t = await times.next();
+      return { rgba, index: t === null ? -1 : this._covering(t) };
+    };
     const end = () => { if (live.has(p)) { live.delete(p); p.kill('SIGKILL'); } };
-    return { next, exited, end, w, h };
+    return { next, exited, end, w, h, fromStart: key === null };
+  }
+
+  /** A pass from frame k whose first frame is frame k when it can be decoded: when the seek landed after it, one key frame earlier. */
+  async _passFrom(k, count) {
+    for (let back = 0; ; back++) {
+      const pass = await this._open(k, count, back);
+      const first = await pass.next();
+      if (!first || first.index <= k || pass.fromStart) return { pass, first };
+      pass.end();
+    }
   }
 
   _sample(k, rgba, w, h) {
@@ -222,27 +278,25 @@ export class VideoSampleSink {
   async getSample(time) {
     const k = this._covering(time);
     if (k < 0) return null;
-    const pass = await this._open(k, 1);
+    const { pass, first } = await this._passFrom(k, 1);
     try {
-      const rgba = await pass.next();
-      if (!rgba) { const { code, err } = await pass.exited; throw new Error(`ffmpeg could not decode the video at ${time} s: ${err.trim() || `exit ${code}`}`); }
-      return this._sample(k, rgba, pass.w, pass.h);
+      if (!first) { const { code, err } = await pass.exited; throw new Error(`ffmpeg could not decode the video at ${time} s: ${err || `exit ${code}`}`); }
+      return this._sample(Math.max(k, first.index), first.rgba, pass.w, pass.h);
     } finally { pass.end(); }
   }
 
   /** The frames in order, from the one that covers `start` (the first frame when `start` is before it). */
   async *samples(start = 0) {
     const k0 = Math.max(0, this._covering(start));
-    const pass = await this._open(k0);
+    const { pass, first } = await this._passFrom(k0);
     try {
-      for (let k = k0; k < this.track.times.length; k++) {
-        const rgba = await pass.next();
-        if (!rgba) {
+      for (let frame = first; ; frame = await pass.next()) {
+        if (!frame) {
           const { code, err } = await pass.exited;
-          if (code !== 0 && code !== null) throw new Error(`ffmpeg failed while decoding the video at ${this.track.times[k]} s: ${err.trim() || `exit ${code}`}`);
+          if (code !== 0 && code !== null) throw new Error(`ffmpeg failed while decoding the video from ${this.track.times[k0]} s: ${err || `exit ${code}`}`);
           return;                              // the file is a little shorter than its packets said
         }
-        yield this._sample(k, rgba, pass.w, pass.h);
+        yield this._sample(Math.max(k0, frame.index), frame.rgba, pass.w, pass.h);
       }
     } finally { pass.end(); }
   }

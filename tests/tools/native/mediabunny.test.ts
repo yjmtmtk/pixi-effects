@@ -29,6 +29,14 @@ beforeAll(() => {
   ff('-i', file('clip.mp4'), '-c', 'copy', '-output_ts_offset', '0.5', file('late.mp4'));
   ff('-display_rotation', '90', '-i', file('clip.mp4'), '-c', 'copy', file('turned.mp4'));
   ff('-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'aac', file('sound.m4a'));
+  // frames that say their own number (the grey of frame N is 16 + 4N): open GOPs (leading B-frames decoded after their key frame, which
+  // refer to the GOP before), the same frames cut with an edit list (packets the decoder drops), and two frames one tick apart
+  const numbered = 'nullsrc=size=64x64:rate=24:duration=2,geq=lum=16+4*N:cb=128:cr=128';
+  ff('-f', 'lavfi', '-i', numbered, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-x264-params', 'open-gop=1:keyint=12:min-keyint=1:scenecut=0:bframes=3',
+    '-video_track_timescale', '12288', file('open.mp4'));
+  ff('-ss', '0.3', '-i', file('open.mp4'), '-c', 'copy', file('trim.mp4'));
+  ff('-f', 'lavfi', '-i', numbered, '-vf', 'setpts=(N*512-eq(N\\,5)*511)/(12288*TB)', '-fps_mode', 'passthrough', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+    '-video_track_timescale', '12288', file('tick.mp4'));
 });
 afterAll(() => { M.endAll?.(); fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -36,6 +44,8 @@ async function open(n: string) {
   const input = new M.Input({ source: new M.BlobSource(blobOf(n)), formats: M.ALL_FORMATS });
   return { input, video: await input.getPrimaryVideoTrack(), audio: await input.getPrimaryAudioTrack() };
 }
+/** The number a numbered frame shows (its grey, read back through BT.709 limited range). */
+const number = (frame: any) => Math.round(frame.getContext('2d').getImageData(32, 32, 1, 1).data[0] / (255 / 219 * 4));
 async function all(sink: any, start = 0) { const out: any[] = []; for await (const s of sink.samples(start)) out.push(s); return out; }
 
 describe.skipIf(!hasFfmpeg)('the mediabunny stand-in', { timeout: 30_000 }, () => {   // each test starts ffmpeg several times: slow on a busy machine
@@ -141,5 +151,40 @@ describe.skipIf(!hasFfmpeg)('the mediabunny stand-in', { timeout: 30_000 }, () =
     const decoded = await new NodeOfflineAudioContext(2, 48000, 48000).decodeAudioData(out.target.buffer);
     expect(decoded.duration).toBeGreaterThan(0.9);
     expect(Math.max(...decoded.getChannelData(0).subarray(10000, 11000))).toBeGreaterThan(0.1);
+  });
+
+  it('every frame of an open-GOP file is its own picture, read alone or by a pass from it (a leading frame is decoded from the GOP before)', async () => {
+    const { video } = await open('open.mp4');
+    const sink = new M.VideoSampleSink(video);
+    expect(video.times.length).toBe(48);
+    expect((await all(sink)).map((s) => number(s.toVideoFrame()))).toEqual([...Array(48).keys()]);
+    const wrong: string[] = [];
+    for (let k = 0; k < 48; k++) {
+      const one = await sink.getSample(video.times[k]);
+      if (number(one.toVideoFrame()) !== k || Math.abs(one.timestamp - video.times[k]) > 1e-9) wrong.push(`get ${k}: ${number(one.toVideoFrame())}`);
+      const it = sink.samples(video.times[k] + 0.001);
+      for (const want of [k, k + 1]) { const r = await it.next(); if (want < 48 && (r.done || number(r.value.toVideoFrame()) !== want)) wrong.push(`pass ${k}: ${r.done ? 'end' : number(r.value.toVideoFrame())} for ${want}`); }
+      await it.return(undefined);
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it('a file cut with an edit list lists only the frames it shows: the ones the decoder drops are not frames', async () => {
+    const { video } = await open('trim.mp4');
+    const sink = new M.VideoSampleSink(video);
+    const got = (await all(sink)).map((s) => [s.timestamp, number(s.toVideoFrame())]);
+    expect(got.length).toBe(video.times.length);
+    expect(got[0][0]).toBeGreaterThanOrEqual(0);
+    got.forEach(([, n], i) => expect(n).toBe((got[0][1] as number) + i));
+    expect(number((await sink.getSample(video.times[3])).toVideoFrame())).toBe((got[0][1] as number) + 3);
+  });
+
+  it('two frames one tick apart are two frames: each is found by its own time', async () => {
+    const { video } = await open('tick.mp4');
+    const sink = new M.VideoSampleSink(video);
+    expect(video.times[5] - video.times[4]).toBeCloseTo(1 / 12288, 9);
+    expect(number((await sink.getSample(video.times[4])).toVideoFrame())).toBe(4);
+    expect(number((await sink.getSample(video.times[5])).toVideoFrame())).toBe(5);
+    expect(number((await sink.samples(video.times[5]).next()).value.toVideoFrame())).toBe(5);
   });
 });
