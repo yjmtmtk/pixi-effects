@@ -2,9 +2,10 @@
 // Web Audio for Node: exactly what the library's mix uses (buffers, buffer sources, gains with their automation, an offline render), and
 // decoding by ffmpeg. The library's own mixdown() runs on it unchanged.
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const A: any = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/audio.mjs')).href);
@@ -97,6 +98,25 @@ describe.skipIf(!hasFfmpeg)('decoding by ffmpeg', () => {
     expect(b.numberOfChannels).toBe(2);
     expect(b.getChannelData(0)[100]).toBeCloseTo(0.1 + 0.7071 * 0.2, 3);
     expect(b.getChannelData(1)[100]).toBeCloseTo(0.7071 * 0.1, 3);         // FR 0, FC 0.1, SR 0
+  });
+  it('a file with two sound streams: the first, which the channel count was read from (not the one ffmpeg would pick, with more channels)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pe-audio-two-'));
+    try {
+      const f = join(dir, 'two.mka');
+      spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'aevalsrc=0.25:s=48000:d=0.2', '-f', 'lavfi', '-i', 'aevalsrc=0.05|0.05|0.05|0.05|0.05|0.05:s=48000:d=0.2:c=5.1(side)',
+        '-map', '0', '-map', '1', '-c:a', 'pcm_f32le', '-disposition:a:0', '0', '-disposition:a:1', 'default', f]);
+      const b = await A.decodeWithFfmpeg(readFileSync(f), 48000);
+      expect(b.numberOfChannels).toBe(1);
+      expect(b.getChannelData(0)[100]).toBeCloseTo(0.25, 3);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('decoding does not hold the page up: the channel count is read without waiting for ffprobe', () => {
+    const wav = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.2', '-c:a', 'pcm_f32le', '-f', 'wav', 'pipe:1']).stdout;
+    const t0 = performance.now();
+    const p = A.decodeWithFfmpeg(wav, 48000);
+    const held = performance.now() - t0;
+    expect(held).toBeLessThan(10);
+    return p;
   });
   it("what ffmpeg cannot read is an EncodingError, as browsers name it", async () => {
     await expect(A.decodeWithFfmpeg(Uint8Array.of(1, 2, 3), 48000)).rejects.toThrow(/^EncodingError/);

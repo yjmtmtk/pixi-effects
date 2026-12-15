@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 
 export class NodeAudioBuffer {
   constructor({ numberOfChannels = 1, length, sampleRate }) {
@@ -179,29 +179,33 @@ export class NodeAudioContext extends BaseContext {
  * level; ffmpeg's own up-mix to two would be 3 dB down). Anything with more channels becomes stereo: ffmpeg's down-mix of 5.1 is the Web
  * Audio speaker rule (L + 0.7071 (C + SL), the LFE left out).
  */
-export function decodeWithFfmpeg(bytes, sampleRate) {
-  // a file, not a pipe: an mp4 / m4a with its index at the end needs to seek
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pe-decode-'));
-  const file = path.join(dir, 'in');
-  fs.writeFileSync(file, bytes);
-  const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=channels', '-of', 'csv=p=0', file], { encoding: 'utf8' });
-  const channels = Number(probe.stdout?.trim()) === 1 ? 1 : 2;
-  return new Promise((resolve, reject) => {
-    const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', file, '-vn', '-f', 'f32le', '-ac', String(channels), '-ar', String(sampleRate), 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
-    const chunks = [];
-    let err = '';
-    ff.stdout.on('data', c => chunks.push(c));
-    ff.stderr.on('data', d => { err += d; });
-    ff.on('error', e => { fs.rmSync(dir, { recursive: true, force: true }); reject(new Error(`EncodingError: ffmpeg could not be run (${e.message})`)); });
-    ff.on('close', code => {
-      fs.rmSync(dir, { recursive: true, force: true });
-      const all = Buffer.concat(chunks);
-      if (code !== 0 || all.length === 0) { reject(new Error(`EncodingError: ffmpeg could not decode the audio (${err.trim().split('\n').pop() || `exit ${code}`})`)); return; }
-      const frames = Math.floor(all.length / (4 * channels));
-      const f = new Float32Array(all.buffer.slice(all.byteOffset, all.byteOffset + frames * channels * 4));
-      const out = new NodeAudioBuffer({ numberOfChannels: channels, length: frames, sampleRate });
-      for (let c = 0; c < channels; c++) { const d = out.getChannelData(c); for (let i = 0; i < frames; i++) d[i] = f[channels * i + c]; }
-      resolve(out);
+export async function decodeWithFfmpeg(bytes, sampleRate) {
+  // a file, not a pipe: an mp4 / m4a with its index at the end needs to seek. Nothing here waits in place: the page runs on meanwhile.
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pe-decode-'));
+  try {
+    const file = path.join(dir, 'in');
+    await fs.promises.writeFile(file, bytes);
+    // the first sound stream, as a browser decodes it: its channel count, and that stream decoded (not the one ffmpeg would pick)
+    const probed = await new Promise((resolve) => {
+      execFile('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=channels', '-of', 'csv=p=0', file], { encoding: 'utf8' }, (e, stdout) => resolve(e ? '' : stdout));
     });
-  });
+    const channels = Number(String(probed).trim()) === 1 ? 1 : 2;
+    return await new Promise((resolve, reject) => {
+      const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', file, '-map', '0:a:0', '-vn', '-f', 'f32le', '-ac', String(channels), '-ar', String(sampleRate), 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const chunks = [];
+      let err = '';
+      ff.stdout.on('data', c => chunks.push(c));
+      ff.stderr.on('data', d => { err += d; });
+      ff.on('error', e => reject(new Error(`EncodingError: ffmpeg could not be run (${e.message})`)));
+      ff.on('close', code => {
+        const all = Buffer.concat(chunks);
+        if (code !== 0 || all.length === 0) { reject(new Error(`EncodingError: ffmpeg could not decode the audio (${err.trim().split('\n').pop() || `exit ${code}`})`)); return; }
+        const frames = Math.floor(all.length / (4 * channels));
+        const f = new Float32Array(all.buffer.slice(all.byteOffset, all.byteOffset + frames * channels * 4));
+        const out = new NodeAudioBuffer({ numberOfChannels: channels, length: frames, sampleRate });
+        for (let c = 0; c < channels; c++) { const d = out.getChannelData(c); for (let i = 0; i < frames; i++) d[i] = f[channels * i + c]; }
+        resolve(out);
+      });
+    });
+  } finally { await fs.promises.rm(dir, { recursive: true, force: true }); }
 }
