@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.10.0
 
 - **`pixi-effects render --native` (experimental): a file without Chrome.** The page's scripts run in Node: PixiJS draws with WebGPU through Dawn (`webgpu`), 2D drawing, images and fonts go through the napi canvas (`@napi-rs/canvas`), and ffmpeg encodes mp4 (H.264 / AAC), wav or ogg. The frames, range, motion blur, `--var`, `--size`, quality and the mix are the library's own, as in Chrome's export; the file is within about 1/255 of Chrome's (text is drawn by Skia) and twice the same page gives the same frames. It needs `npm i -D pixi-effects pixi.js webgpu @napi-rs/canvas` in the page's folder and ffmpeg (the command says the line when something is missing); a GLSL shader (write `wgsl`), a video layer and a video asset stop it before the first frame, naming them. The page runs as a Node program with your rights: render natively only pages you trust. Neither package is a dependency of pixi-effects.
 
