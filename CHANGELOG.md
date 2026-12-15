@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **`render --native` draws video layers.** ffmpeg decodes them where mediabunny does in the browser (a stand-in module the native run gives for `mediabunny`): the frames Chrome's export draws (the file's own timestamps, the frame that starts at or before the layer's time, a phone video's rotation not applied), `loop`, `speed`, `time` keyframes, a video as a mask, the video's sound in the mix; the colour matrix the file names, BT.709 when it names none. A test film with every one of these is within 0.9/255 of Chrome's export. Nothing is refused but a GLSL shader.
+- **Fixed in `render --native`:** a page whose import map points a package at a file of its own (`"@pixi/3d": "./node_modules/@pixi/3d/dist/pixijs-3d.mjs"`) got a second copy of it in the library's own imports and drew no 3D (it warned `parser id conflict`); the library's bare imports now go through the page's import map, as in the browser. A mono sound file was 3 dB quieter than in Chrome (ffmpeg's up-mix); it decodes as one channel, as a browser decodes it.
+- **Faster `render --native`:** a canvas becomes a texture from its own premultiplied pixels (no per-pixel loop): a 20 s 1080p page with a video renders in about 12 s instead of 19 s on an M1 Pro.
+
 ## 1.10.0
 
 - **`pixi-effects render --native` (experimental): a file without Chrome.** The page's scripts run in Node: PixiJS draws with WebGPU through Dawn (`webgpu`), 2D drawing, images and fonts go through the napi canvas (`@napi-rs/canvas`), and ffmpeg encodes mp4 (H.264 / AAC), wav or ogg. The frames, range, motion blur, `--var`, `--size`, quality and the mix are the library's own, as in Chrome's export; the file is within about 1/255 of Chrome's (text is drawn by Skia) and twice the same page gives the same frames. It needs `npm i -D pixi-effects pixi.js webgpu @napi-rs/canvas` in the page's folder and ffmpeg (the command says the line when something is missing); a GLSL shader (write `wgsl`), a video layer and a video asset stop it before the first frame, naming them. The page runs as a Node program with your rights: render natively only pages you trust. Neither package is a dependency of pixi-effects.

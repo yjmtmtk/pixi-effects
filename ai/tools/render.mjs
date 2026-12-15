@@ -71,7 +71,7 @@ export const SPEC = {
     { flag: '--timeout', value: 'SECONDS', help: 'give up after that long (default 900)' },
     { flag: '--root', value: 'DIR', help: 'the folder served (default: the nearest folder above the page with dist/)' },
     { flag: '--chrome', value: 'PATH', help: 'the Chrome / Chromium to use (or set CHROME_PATH)' },
-    { flag: '--native', help: 'experimental: render without Chrome (Node + Dawn + ffmpeg; mp4, wav, ogg; no glsl shaders, no video layers; needs npm i -D webgpu @napi-rs/canvas and ffmpeg)' },
+    { flag: '--native', help: 'experimental: render without Chrome (Node + Dawn + ffmpeg; mp4, wav, ogg; video layers by ffmpeg; no glsl shaders; needs npm i -D webgpu @napi-rs/canvas and ffmpeg)' },
   ],
   renamed: { '--fail-on-warn': '--strict (the same word as in check: a warning, or anything it would only list, fails the run)' },
 };

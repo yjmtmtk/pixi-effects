@@ -38,7 +38,7 @@ async function open(n: string) {
 }
 async function all(sink: any, start = 0) { const out: any[] = []; for await (const s of sink.samples(start)) out.push(s); return out; }
 
-describe.skipIf(!hasFfmpeg)('the mediabunny stand-in', () => {
+describe.skipIf(!hasFfmpeg)('the mediabunny stand-in', { timeout: 30_000 }, () => {   // each test starts ffmpeg several times: slow on a busy machine
   it('has the names the library loads it by, and an Output that says what native rendering writes with', () => {
     for (const k of ['Input', 'BlobSource', 'ALL_FORMATS', 'Output', 'WavOutputFormat', 'BufferTarget', 'Conversion', 'VideoSampleSink']) expect(M[k], k).toBeDefined();
     expect(typeof M.Output).toBe('function');
