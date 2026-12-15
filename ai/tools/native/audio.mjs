@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 export class NodeAudioBuffer {
   constructor({ numberOfChannels = 1, length, sampleRate }) {
@@ -173,14 +173,21 @@ export class NodeAudioContext extends BaseContext {
   close() { this.state = 'closed'; return Promise.resolve(); }
 }
 
-/** Decode a sound file to stereo float samples at `sampleRate` with ffmpeg. What ffmpeg cannot read rejects as an `EncodingError`. */
+/**
+ * Decode a sound file to float samples at `sampleRate` with ffmpeg. What ffmpeg cannot read rejects as an `EncodingError`.
+ * A mono file stays one channel at its own level, as a browser's decodeAudioData gives it (the mix plays one channel on both sides at full
+ * level; ffmpeg's own up-mix to two would be 3 dB down). Anything with more channels becomes stereo: ffmpeg's down-mix of 5.1 is the Web
+ * Audio speaker rule (L + 0.7071 (C + SL), the LFE left out).
+ */
 export function decodeWithFfmpeg(bytes, sampleRate) {
   // a file, not a pipe: an mp4 / m4a with its index at the end needs to seek
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pe-decode-'));
   const file = path.join(dir, 'in');
   fs.writeFileSync(file, bytes);
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=channels', '-of', 'csv=p=0', file], { encoding: 'utf8' });
+  const channels = Number(probe.stdout?.trim()) === 1 ? 1 : 2;
   return new Promise((resolve, reject) => {
-    const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', file, '-vn', '-f', 'f32le', '-ac', '2', '-ar', String(sampleRate), 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', file, '-vn', '-f', 'f32le', '-ac', String(channels), '-ar', String(sampleRate), 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
     const chunks = [];
     let err = '';
     ff.stdout.on('data', c => chunks.push(c));
@@ -190,11 +197,10 @@ export function decodeWithFfmpeg(bytes, sampleRate) {
       fs.rmSync(dir, { recursive: true, force: true });
       const all = Buffer.concat(chunks);
       if (code !== 0 || all.length === 0) { reject(new Error(`EncodingError: ffmpeg could not decode the audio (${err.trim().split('\n').pop() || `exit ${code}`})`)); return; }
-      const frames = Math.floor(all.length / 8);
-      const f = new Float32Array(all.buffer, all.byteOffset, frames * 2);
-      const out = new NodeAudioBuffer({ numberOfChannels: 2, length: frames, sampleRate });
-      const l = out.getChannelData(0), r = out.getChannelData(1);
-      for (let i = 0; i < frames; i++) { l[i] = f[2 * i]; r[i] = f[2 * i + 1]; }
+      const frames = Math.floor(all.length / (4 * channels));
+      const f = new Float32Array(all.buffer.slice(all.byteOffset, all.byteOffset + frames * channels * 4));
+      const out = new NodeAudioBuffer({ numberOfChannels: channels, length: frames, sampleRate });
+      for (let c = 0; c < channels; c++) { const d = out.getChannelData(c); for (let i = 0; i < frames; i++) d[i] = f[channels * i + c]; }
       resolve(out);
     });
   });

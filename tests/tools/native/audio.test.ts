@@ -84,6 +84,20 @@ describe.skipIf(!hasFfmpeg)('decoding by ffmpeg', () => {
     expect(b.numberOfChannels).toBe(2); expect(b.sampleRate).toBe(48000);
     expect(Math.abs(b.length / 48000 - seconds)).toBeLessThan(0.05);
   });
+  it('a mono file stays one channel at its own level, as a browser decodes it (the mix sends it to both sides at full level)', async () => {
+    const wav = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.5', '-c:a', 'pcm_f32le', '-f', 'wav', 'pipe:1']).stdout;
+    const b = await A.decodeWithFfmpeg(wav, 48000);
+    expect(b.numberOfChannels).toBe(1);
+    expect(Math.max(...b.getChannelData(0))).toBeCloseTo(0.125, 2);       // lavfi's sine is 1/8: not 3 dB down (ffmpeg's own -ac 2 up-mix)
+  });
+  it('a 5.1 file is mixed down to stereo with the Web Audio speaker rule (L + 0.7071 (C + SL)), the LFE left out', async () => {
+    // one tone per channel at 0.1: FL 0.1, FC 0.1, LFE 0.1, SL 0.1 → left 0.1 + 0.7071 × 0.2
+    const wav = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'aevalsrc=0.1|0|0.1|0.1|0.1|0:s=48000:d=0.2:c=5.1(side)', '-c:a', 'pcm_f32le', '-f', 'wav', 'pipe:1']).stdout;
+    const b = await A.decodeWithFfmpeg(wav, 48000);
+    expect(b.numberOfChannels).toBe(2);
+    expect(b.getChannelData(0)[100]).toBeCloseTo(0.1 + 0.7071 * 0.2, 3);
+    expect(b.getChannelData(1)[100]).toBeCloseTo(0.7071 * 0.1, 3);         // FR 0, FC 0.1, SR 0
+  });
   it("what ffmpeg cannot read is an EncodingError, as browsers name it", async () => {
     await expect(A.decodeWithFfmpeg(Uint8Array.of(1, 2, 3), 48000)).rejects.toThrow(/^EncodingError/);
   });
