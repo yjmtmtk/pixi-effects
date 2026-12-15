@@ -17,7 +17,7 @@ import { namedScenes } from './scenes';
 import { collectTimeFilters, type TimeFilter } from './timeFilters';
 import { resolveAtList, reviewMovie, type ReviewOptions, type ReviewReport } from './review';
 import { onionAlphas, onionTimes } from './onion';
-import { exportFrames } from './Renderer';
+import { exportFrames, planExport, type ExportPlan } from './Renderer';
 import { expandTransitions, carryTransitionWindows } from './Transitions';
 import { canvasProblems, canvasReport, type CanvasRow } from './canvasCheck';
 import { inspectScene, type InspectReport, type InspectOptions } from './inspect';
@@ -996,6 +996,15 @@ export class Movie {
       this._emitError('rebuild', err);
       throw err;
     }
+  }
+
+  /**
+   * @internal What `render(options)` would cover (frames, motion blur, size, the sound cut to the range), without encoding anything. The native
+   * renderer (`pixi-effects render --native`) draws these frames itself and encodes them with ffmpeg.
+   */
+  _exportPlan(options: RenderOptions = {}): ExportPlan {
+    this._requireReady('render');
+    return planExport(this, options);
   }
 
   /**

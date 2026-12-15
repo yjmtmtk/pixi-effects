@@ -653,6 +653,8 @@ The same layer written in WGSL, the language of WebGPU. Everything above holds (
 4. **Names WGSL keeps**: a uniform cannot be called `mainImage`, `peShader`, `PeShader`, `pePos`, `pe_main` or `pe_vertex` (the layer uses them), nor a WGSL keyword, reserved word or type. WGSL reserves some words that GLSL lets you use: `target`, `type`, `set`, `get`, `mod`, `new`, `self`, `filter`, `module`, `common`, `final`, `null`, `ref` (and `loop`, `var`, `f32`, `vec3f`, …): a GLSL shader moved to WGSL with `uniforms: { target: … }` must rename it. Such a name warns with what was wrong and is left out.
 5. Code written as GLSL under `wgsl:` (or WGSL under `glsl:`) warns and names the right key.
 
+Native rendering (`pixi-effects render --native`, no Chrome) has no WebGL: a `glsl` (or `fragment`) shader cannot be drawn there and stops the render with a sentence; a `wgsl` shader can. Write `wgsl` when the video will be rendered natively.
+
 ### `canvas`
 
 A picture drawn by **your own function of the time**, into a canvas of the layer's own, shown like an image at its place in the stack. Use it for what no other layer draws: an afterimage, rings that grow, a brush stroke, a waveform, a pixel sprite, a chart, a simulation. It is the escape hatch for "I want to draw this myself".
