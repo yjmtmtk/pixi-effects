@@ -88,6 +88,18 @@ describe('render.mjs — pure helpers', () => {
     expect(tool.USAGE).toContain('--hardware');
   });
 
+  it("warmScript: the Chrome render starts the H.264 encoder at the page's first line, only for an export that will use its constant-quality mode", () => {
+    const warm = (...args: string[]) => tool.warmScript(tool.parseRenderArgs(['p.html', ...args]));
+    const script = warm();
+    expect(script).toContain("bitrateMode: 'quantizer'"); expect(script).toContain('__pixiEffectsEncoderWarm');
+    expect(warm('-o', 'a.mov')).toBe(script);
+    expect(warm('--quality', 'low', '--video-codec', 'avc', '--hardware', 'prefer-hardware')).toBe(script);
+    for (const args of [['-o', 'a.webm'], ['-o', 'a.mkv'], ['-o', 'a.wav'], ['-o', 'a.pdf'], ['--video-codec', 'hevc'], ['--video-bitrate', '8M'], ['--hardware', 'prefer-software'], ['--native']]) {
+      expect(warm(...args), args.join(' ')).toBe(null);
+    }
+    expect(warm('--video-bitrate', 'medium')).toBe(script);   // a quality word is still the constant-quality mode
+  });
+
   it('--native: mp4, wav and ogg with the options that apply; what is Chrome\'s is refused with a sentence', () => {
     expect(tool.parseRenderArgs(['p.html', '--native']).native).toBe(true);
     expect(tool.parseRenderArgs(['p.html', '--native', '-o', 'a.wav']).format).toBe('wav');

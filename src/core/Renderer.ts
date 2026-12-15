@@ -6,6 +6,7 @@ import type { MotionBlurSpec, ResolvedMotionBlur } from './motionBlur';
 import { resolveRange, resolveRenderOptions, sliceChannels } from './renderRange';
 import { parseBitrate, chooseVideoCodec, isAudioFormat, type AudioFormat } from './renderOptions';
 import { warnUnknownOptions } from './options';
+import { warmH264Encoder, warmsEncoder } from './encoderWarmup';
 
 /** Audio codecs to try for each container, best first (the first one the browser can encode wins). */
 const AUDIO_PREFERENCE = {
@@ -143,6 +144,8 @@ export async function exportFrames(movie: Movie, options: RenderOptions = {}): P
   if (!['mp4', 'mov', 'webm', 'mkv'].includes(fmt)) throw new Error(`pixi-effects: render({ format: "${String(fmt)}" }): use mp4, mov, webm, mkv (a picture) or wav, ogg (only the sound)`);
   warnUnknownOptions('movie.render({ video })', options.video, ['codec', 'bitrate', 'hardware', 'keyFrameInterval']);
   warnUnknownOptions('movie.render({ audio })', options.audio, ['codec', 'bitrate']);
+  // start Chrome's H.264 encoder now (about 4 s, once per browser) while mediabunny loads: see encoderWarmup.ts
+  if (warmsEncoder(fmt, { ...options.video, bitrate: eff.bitrate ?? undefined })) warmH264Encoder();
   const M = await loadMediabunny();
   const videoBitrate = bitrateOf(M, eff.bitrate ?? 'high');
   const opts = {

@@ -190,6 +190,23 @@ const renderScript = (format, quality, videoCodec, audioCodec, motionBlur, shutt
 })()`;
 
 /** The script the Chrome render runs in the page, from the parsed command (what the tests read: every option reaches movie.render). */
+// Chrome's H.264 encoder takes about 4 s to start its constant-quality mode, once per browser (src/core/encoderWarmup.ts):
+// one 16 × 16 frame at the page's first line starts it while the page loads. The same as the library's warmH264Encoder, which then does nothing.
+const WARM_ENCODER = `(() => { try { if (typeof VideoEncoder === 'undefined' || globalThis.__pixiEffectsEncoderWarm) return; globalThis.__pixiEffectsEncoderWarm = true;
+  const c = new OffscreenCanvas(16, 16); c.getContext('2d').fillRect(0, 0, 16, 16);
+  const enc = new VideoEncoder({ output: () => {}, error: () => {} });
+  enc.configure({ codec: 'avc1.42001f', width: 16, height: 16, framerate: 30, bitrateMode: 'quantizer' });
+  const f = new VideoFrame(c, { timestamp: 0 }); try { enc.encode(f, { keyFrame: true, avc: { quantizer: 30 } }); } finally { f.close(); }
+  enc.flush().then(() => enc.close(), () => {}); } catch (e) {} })();`;
+/** The warm-up script for a Chrome render that will use that mode (H.264 at a quality word, not the software encoder), else null. */
+export const warmScript = (opts) => {
+  if (opts.native || !['mp4', 'mov'].includes(opts.format)) return null;
+  if (opts.videoCodec && opts.videoCodec !== 'avc') return null;
+  if (opts.hardware === 'prefer-software') return null;
+  if (opts.videoBitrate && !/^(very-low|low|medium|high|very-high)$/.test(opts.videoBitrate)) return null;
+  return WARM_ENCODER;
+};
+
 export const chromeRenderScript = (opts) => renderScript(opts.format, opts.quality, opts.videoCodec, opts.audioCodec, opts.motionBlur, opts.shutter, opts.allStops,
   { range: opts.range, scene: opts.scene, scale: opts.scale, draft: opts.draft, qualityGiven: opts.qualityGiven, hardware: opts.hardware }, opts.videoBitrate);
 
@@ -264,6 +281,8 @@ export async function runRender(opts, log = console.log, progress = () => {}) {
     await cdp.send('Page.enable');
     const url = `http://127.0.0.1:${port}/${path.relative(root, pagePath).split(path.sep).join('/')}${opts.query ? '?' + opts.query : ''}`;
     if (wantsWebgl(opts)) await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: FORCE_WEBGL });
+    const warm = warmScript(opts);
+    if (warm) await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: warm });
     const t0 = Date.now();
     await cdp.send('Page.navigate', { url });
 

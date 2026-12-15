@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Chrome's export starts sooner.** At a quality word an mp4 or mov is encoded in H.264 at a constant quality, and Chrome's hardware encoder took about 4 s to start that mode, once per browser, before the first frame. `render()` now starts it at its first line with one 16 × 16 frame, while mediabunny loads, and `pixi-effects render` starts it as the page opens: the same file, sooner (on an M1 Pro a 15 s 720p page went from 10.7 s to 8.3 s with `pixi-effects render`; a `render()` in the page begins about 0.8 s sooner). A webm or mkv, a bitrate in bits a second and `hardware: 'prefer-software'` do not use that mode and are left as they were. The docs now say what a bitrate in bits a second trades: it starts at once and encodes faster, but the file is as large as the bitrate, whatever the picture holds.
+
 ## 1.12.0
 
 - **`pixi-effects render --hardware H`** (`prefer-hardware`, `prefer-software`, `no-preference`): where the picture is encoded, the words `movie.render({ video: { hardware } })` takes, now from a script too. With `--native`, `prefer-hardware` encodes with ffmpeg's `h264_videotoolbox` (macOS) instead of libx264: on an M1 Pro 30–50 % less CPU time and 35–50 % less memory, as fast or slightly faster, files 3–64 % larger at the same quality (each `--quality` is the VideoToolbox constant quality whose SSIM matched libx264's). Before drawing, one frame is encoded to see that VideoToolbox works here (an Intel Mac has no constant quality: it takes `--video-bitrate`); when it does not, the command stops and says what to do.
