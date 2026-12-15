@@ -32,6 +32,19 @@ await step('text', async () => {
   let bright = 0; for (let i = 0; i < r.data.length; i += 4) if (r.data[i] > 200) bright++;
   return bright;
 });
+await step('canvasTexture', async () => {
+  // a 2D canvas as a texture (what a video, a canvas layer and text upload): opaque blue, half-transparent red, an almost transparent white
+  app.renderer.background.color = '#000000';
+  const c = document.createElement('canvas'); c.width = 64; c.height = 32;
+  const g2 = c.getContext('2d');
+  g2.fillStyle = '#3366cc'; g2.fillRect(0, 0, 20, 32);
+  g2.fillStyle = 'rgba(255, 0, 0, 0.5)'; g2.fillRect(20, 0, 20, 32);
+  g2.fillStyle = 'rgba(255, 255, 255, 0.02)'; g2.fillRect(40, 0, 24, 32);
+  const s = new pixi.Sprite(pixi.Texture.from(c)); app.stage.addChild(s);
+  app.renderer.render(app.stage);
+  const r = await api.readCanvasTexture(app.renderer); s.destroy();
+  return [px(r, 10, 10), px(r, 30, 10), px(r, 50, 10)];
+});
 await step('fetchRelative', async () => { const r = await fetch('./assets/bgm.mp3'); return { ok: r.ok, size: (await r.arrayBuffer()).byteLength }; });
 await step('fetchRootRelative', async () => { const r = await fetch('/tests/films/assets/bgm.mp3'); return { ok: r.ok, size: (await r.arrayBuffer()).byteLength }; });
 await step('fetchMissing', async () => { const r = await fetch('./missing.png'); return { ok: r.ok, status: r.status }; });

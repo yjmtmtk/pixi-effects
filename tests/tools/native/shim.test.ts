@@ -22,6 +22,9 @@ describe.skipIf(!dawn)('the native shim', () => {
   });
   it('an image loads through Assets and draws', () => { expect(r.sprite).toEqual([0, 255, 0, 255]); });
   it('text is rasterised', () => { expect(r.text).toBeGreaterThan(20); });
+  it('a 2D canvas becomes a texture as it is: opaque, half-transparent and almost transparent pixels over black', () => {
+    expect(r.canvasTexture).toEqual([[51, 102, 204, 255], [128, 0, 0, 255], [5, 5, 5, 255]]);
+  });
   it('fetch: relative to the page, root-relative, a missing file, an object URL', () => {
     const size = statSync(resolve(root, 'tests/films/assets/bgm.mp3')).size;
     expect(r.fetchRelative).toEqual({ ok: true, size });
@@ -63,5 +66,16 @@ catch (e) { console.log(e.message); }
 process.exit(0);`;
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, encoding: 'utf8', timeout: 30_000 });
     expect(r.stdout.trim()).toBe('native rendering found no GPU adapter (Dawn): macOS draws with Metal; Linux needs Vulkan, or Mesa 25 or later (lavapipe) on a machine without a GPU; or render without --native');
+  });
+});
+
+describe('swapRedBlue', () => {
+  it('RGBA to BGRA, alpha and green kept, a word at a time or (an odd offset) a byte at a time; the input untouched', async () => {
+    const { swapRedBlue } = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/shim.mjs')).href);
+    const px = Uint8Array.of(1, 2, 3, 4, 250, 128, 0, 255);
+    expect([...swapRedBlue(px)]).toEqual([3, 2, 1, 4, 0, 128, 250, 255]);
+    expect([...px]).toEqual([1, 2, 3, 4, 250, 128, 0, 255]);
+    const odd = new Uint8Array(new ArrayBuffer(9), 1, 8); odd.set(px);
+    expect([...swapRedBlue(odd)]).toEqual([3, 2, 1, 4, 0, 128, 250, 255]);
   });
 });

@@ -31,6 +31,20 @@ const fromDisk = (file) => {
   return new Response(fs.readFileSync(file), { status: 200, headers: { 'content-type': MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream' } });
 };
 
+/** RGBA bytes as BGRA (a new array): a word at a time on a little-endian machine (every one Node runs on here), a byte at a time otherwise. */
+const LITTLE = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+export function swapRedBlue(src) {
+  const n = src.length >> 2;
+  if (LITTLE && src.byteOffset % 4 === 0) {
+    const from = new Uint32Array(src.buffer, src.byteOffset, n), to = new Uint32Array(n);
+    for (let i = 0; i < n; i++) { const v = from[i]; to[i] = (v & 0xff00ff00) | ((v >>> 16) & 0xff) | ((v & 0xff) << 16); }
+    return new Uint8Array(to.buffer);
+  }
+  const out = new Uint8Array(src);
+  for (let i = 0; i < out.length; i += 4) { const r = out[i]; out[i] = out[i + 2]; out[i + 2] = r; }
+  return out;
+}
+
 /** A `fetch` for the page: its own origin read from `root`, a file: URL from disk, everything else handed to Node's fetch. */
 export function makeFetch(root, nodeFetch = globalThis.fetch.bind(globalThis), base = () => globalThis.location?.href ?? `${ORIGIN}/`) {
   return async function fetch(input, init) {
@@ -128,15 +142,18 @@ export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, 
     const isNapi = s && (typeof s.getContext === 'function' || s instanceof Image);
     if (!isNapi) return origCopy.call(this, src, dst, size);
     const w = size.width ?? size[0], h = size.height ?? size[1];
+    // the region w × h at the top left of the source, as copyExternalImageToTexture copies it (PixiJS's text lives in a bigger pooled canvas)
+    let canvas = typeof s.getContext === 'function' ? s : null;
+    if (!canvas) { canvas = createCanvas(w, h); canvas.getContext('2d').drawImage(s, 0, 0); }
+    // a premultiplied texture takes the canvas's own pixels, which Skia keeps premultiplied (as Chrome uploads a canvas): no loop, no
+    // round trip through unpremultiplied values; a straight one takes getImageData's
     let data;
-    const ctx2d = typeof s.getContext === 'function' ? s.getContext('2d') : null;
-    if (ctx2d) data = ctx2d.getImageData(0, 0, w, h).data;
-    else { const tmp = createCanvas(w, h); tmp.getContext('2d').drawImage(s, 0, 0); data = tmp.getContext('2d').getImageData(0, 0, w, h).data; }
     if (dst.premultipliedAlpha) {
-      data = new Uint8ClampedArray(data);
-      for (let i = 0; i < data.length; i += 4) { const a = data[i + 3] / 255; data[i] *= a; data[i + 1] *= a; data[i + 2] *= a; }
-    }
-    if (dst.texture.format.startsWith('bgra')) { data = new Uint8ClampedArray(data); for (let i = 0; i < data.length; i += 4) { const r = data[i]; data[i] = data[i + 2]; data[i + 2] = r; } }
+      const raw = canvas.data(), stride = canvas.width * 4;
+      if (canvas.width === w && canvas.height >= h) data = new Uint8Array(raw.buffer, raw.byteOffset, w * h * 4);
+      else { data = new Uint8Array(w * h * 4); for (let y = 0; y < h; y++) data.set(raw.subarray(y * stride, y * stride + w * 4), y * w * 4); }
+    } else data = canvas.getContext('2d').getImageData(0, 0, w, h).data;
+    if (dst.texture.format.startsWith('bgra')) data = swapRedBlue(data);
     this.writeTexture({ texture: dst.texture, origin: dst.origin ?? [0, 0, 0] }, data, { bytesPerRow: w * 4, rowsPerImage: h }, { width: w, height: h });
   };
 
