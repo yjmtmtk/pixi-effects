@@ -185,6 +185,35 @@ describe.skipIf(!hasFfmpeg)('the mediabunny stand-in', { timeout: 30_000 }, () =
     expect(video.times[5] - video.times[4]).toBeCloseTo(1 / 12288, 9);
     expect(number((await sink.getSample(video.times[4])).toVideoFrame())).toBe(4);
     expect(number((await sink.getSample(video.times[5])).toVideoFrame())).toBe(5);
-    expect(number((await sink.samples(video.times[5]).next()).value.toVideoFrame())).toBe(5);
+    const it5 = sink.samples(video.times[5]);
+    expect(number((await it5.next()).value.toVideoFrame())).toBe(5);
+    await it5.return(undefined);
+  });
+
+  it("the sound's conversion is one of the module's ffmpeg processes: endAll ends it too", async () => {
+    ff('-f', 'lavfi', '-i', 'sine=frequency=440:duration=600', '-c:a', 'flac', file('long.mkv'));
+    const { input } = await open('long.mkv');
+    await input._path();
+    const out = new M.Output({ format: new M.WavOutputFormat(), target: new M.BufferTarget() });
+    const running = (await M.Conversion.init({ input, output: out })).execute().then(() => 'done', (e: Error) => e.message);
+    await new Promise((r) => setImmediate(r));
+    expect(M.liveProcesses()).toBe(1);
+    M.endAll();
+    expect(M.liveProcesses()).toBe(0);
+    expect(await running).toMatch(/ffmpeg could not read the sound of the video/);
+  });
+
+  it('a video opened after endAll (a late load at the end of a run) leaves no temporary folder when the process exits', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pe-mb-exit-'));
+    const script = `const M = await import(${JSON.stringify(pathToFileURL(path.resolve(__dirname, '../../../ai/tools/native/mediabunny.mjs')).href)});
+      const fs = await import('node:fs');
+      const input = (b) => new M.Input({ source: new M.BlobSource(new Blob([b])) });
+      await input(Buffer.from('one'))._path(); M.endAll();
+      await input(Buffer.from('two'))._path();
+      console.log(fs.readdirSync(${JSON.stringify(tmp)}).length);`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, TMPDIR: tmp }, encoding: 'utf8' });
+    expect(r.stdout.trim(), r.stderr).toBe('1');               // the second copy was there while the process ran
+    expect(fs.readdirSync(tmp)).toEqual([]);
+    fs.rmSync(tmp, { recursive: true, force: true });
   });
 });

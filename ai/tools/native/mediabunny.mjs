@@ -18,6 +18,7 @@ const EPS = 1e-6;
 const MATRIX = { bt709: 'bt709', bt470bg: 'bt601', smpte170m: 'bt601', bt2020nc: 'bt2020', bt2020c: 'bt2020', smpte240m: 'smpte240m', fcc: 'fcc' };
 const live = new Set();
 let tempDir = null;
+let exitHooked = false;
 
 /** How many ffmpeg processes are reading frames now (for tests). */
 export function liveProcesses() { return live.size; }
@@ -39,9 +40,12 @@ const ffprobe = (file, args) => new Promise((resolve, reject) => {
 });
 let copies = 0;
 
-/** The Blob as a file ffmpeg can seek in: written once to this run's temporary folder. */
+/** The Blob as a file ffmpeg can seek in: written once to this run's temporary folder (removed by endAll, or when the process exits). */
 async function fileOf(blob) {
-  tempDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'pe-native-video-'));
+  if (!tempDir) {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pe-native-video-'));
+    if (!exitHooked) { exitHooked = true; process.once('exit', () => { if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true }); }); }
+  }
   const file = path.join(tempDir, `v${copies++}`);            // a number taken at once: videos loaded together each get their own
   const out = fs.createWriteStream(file);
   for await (const chunk of blob.stream()) if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
@@ -137,11 +141,12 @@ export class Conversion {
     const file = await this.input._path();
     const wav = await new Promise((resolve, reject) => {
       const p = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', file, '-map', '0:a:0', '-vn', '-c:a', 'pcm_f32le', '-f', 'wav', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      live.add(p);
       const chunks = []; let err = '';
       p.stdout.on('data', (c) => chunks.push(c));
       p.stderr.on('data', (d) => { err = (err + d).slice(-800); });
-      p.on('error', reject);
-      p.on('close', (code) => (code === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error(`ffmpeg could not read the sound of the video: ${err.trim() || `exit ${code}`}`))));
+      p.on('error', (e) => { live.delete(p); reject(e); });
+      p.on('close', (code) => (live.delete(p), code === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error(`ffmpeg could not read the sound of the video: ${err.trim() || `exit ${code}`}`))));
     });
     // ffmpeg writes the RIFF sizes as unknown (0xFFFFFFFF) on a pipe: set them, as a file's header has them
     wav.writeUInt32LE(wav.length - 8, 4);
