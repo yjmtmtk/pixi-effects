@@ -115,7 +115,8 @@
     "typecheck": "tsc --noEmit",
     "build:ai": "node scripts/build-llms.mjs",
     "prepublishOnly": "node scripts/release-check.mjs --gate",
-    "build:sounds": "vite-node scripts/build-sounds.ts"
+    "build:sounds": "vite-node scripts/build-sounds.ts",
+    "test:native": "vitest run tests/tools/native tests/films/native.test.ts"
   },
   "dependencies": {
     "mediabunny": "^1.61.3",

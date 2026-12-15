@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8" /><title>film · native render: the 2D layers</title></head>
+<body style="margin:0">
+  <!--
+    Test film (tests/films/native.test.ts): the 2D layers drawn by `render --native` (Dawn in Node) look as Chrome's export of the same page.
+    1280 x 720, 30 fps, 3 s, no network for its pictures: shapes (rect, circle, a gradient, a path drawn on), text (Latin and Japanese),
+    an image asset given root-relative and one with a query string, a nested composition with a crossfade, a blur filter, a mask, a 2.5D card under a camera.
+  -->
+  <canvas id="stage" width="1280" height="720"></canvas>
+  <script>
+    window.__logs = [];
+    for (const k of ['warn', 'error']) {
+      const orig = console[k].bind(console);
+      console[k] = (...a) => { window.__logs.push(k + ': ' + a.map(x => (x && x.message) || String(x)).join(' ')); orig(...a); };
+    }
+    window.addEventListener('error', e => window.__logs.push('uncaught: ' + e.message));
+  </script>
+  <script type="importmap">
+  { "imports": { "pixi.js": "https://esm.sh/pixi.js@8.23.0?bundle-deps", "mediabunny": "https://esm.sh/mediabunny@1.61.3" } }
+  </script>
+  <script type="module">
+    import { Movie } from '../../dist/index.js';
+    const movie = new Movie();
+    window.movie = movie;
+    const layers = [
+      { type: 'shape', shape: 'rect', name: 'bg', width: 1280, height: 720, initial: { x: 640, y: 360,
+        fillGradient: { type: 'linear', angle: 135, stops: [[0, '#0b1d3a'], [1, '#3a0b2e']] } } },
+      { type: 'shape', shape: 'rect', name: 'bar', width: 220, height: 60, initial: { x: 160, y: 80, fill: '#e76f51', rotation: 0 },
+        keyframes: [{ at: 0, duration: 3, to: { x: 420, rotation: 0.6 }, ease: 'power2.inOut' }] },
+      { type: 'shape', shape: 'circle', name: 'disc', radius: 70, initial: { x: 1100, y: 140, fill: '#2a9d8f', stroke: '#ffffff', strokeWidth: 6 },
+        keyframes: [{ at: 0, duration: 3, to: { y: 300, scale: 1.4 } }] },
+      { type: 'shape', shape: 'path', name: 'squiggle', d: 'M 80 640 C 280 480, 420 760, 620 600 S 960 460, 1200 620',
+        initial: { stroke: '#e9c46a', strokeWidth: 10, trimEnd: 0 }, keyframes: [{ at: 0, duration: 2.5, to: { trimEnd: 1 } }] },
+      { type: 'text', name: 'latin', text: 'Native render', style: { fontSize: 72, fill: '#ffffff', fontWeight: 'bold' },
+        initial: { x: 640, y: 210, anchorX: 0.5, anchorY: 0.5, alpha: 0 }, keyframes: [{ at: 0.2, duration: 1, to: { alpha: 1, y: 190 } }] },
+      { type: 'text', name: 'japanese', text: 'ブラウザなしで書き出す', style: { fontSize: 44, fill: '#f4a261' },
+        initial: { x: 640, y: 280, anchorX: 0.5, anchorY: 0.5 } },
+      { type: 'image', name: 'photo', asset: 'photo', initial: { x: 300, y: 420, anchorX: 0.5, anchorY: 0.5, scale: 0.9 },
+        keyframes: [{ at: 0, duration: 3, to: { rotation: 0.15 } }],
+        filters: [{ type: 'blur', strength: 2 }] },
+      { type: 'image', name: 'photoQuery', asset: 'photoQ', initial: { x: 980, y: 470, anchorX: 0.5, anchorY: 0.5, scale: 0.8 },
+        mask: { type: 'shape', shape: 'circle', radius: 110, initial: { x: 980, y: 470, fill: '#ffffff' }, keyframes: [{ at: 0, duration: 3, to: { radius: 70 } }] } },
+      { type: 'composition', name: 'group', width: 320, height: 180, initial: { x: 640, y: 470, anchorX: 0.5, anchorY: 0.5 },
+        layers: [
+          { type: 'shape', shape: 'rect', name: 'a', width: 320, height: 180, duration: 3, initial: { x: 160, y: 90, fill: '#264653' } },
+          { type: 'shape', shape: 'rect', name: 'b', width: 320, height: 180, duration: 3, initial: { x: 160, y: 90, fill: '#e9c46a' } },
+          { type: 'text', name: 'label', text: 'A → B', style: { fontSize: 40, fill: '#000000' }, initial: { x: 160, y: 90, anchorX: 0.5, anchorY: 0.5 } },
+        ],
+        transitions: [{ kind: 'crossfade', from: 'a', to: 'b', at: 1, duration: 1 }] },
+      { type: 'camera', name: 'cam', initial: { x: 640, y: 360 }, keyframes: [{ at: 0, duration: 3, to: { x: 700 } }] },
+      { type: 'shape', shape: 'rect', name: 'card', threeD: true, width: 200, height: 120, initial: { x: 1100, y: 620, z: 100, fill: '#a8dadc', rotationY: 0 },
+        keyframes: [{ at: 0, duration: 3, to: { rotationY: 1.0 } }] },
+    ];
+    try {
+      await movie.init({ canvas: document.getElementById('stage'), width: 1280, height: 720, duration: 3, frameRate: 30, background: '#000000',
+        assets: [{ name: 'photo', src: '/tests/films/assets/native-photo.png' }, { name: 'photoQ', src: '/tests/films/assets/native-photo.png?v=2' }],
+        composition: { layers } });
+      window.__ready = true;
+    } catch (e) { window.__logs.push('init failed: ' + (e && e.message || e)); }
+  </script>
+</body>
+</html>

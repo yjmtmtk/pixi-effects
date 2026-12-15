@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8" /><title>film · native render: the scenes, canvas and WGSL</title></head>
+<body style="margin:0">
+  <!--
+    Test film (tests/films/native.test.ts): the free boxes drawn by `render --native` (Dawn in Node) look as Chrome's export of the same page.
+    1280 x 720, 30 fps, 3 s, no network for its pictures: a scene2d layer, a scene3d layer (register3D), a canvas layer and a wgsl shader layer.
+  -->
+  <canvas id="stage" width="1280" height="720"></canvas>
+  <script>
+    window.__logs = [];
+    for (const k of ['warn', 'error']) {
+      const orig = console[k].bind(console);
+      console[k] = (...a) => { window.__logs.push(k + ': ' + a.map(x => (x && x.message) || String(x)).join(' ')); orig(...a); };
+    }
+    window.addEventListener('error', e => window.__logs.push('uncaught: ' + e.message));
+  </script>
+  <script type="importmap">{ "imports": {
+    "pixi.js": "https://esm.sh/pixi.js@8.23.0?bundle-deps", "mediabunny": "https://esm.sh/mediabunny@1.61.3",
+    "@pixi/3d": "../../node_modules/@pixi/3d/dist/pixijs-3d.mjs", "@pixi/3d/extras": "../../node_modules/@pixi/3d/dist/pixijs-3d-extras.mjs" } }</script>
+  <script type="module">
+    import { Movie } from '../../dist/index.js';
+    import { register3D } from '../../dist/3d.js';
+    import { Mesh3D, CubeGeometry, SphereGeometry, Material3D, DirectionalLight, AmbientLight } from '@pixi/3d';
+    import { Graphics } from 'pixi.js';
+    register3D();
+    const movie = new Movie();
+    window.movie = movie;
+    const layers = [
+      { type: 'shape', shape: 'rect', name: 'sky', width: 640, height: 360, initial: { x: 960, y: 180, fill: '#102030' } },
+      { type: 'shader', name: 'field', width: 640, height: 360, initial: { x: 0, y: 0 },
+        wgsl: `
+          fn mainImage(fragCoord: vec2f) -> vec4f {
+            let uv = fragCoord / iResolution.xy;
+            let v = sin(uv.x * 9.0 + iTime * speed) + sin(uv.y * 7.0 - iTime * speed * 1.3);
+            return vec4f(mix(vec3f(0.04, 0.02, 0.18), tint, 0.5 + 0.25 * v), 1.0);
+          }`,
+        uniforms: { tint: '#ff7a3d', speed: 1 }, keyframes: [{ at: 0, to: { 'uniforms.speed': 2 }, duration: 3 }] },
+      { type: 'scene3d', name: 'world', width: 640, height: 360, initial: { x: 640, y: 0 },
+        setup: ({ root, camera }) => {
+          const cube = new Mesh3D({ geometry: new CubeGeometry({ width: 1.4, height: 1.4, depth: 1.4 }), material: new Material3D({ baseColor: 0x7fb4ff, roughness: 0.5, metallic: 0 }) });
+          const ball = new Mesh3D({ geometry: new SphereGeometry({ radius: 0.5 }), material: new Material3D({ baseColor: 0xf4a261, roughness: 0.3, metallic: 0 }) });
+          ball.position.set(1.6, 0, 0);
+          const sun = new DirectionalLight({ intensity: 3 }); sun.rotation.set(-0.8, 0.5, 0);
+          root.addChild(cube, ball, sun, new AmbientLight({ intensity: 0.6 }));
+          camera.position.set(0, 0.8, 5); camera.lookAt({ x: 0, y: 0, z: 0 });
+          return { objects: { cube, ball } };
+        },
+        update: (t, { objects }) => { objects.cube.rotation.set(0.4, t * 1.2, 0); objects.ball.position.y = Math.sin(t * 2) * 0.8; } },
+      { type: 'canvas', name: 'sketch', width: 640, height: 360, initial: { x: 0, y: 360 }, seed: 3,
+        draw: (ctx, t, info) => {
+          ctx.fillStyle = '#1b263b'; ctx.fillRect(0, 0, 640, 360);
+          for (let i = 0; i < 24; i++) { ctx.fillStyle = `hsl(${i * 15}, 70%, 60%)`; ctx.beginPath(); ctx.arc(30 + i * 25, 180 + Math.sin(t * 2 + i * 0.5) * 100, 10, 0, Math.PI * 2); ctx.fill(); }
+          ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 4; ctx.strokeRect(20 + t * 100, 20, 120, 60);
+        } },
+      { type: 'scene2d', name: 'flat', width: 640, height: 360, initial: { x: 640, y: 360 },
+        setup: ({ root }) => {
+          const bg = new Graphics().rect(0, 0, 640, 360).fill(0x0d1b2a);
+          const star = new Graphics({ label: 'star' }).star(0, 0, 5, 80, 36).fill(0xffd166).stroke({ width: 4, color: 0xffffff });
+          const ring = new Graphics({ label: 'ring' }).circle(0, 0, 50).stroke({ width: 10, color: 0x06d6a0 });
+          root.addChild(bg, star, ring);
+          return { objects: { star, ring } };
+        },
+        update: (t, { objects }) => { objects.star.position.set(160 + t * 100, 180); objects.star.rotation = t; objects.ring.position.set(480, 180 + Math.sin(t * 3) * 60); } },
+    ];
+    try {
+      await movie.init({ canvas: document.getElementById('stage'), width: 1280, height: 720, duration: 3, frameRate: 30, background: '#000000',
+        composition: { layers } });
+      window.__ready = true;
+    } catch (e) { window.__logs.push('init failed: ' + (e && e.message || e)); }
+  </script>
+</body>
+</html>

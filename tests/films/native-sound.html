@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8" /><title>film · native render: its sound</title></head>
+<body style="margin:0">
+  <!--
+    Test film (tests/films/native.test.ts): the sound that `render --native` (our OfflineAudioContext in Node, ffmpeg) writes is the mix Chrome's export writes.
+    1280 x 720, 30 fps, 3 s, no network: music (synth), an sfx, the bgm.mp3 asset as an audio layer with a volume keyframe, loudness -16; a moving card.
+  -->
+  <canvas id="stage" width="1280" height="720"></canvas>
+  <script>
+    window.__logs = [];
+    for (const k of ['warn', 'error']) {
+      const orig = console[k].bind(console);
+      console[k] = (...a) => { window.__logs.push(k + ': ' + a.map(x => (x && x.message) || String(x)).join(' ')); orig(...a); };
+    }
+    window.addEventListener('error', e => window.__logs.push('uncaught: ' + e.message));
+  </script>
+  <script type="importmap">
+  { "imports": { "pixi.js": "https://esm.sh/pixi.js@8.23.0?bundle-deps", "mediabunny": "https://esm.sh/mediabunny@1.61.3" } }
+  </script>
+  <script type="module">
+    import { Movie } from '../../dist/index.js';
+    const movie = new Movie();
+    window.movie = movie;
+    const layers = [
+      { type: 'shape', shape: 'rect', name: 'card', width: 240, height: 120, initial: { x: 200, y: 360, fill: '#3a86ff' },
+        keyframes: [{ at: 0, duration: 3, to: { x: 1080 } }] },
+      { type: 'audio', name: 'tune', at: 0, volume: 0.6,
+        music: { bpm: 120, tracks: [{ inst: 'keys', notes: 'Am7:2 G7:2 Fmaj7:2' }, { inst: 'bass', notes: 'a1:2 g1:2 f1:2' }], drums: { kick: 'x...x...', hat: '..x...x.' } } },
+      { type: 'audio', name: 'whoosh', sfx: 'swoosh', at: 1.2, volume: 0.8 },
+      { type: 'audio', name: 'bed', asset: 'bgm', at: 0, volume: 0.5, keyframes: [{ at: 2, duration: 1, to: { volume: 0 } }] },
+    ];
+    try {
+      await movie.init({ canvas: document.getElementById('stage'), width: 1280, height: 720, duration: 3, frameRate: 30, background: '#101828', loudness: -16,
+        assets: [{ name: 'bgm', src: 'assets/bgm.mp3' }],
+        composition: { layers } });
+      window.__ready = true;
+    } catch (e) { window.__logs.push('init failed: ' + (e && e.message || e)); }
+  </script>
+</body>
+</html>
