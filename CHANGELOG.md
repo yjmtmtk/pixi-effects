@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.11.1
 
 - **Fixed:** a 10-bit HDR video (HLG or PQ, HEVC) drew nothing, in playback and in the export, with no warning: Chrome gives its frames GPU-backed, with no `allocationSize()`, and the frame cache took the error for a passing hiccup. They are drawn now. A video whose frames fail every time says so once, as a warning naming the layer, instead of only at debug level.
 
