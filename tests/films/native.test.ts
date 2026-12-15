@@ -11,10 +11,13 @@
 import { describe, it, expect } from 'vitest';
 import { readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { chromeFile, diff, frameAt, frameCount, framemd5, lastNative, loudness, nativeEnabled, renderNative } from './support/native';
+import { chromeFile, diff, frameAt, frameCount, framemd5, lastNative, lastNativeAll, loudness, nativeEnabled, renderNative } from './support/native';
 
 const MEAN = 3;               // in /255: diff() returns the mean of 0–255 values
 const OVER = 0.02;
+/** Each film's own bound, about twice what it measured (2026-12-15): a change that moves a film this far is a regression to look at,
+ *  though it stays within the general tolerance (a canvas uploaded scaled instead of cut moved native-scenes from 0.45 to 2.3). */
+const OWN: Record<string, number> = { 'native-layers': 2, 'native-scenes': 1, 'native-sound': 0.5, 'native-video': 1.5 };
 const FRAMES = [0, 45, 89];
 
 const native = describe.skipIf(!nativeEnabled);
@@ -23,12 +26,14 @@ const native = describe.skipIf(!nativeEnabled);
 async function againstChrome(name: string): Promise<void> {
   const n = await renderNative(name);
   const timing = lastNative.trim().split('\n').pop();
+  // a film warns of nothing in Chrome: natively neither (two copies of a package warned "parser id conflict" and drew no 3D)
+  expect(lastNativeAll.split('\n').filter((l) => /^page: (warn|error)/.test(l)), `${name}: the page's warnings`).toEqual([]);
   const c = await chromeFile(name);
   expect(await frameCount(n), 'the native file has the 90 frames of 3 s at 30 fps').toBe(90);
   for (const f of FRAMES) {
     const d = diff(await frameAt(n, f), await frameAt(c, f));
     console.log(`[native] ${name} frame ${f}: mean ${d.mean.toFixed(3)}/255, over-40 ${(d.over * 100).toFixed(3)} % · ${timing}`);
-    expect(d.mean, `${name} frame ${f}: mean difference from Chrome's export`).toBeLessThanOrEqual(MEAN);
+    expect(d.mean, `${name} frame ${f}: mean difference from Chrome's export`).toBeLessThanOrEqual(Math.min(MEAN, OWN[name] ?? MEAN));
     expect(d.over, `${name} frame ${f}: share of values off by more than 40/255`).toBeLessThanOrEqual(OVER);
   }
   // The tolerance is wider than one frame of motion (text alone differs by about 1/255): the timing is pinned apart. Native frame 45 is

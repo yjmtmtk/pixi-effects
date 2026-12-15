@@ -32,10 +32,13 @@ export async function renderNative(name: string, args: string[] = []): Promise<s
   const r = await run(process.execPath, [join(root, 'ai/tools/pixi-effects.mjs'), 'render', `tests/films/${name}.html`, '--native', '-o', out, ...args]);
   if (r.code !== 0 || !existsSync(out)) throw new Error(`render --native ${name} ${args.join(' ')} exited ${r.code}:\n${r.stdout}\n${r.stderr}`);
   lastNative = r.stdout.toString();
+  lastNativeAll = `${r.stdout}\n${r.stderr}`;
   return out;
 }
-/** What the last `renderNative` printed (its result line holds the time it took). */
+/** What the last `renderNative` printed on its output (its result line holds the time it took). */
 export let lastNative = '';
+/** Everything the last `renderNative` printed, its error output too (the page's warnings, the notes). */
+export let lastNativeAll = '';
 
 /** Chrome's export of the same film (`movie.render(opts)` in the page) written to a temp file: its path. */
 export async function chromeFile(name: string, opts: object = {}): Promise<string> {
