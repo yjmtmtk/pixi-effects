@@ -1,0 +1,307 @@
+/**
+ * The browser a pixi-effects page needs, in Node: Dawn (the `webgpu` package) as `navigator.gpu`, the napi canvas for 2D drawing, images
+ * and fonts, our own Web Audio (`audio.mjs`), and a `fetch` that reads the page's files. Started from the 2026-12-01 spike (pixi-server's
+ * `container/shim.mjs`): a canvas whose 'webgpu' context renders into a texture we can read back, `copyExternalImageToTexture` for napi
+ * images, and PixiJS's DOMAdapter pointed at all of it.
+ *
+ * The page is given an address of its own, `http://pixi-effects.local/<its path under the root>`, as Chrome's render serves it from a
+ * root folder: a relative URL, a root-relative one (`/img/a.png`) and `location` mean what they mean there. A URL on that origin is read
+ * from the root folder on disk; any other `http(s):`, `data:` or `blob:` URL is fetched as Node fetches it.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { resolveObjectURL } from 'node:buffer';
+import { pathToFileURL } from 'node:url';
+import { NodeAudioBuffer, NodeAudioContext, NodeOfflineAudioContext } from './audio.mjs';
+
+export const ORIGIN = 'http://pixi-effects.local';
+let installed = null;
+
+const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.avif': 'image/avif',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.flac': 'audio/flac', '.opus': 'audio/ogg', '.aac': 'audio/aac',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.json': 'application/json', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
+  '.ttf': 'font/ttf', '.otf': 'font/otf', '.woff': 'font/woff', '.woff2': 'font/woff2', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json',
+  '.ktx2': 'image/ktx2', '.sf3': 'application/octet-stream', '.html': 'text/html', '.txt': 'text/plain' };
+
+/** A `fetch` for the page: its own origin read from `root`, everything else handed to Node's fetch. */
+export function makeFetch(root, nodeFetch = globalThis.fetch.bind(globalThis), base = () => globalThis.location?.href ?? `${ORIGIN}/`) {
+  return async function fetch(input, init) {
+    const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const url = new URL(raw, base());
+    if (url.origin === ORIGIN) {
+      const file = path.join(root, decodeURIComponent(url.pathname));
+      if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return new Response('not found', { status: 404, statusText: 'Not Found' });
+      return new Response(fs.readFileSync(file), { status: 200, headers: { 'content-type': MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream' } });
+    }
+    if (url.protocol === 'blob:') {
+      const blob = resolveObjectURL(url.href);
+      if (!blob) throw new TypeError(`Failed to fetch ${url.href}: the object URL was revoked`);
+      return new Response(blob, { status: 200, headers: { 'content-type': blob.type || 'application/octet-stream' } });
+    }
+    return nodeFetch(url.href, init);
+  };
+}
+
+/**
+ * Install the globals once for this process. `pageFile`: the page; `root`: the folder its root-relative URLs are read from (Chrome's server
+ * root); `query`: the page address's query; `canvases`: the page's `<canvas id width height>` elements.
+ */
+export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, query = '', canvases = [] }) {
+  if (installed) {
+    if (installed.pageFile !== pageFile) throw new Error('native shim already installed');
+    return installed.api;
+  }
+  const { createCanvas, Image, ImageData, Path2D, GlobalFonts, loadImage } = napi;
+  const g = globalThis;
+  const rel = path.relative(root, pageFile).split(path.sep).join('/');
+  const href = `${ORIGIN}/${rel}${query ? `?${query.replace(/^\?/, '')}` : ''}`;
+
+  // ── WebGPU (Dawn): a CPU-only machine has only a software adapter, handed out to forceFallbackAdapter alone
+  Object.assign(g, webgpu.globals);
+  const gpu = webgpu.create((process.env.DAWN_OPTS ?? '').split(';').filter(Boolean));
+  const requestAdapter = gpu.requestAdapter.bind(gpu);
+  gpu.requestAdapter = async (opts = {}) => (await requestAdapter(opts)) ?? requestAdapter({ ...opts, forceFallbackAdapter: true });
+  const adapter = await gpu.requestAdapter();
+  const info = adapter?.info ?? {};
+  const adapterLabel = `${info.description || [info.vendor, info.architecture].filter(Boolean).join(' ') || 'unknown adapter'}${info.isFallbackAdapter ? ' (software)' : ''}`;
+
+  // ── a canvas whose 'webgpu' context renders into a texture we can read back
+  class NodeGPUCanvasContext {
+    constructor(canvas) { this.canvas = canvas; this.texture = null; this.config = null; }
+    configure(config) { this.config = config; this.texture?.destroy(); this.texture = null; }
+    unconfigure() { this.texture?.destroy(); this.texture = null; this.config = null; }
+    getConfiguration() { return this.config; }
+    getCurrentTexture() {
+      const { width, height } = this.canvas;
+      if (!this.texture || this.texture.width !== width || this.texture.height !== height) {
+        this.texture?.destroy();
+        this.texture = this.config.device.createTexture({
+          size: [width, height], format: this.config.format,
+          usage: (this.config.usage ?? 0) | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+        });
+      }
+      return this.texture;
+    }
+  }
+  const noop = () => {};
+  const element = (tag = 'div') => ({
+    tagName: tag.toUpperCase(), nodeName: tag.toUpperCase(), style: {}, dataset: {}, children: [], childNodes: [], parentNode: null, parentElement: null,
+    classList: { add: noop, remove: noop, toggle: noop, contains: () => false }, isConnected: false,
+    appendChild: (c) => c, removeChild: (c) => c, remove: noop, append: noop, prepend: noop, insertBefore: (c) => c, replaceChildren: noop,
+    setAttribute: noop, getAttribute: () => null, removeAttribute: noop, hasAttribute: () => false,
+    addEventListener: noop, removeEventListener: noop, dispatchEvent: () => true, contains: () => false,
+    querySelector: () => null, querySelectorAll: () => [], getElementsByTagName: () => [], closest: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, x: 0, y: 0, width: 0, height: 0, right: 0, bottom: 0 }),
+    canPlayType: () => '', load: noop, play: () => Promise.reject(new Error('native rendering plays nothing')), pause: noop,
+    focus: noop, blur: noop, click: noop, animate: () => ({ cancel: noop, finished: Promise.resolve() }),
+  });
+  function makeCanvas(w = 300, h = 150) {
+    const c = createCanvas(w, h);
+    const orig = c.getContext.bind(c);
+    let gpuCtx;
+    c.getContext = (type, opts) => (type === 'webgpu' ? (gpuCtx ??= new NodeGPUCanvasContext(c)) : type === '2d' ? orig(type, opts) : null);
+    Object.assign(c, element('canvas'), {
+      getContext: c.getContext,
+      getBoundingClientRect: () => ({ left: 0, top: 0, x: 0, y: 0, width: c.width, height: c.height, right: c.width, bottom: c.height }),
+      toDataURL: (type = 'image/png') => `data:${type};base64,${c.toBuffer(type).toString('base64')}`,
+      convertToBlob: async ({ type = 'image/png' } = {}) => new Blob([c.toBuffer(type)], { type }),
+      transferControlToOffscreen: () => c,
+    });
+    return c;
+  }
+
+  // ── napi images into GPU textures (read the pixels, write the texture)
+  const origCopy = GPUQueue.prototype.copyExternalImageToTexture;
+  GPUQueue.prototype.copyExternalImageToTexture = function (src, dst, size) {
+    const s = src.source;
+    const isNapi = s && (typeof s.getContext === 'function' || s instanceof Image);
+    if (!isNapi) return origCopy.call(this, src, dst, size);
+    const w = size.width ?? size[0], h = size.height ?? size[1];
+    let data;
+    const ctx2d = typeof s.getContext === 'function' ? s.getContext('2d') : null;
+    if (ctx2d) data = ctx2d.getImageData(0, 0, w, h).data;
+    else { const tmp = createCanvas(w, h); tmp.getContext('2d').drawImage(s, 0, 0); data = tmp.getContext('2d').getImageData(0, 0, w, h).data; }
+    if (dst.premultipliedAlpha) {
+      data = new Uint8ClampedArray(data);
+      for (let i = 0; i < data.length; i += 4) { const a = data[i + 3] / 255; data[i] *= a; data[i + 1] *= a; data[i + 2] *= a; }
+    }
+    if (dst.texture.format.startsWith('bgra')) { data = new Uint8ClampedArray(data); for (let i = 0; i < data.length; i += 4) { const r = data[i]; data[i] = data[i + 2]; data[i + 2] = r; } }
+    this.writeTexture({ texture: dst.texture, origin: dst.origin ?? [0, 0, 0] }, data, { bytesPerRow: w * 4, rowsPerImage: h }, { width: w, height: h });
+  };
+
+  // ── images: createImageBitmap answers with a napi canvas (closeable), as PixiJS and the library use bitmaps
+  const toCanvas = (img, w = img.width, h = img.height) => { const c = makeCanvas(w, h); c.getContext('2d').drawImage(img, 0, 0, w, h); c.close = noop; return c; };
+  g.createImageBitmap = async (src, ...rest) => {
+    const opts = (typeof rest[0] === 'object' && rest[0]) || (typeof rest[4] === 'object' && rest[4]) || {};
+    let img = src;
+    if (src instanceof Blob) {
+      try { img = await loadImage(Buffer.from(await src.arrayBuffer())); }
+      catch (e) { throw new Error(`InvalidStateError: the image could not be decoded (${e.message})`); }
+    } else if (src instanceof ImageData) { const c = makeCanvas(src.width, src.height); c.getContext('2d').putImageData(src, 0, 0); img = c; }
+    if (typeof rest[0] === 'number') {                                   // createImageBitmap(img, sx, sy, sw, sh[, opts])
+      const [sx, sy, sw, sh] = rest;
+      const c = makeCanvas(opts.resizeWidth ?? sw, opts.resizeHeight ?? sh);
+      c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+      c.close = noop;
+      return c;
+    }
+    return toCanvas(img, opts.resizeWidth ?? (opts.resizeHeight ? Math.round(img.width * opts.resizeHeight / img.height) : img.width), opts.resizeHeight ?? (opts.resizeWidth ? Math.round(img.height * opts.resizeWidth / img.width) : img.height));
+  };
+  class NodeImage extends Image {
+    constructor(w, h) { super(); if (w) this.width = w; if (h) this.height = h; this.crossOrigin = null; this.decoding = 'auto'; }
+    set src(v) {
+      this._src = v;
+      (async () => {
+        try {
+          const res = await g.fetch(v);
+          if (!res.ok) throw new Error(`${res.status} ${v}`);
+          super.src = Buffer.from(await res.arrayBuffer());
+        } catch (e) { this.onerror?.(e); }
+      })();
+    }
+    get src() { return this._src ?? ''; }
+    decode() { return new Promise((ok, bad) => { if (this.complete && this.width) ok(); else { const prev = this.onload; this.onload = () => { prev?.(); ok(); }; this.onerror = bad; } }); }
+  }
+
+  // ── fonts: FontFace loads its bytes into the napi canvas's font list
+  class NodeFontFace {
+    constructor(family, source, descriptors = {}) { this.family = family.replace(/^['"]|['"]$/g, ''); this._source = source; Object.assign(this, { weight: 'normal', style: 'normal', ...descriptors }); this.status = 'unloaded'; this.loaded = this.load(); }
+    async load() {
+      if (this._loading) return this._loading;
+      this.status = 'loading';
+      this._loading = (async () => {
+        try {
+          let bytes;
+          if (typeof this._source === 'string') {
+            const m = this._source.match(/url\(\s*(['"]?)(.*?)\1\s*\)/);
+            const res = await g.fetch(m ? m[2] : this._source);
+            if (!res.ok) throw new Error(`${res.status}`);
+            bytes = Buffer.from(await res.arrayBuffer());
+          } else bytes = Buffer.from(this._source instanceof ArrayBuffer ? new Uint8Array(this._source) : this._source);
+          if (!GlobalFonts.register(bytes, this.family)) throw new Error('the font file could not be read');
+          this.status = 'loaded';
+          return this;
+        } catch (e) { this.status = 'error'; throw new Error(`NetworkError: the font "${this.family}" could not be loaded (${e.message})`); }
+      })();
+      return this._loading;
+    }
+  }
+  const faces = new Set();
+  const fonts = {
+    status: 'loaded', ready: Promise.resolve(), onloadingdone: null,
+    add: (f) => { faces.add(f); return fonts; }, delete: (f) => faces.delete(f), clear: () => faces.clear(), has: (f) => faces.has(f),
+    forEach: (fn) => faces.forEach((f) => fn(f, f, fonts)), [Symbol.iterator]: () => faces.values(), get size() { return faces.size; },
+    load: async () => [...faces], check: () => true, addEventListener: noop, removeEventListener: noop,
+  };
+
+  // ── the page's elements, the document, the window
+  const byId = new Map(canvases.map((c) => [c.id, makeCanvas(c.width, c.height)]));
+  for (const [id, c] of byId) c.id = id;
+  const body = element('body'), head = element('head'), html = element('html');
+  const listeners = new Map();
+  const on = (type, fn) => { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn); };
+  const off = (type, fn) => listeners.get(type)?.delete(fn);
+  const dispatch = (e) => { for (const fn of listeners.get(e.type) ?? []) { try { fn(e); } catch { /* a listener's own fault */ } } return true; };
+  g.window = g;
+  g.self = g;
+  g.devicePixelRatio = 1;
+  g.innerWidth = 1400; g.innerHeight = 900;
+  g.location = Object.assign(new URL(href), { assign: noop, replace: noop, reload: noop });
+  g.addEventListener = on; g.removeEventListener = off; g.dispatchEvent = dispatch;
+  g.document = {
+    ...element('#document'), nodeType: 9, documentElement: html, body, head, title: '', readyState: 'complete', visibilityState: 'visible', hidden: false,
+    baseURI: href, URL: href, location: g.location, fonts, fullscreenEnabled: false, fullscreenElement: null,
+    getElementById: (id) => byId.get(id) ?? null,
+    createElement: (tag) => (String(tag).toLowerCase() === 'canvas' ? makeCanvas() : String(tag).toLowerCase() === 'img' ? new NodeImage() : element(tag)),
+    createElementNS: (_ns, tag) => g.document.createElement(tag),
+    createTextNode: (t) => ({ textContent: t }),
+    addEventListener: noop, removeEventListener: noop, hasFocus: () => false,
+  };
+  const navigatorLike = { userAgent: 'node (pixi-effects native)', language: 'en', languages: ['en'], gpu, hardwareConcurrency: 4, maxTouchPoints: 0, platform: process.platform };
+  Object.defineProperty(g, 'navigator', { value: navigatorLike, configurable: true, writable: true });
+  g.requestAnimationFrame = (cb) => setTimeout(() => cb(performance.now()), 16);
+  g.cancelAnimationFrame = (id) => clearTimeout(id);
+  g.matchMedia = () => ({ matches: false, addEventListener: noop, removeEventListener: noop, addListener: noop, removeListener: noop });
+  g.getComputedStyle = () => ({ getPropertyValue: () => '' });
+  g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  g.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+  g.MutationObserver = class { observe() {} disconnect() {} takeRecords() { return []; } };
+  for (const name of ['Node', 'Element', 'HTMLElement', 'HTMLImageElement', 'HTMLVideoElement', 'HTMLAudioElement', 'HTMLMediaElement', 'SVGElement', 'Document', 'ImageBitmap', 'VideoFrame', 'WebGLRenderingContext', 'WebGL2RenderingContext']) g[name] ??= class {};
+  g.HTMLCanvasElement = createCanvas(1, 1).constructor;
+  g.OffscreenCanvas = class { constructor(w, h) { return makeCanvas(w, h); } };
+  g.CanvasRenderingContext2D = createCanvas(1, 1).getContext('2d').constructor;
+  g.Image = NodeImage;
+  g.ImageData = ImageData;
+  g.Path2D = Path2D;
+  g.FontFace = NodeFontFace;
+  g.fetch = makeFetch(root);
+  g.AudioContext = NodeAudioContext; g.webkitAudioContext = NodeAudioContext;
+  g.OfflineAudioContext = NodeOfflineAudioContext; g.webkitOfflineAudioContext = NodeOfflineAudioContext;
+  g.AudioBuffer = NodeAudioBuffer;
+
+  // PixiJS decodes images in a Web Worker when it can: Node has none, so it decodes with createImageBitmap on this thread
+  if (pixi.loadTextures?.config) pixi.loadTextures.config.preferWorkers = false;
+  pixi.DOMAdapter.set({
+    createCanvas: (w, h) => makeCanvas(w, h),
+    createImage: () => new NodeImage(),
+    getCanvasRenderingContext2D: () => g.CanvasRenderingContext2D,
+    getWebGLRenderingContext: () => g.WebGLRenderingContext,
+    getNavigator: () => navigatorLike,
+    getBaseUrl: () => g.location.href,
+    getFontFaceSet: () => fonts,
+    fetch: (url, options) => g.fetch(url, options),
+    parseXML: () => { throw new Error('native rendering cannot parse XML (an SVG given as text): give the SVG as a file or a data URL'); },
+  });
+
+  /** The canvas a renderer draws into, read back as tightly packed pixels (rgba or bgra, as the texture is). */
+  async function readCanvasTexture(renderer) {
+    const tex = renderer.canvas.getContext('webgpu').texture;
+    const device = renderer.gpu.device;
+    const w = tex.width, h = tex.height, bpr = Math.ceil((w * 4) / 256) * 256;
+    const buf = device.createBuffer({ size: bpr * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = device.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: bpr }, [w, h]);
+    device.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ);
+    const src = new Uint8Array(buf.getMappedRange());
+    const data = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) data.set(src.subarray(y * bpr, y * bpr + w * 4), y * w * 4);
+    buf.unmap(); buf.destroy();
+    return { data, width: w, height: h, format: tex.format.startsWith('bgra') ? 'bgra' : 'rgba' };
+  }
+
+  const api = { makeCanvas, adapterLabel, readCanvasTexture, GlobalFonts, pageUrl: href, pageFileUrl: pathToFileURL(pageFile).href };
+  installed = { pageFile, api };
+  return api;
+}
+
+/**
+ * The fonts a page names in CSS (`<link rel=stylesheet>` to a font service, an inline `<style>` with `@font-face`): each face is fetched
+ * and registered. The pixi-effects loader stylesheet has none and is skipped. Returns the warnings for the ones that could not be had.
+ */
+export async function registerPageFonts(stylesheets, inlineStyles, { GlobalFonts }) {
+  const warnings = [];
+  const sheets = [];
+  for (const href of stylesheets) {
+    if (/pixi-effects(@[^/]+)?\/dist\/loader\.css/.test(href)) continue;
+    try {
+      const res = await globalThis.fetch(href);
+      if (!res.ok) throw new Error(`${res.status}`);
+      sheets.push({ css: await res.text(), base: new URL(href, globalThis.location.href).href });
+    } catch (e) { warnings.push(`native rendering could not fetch the stylesheet ${href} (${e.message}): its fonts fall back to system fonts`); }
+  }
+  for (const css of inlineStyles) sheets.push({ css, base: globalThis.location.href });
+  for (const { css, base } of sheets) {
+    for (const block of css.matchAll(/@font-face\s*{([^}]*)}/g)) {
+      const family = block[1].match(/font-family\s*:\s*(['"]?)([^;'"]+)\1/)?.[2]?.trim();
+      const url = block[1].match(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/)?.[2];
+      if (!family || !url) continue;
+      try {
+        const res = await globalThis.fetch(new URL(url, base).href);
+        if (!res.ok) throw new Error(`${res.status}`);
+        GlobalFonts.register(Buffer.from(await res.arrayBuffer()), family);
+      } catch (e) { warnings.push(`native rendering could not fetch the font "${family}" (${e.message}): it falls back to a system font`); }
+    }
+  }
+  return warnings;
+}
