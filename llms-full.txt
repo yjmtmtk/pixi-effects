@@ -17,6 +17,7 @@ A video is a tree of plain objects (`layers` with `at`, `duration`, `initial`, `
 - `npx pixi-effects new my-video [--size 1920x1080 --duration 15]` — the page to edit (it loads the library from a CDN and collects warnings in `window.__logs`).
 - `npx pixi-effects check my-video.html` — warnings, layout over the whole timeline, sound, a contact sheet (`check-out/<name>/sheet.png`: look at it) and a real export. `--no-export --at 3.5,title@end` while you iterate.
 - `npx pixi-effects render my-video.html -o my-video.mp4` — the file (`--range 10:15` / `--draft` for parts and drafts).
+- `render --native` renders without Chrome (no glsl shaders, no video layers; close to Chrome's file, not identical: `help render`).
 - `npx pixi-effects view my-video.html` — the page with a scrubbable timeline, for a person to watch.
 - `probe` / `frames --sheet` / `sound` / `trim` / `concat` / `audio` — look at and cut media files (`help media`). `<command> --help` lists the options; exit codes: 0 fine, 1 problems (listed), 2 the command line is wrong.
 - If `npx` prints nothing (a cached or held-back release): `npm i pixi-effects` and `node node_modules/pixi-effects/ai/tools/check.mjs …`. Chrome elsewhere: `CHROME_PATH=…`.
@@ -3501,6 +3502,8 @@ The same layer written in WGSL, the language of WebGPU. Everything above holds (
 4. **Names WGSL keeps**: a uniform cannot be called `mainImage`, `peShader`, `PeShader`, `pePos`, `pe_main` or `pe_vertex` (the layer uses them), nor a WGSL keyword, reserved word or type. WGSL reserves some words that GLSL lets you use: `target`, `type`, `set`, `get`, `mod`, `new`, `self`, `filter`, `module`, `common`, `final`, `null`, `ref` (and `loop`, `var`, `f32`, `vec3f`, …): a GLSL shader moved to WGSL with `uniforms: { target: … }` must rename it. Such a name warns with what was wrong and is left out.
 5. Code written as GLSL under `wgsl:` (or WGSL under `glsl:`) warns and names the right key.
 
+Native rendering (`pixi-effects render --native`, no Chrome) has no WebGL: a `glsl` (or `fragment`) shader cannot be drawn there and stops the render with a sentence; a `wgsl` shader can. Write `wgsl` when the video will be rendered natively.
+
 ### `canvas`
 
 A picture drawn by **your own function of the time**, into a canvas of the layer's own, shown like an image at its place in the stack. Use it for what no other layer draws: an afterimage, rings that grow, a brush stroke, a waveform, a pixel sprite, a chart, a simulation. It is the escape hatch for "I want to draw this myself".
@@ -5122,6 +5125,15 @@ interface RenderOptions {
 Returns a `Blob` whose `type` is the container's MIME (e.g. `video/mp4`). Emits `'renderprogress'` (`progress` 0 to 1) once per encoded frame.
 
 The renderer also forces a keyframe every ~2 seconds so the resulting file scrubs efficiently in standard players.
+
+#### Rendering without Chrome (`--native`, experimental)
+
+`pixi-effects render page.html --native -o out.mp4` writes the file with no browser: the page's scripts run in Node, PixiJS draws with WebGPU through Dawn (the `webgpu` package), 2D drawing, images and fonts go through the napi canvas (`@napi-rs/canvas`), and ffmpeg encodes (H.264 / AAC in mp4; `-o mix.wav` or `mix.ogg` for the sound only). The page is the same page: the frames, `--range`, `--motion-blur`, `--var`, `--size`, `--quality` and the mix (`loudness` included) are planned by the library exactly as for Chrome's export.
+
+- **What it needs**, installed beside the page: `npm i -D pixi-effects pixi.js webgpu @napi-rs/canvas` (plus `pixi-filters` or `@pixi/3d` when the page imports them; the CDN lines of the import map are pointed at these installed packages, and a version that differs from the page's pin is said), and `ffmpeg` on the PATH. macOS works as it is (Metal); Linux needs a GPU with Vulkan, or Mesa 25 or later (lavapipe) on a machine without one. When something is missing, the command says the one line that installs it.
+- **What it cannot draw** (it stops before the first frame, naming the layer): a `shader` written in GLSL (`glsl` / `fragment`): there is no WebGL in Node, write it as `wgsl`; a `video` layer, until a later release.
+- **Close to Chrome's, not identical:** text is rasterised by Skia in the napi canvas, so a frame differs from Chrome's export by about 1/255 on average (measured 0.9–1.3/255 on a test film with text, 0.01–0.5/255 on films without). Twice the same page gives the same frames.
+- `check`, `view`, the PDF of a presentation, `--all-stops`, `--webgl`, webm and mov stay Chrome's: use the command without `--native` for them.
 
 #### Where the encoder comes from: `useMediabunny(source)`
 

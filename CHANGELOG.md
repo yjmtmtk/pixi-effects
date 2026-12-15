@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`pixi-effects render --native` (experimental): a file without Chrome.** The page's scripts run in Node: PixiJS draws with WebGPU through Dawn (`webgpu`), 2D drawing, images and fonts go through the napi canvas (`@napi-rs/canvas`), and ffmpeg encodes mp4 (H.264 / AAC), wav or ogg. The frames, range, motion blur, `--var`, `--size`, quality and the mix are the library's own, as in Chrome's export; the file is within about 1/255 of Chrome's (text is drawn by Skia) and twice the same page gives the same frames. It needs `npm i -D webgpu @napi-rs/canvas` beside pixi-effects and ffmpeg (the command says the line when they are missing); a GLSL shader (write `wgsl`) and a video layer stop it before the first frame, naming the layer. Neither package is a dependency of pixi-effects.
+
 ## 1.9.0
 
 - **A shader layer in WGSL: `wgsl: 'fn mainImage(fragCoord: vec2f) -> vec4f { … }'`.** The same layer as the GLSL one (`iResolution`, `iTime`, `iFrame` and the `uniforms` to read, keyframes on `'uniforms.speed'`, `resolution`, `transparent`, masks, 2.5D, a checkerboard and your own line numbers on a compile error), drawn by the movie's own WebGPU renderer in one pass into the layer's own texture: no second context and no copy back. Directives (`enable`, `diagnostic`) may open the code; what compiles but cannot be drawn (an `override` with no value) warns and is the checkerboard too. It needs WebGPU: where the movie draws with WebGL it warns once (write it as `glsl` to draw it there) and is the checkerboard. The checks know WGSL: a missing or wrong `mainImage`, `@fragment` / `@group` / `var<uniform>` written by hand, a redeclared `iTime`, `loop` / `while` / a `for` with no condition or no constant bound (a cast `i32(N)` of a constant is a constant), a uniform name WGSL cannot use, and GLSL written under `wgsl` (or WGSL under `glsl`) each warn with what to write. New recipe: `shader-wgsl`.

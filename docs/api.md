@@ -314,6 +314,15 @@ Returns a `Blob` whose `type` is the container's MIME (e.g. `video/mp4`). Emits 
 
 The renderer also forces a keyframe every ~2 seconds so the resulting file scrubs efficiently in standard players.
 
+#### Rendering without Chrome (`--native`, experimental)
+
+`pixi-effects render page.html --native -o out.mp4` writes the file with no browser: the page's scripts run in Node, PixiJS draws with WebGPU through Dawn (the `webgpu` package), 2D drawing, images and fonts go through the napi canvas (`@napi-rs/canvas`), and ffmpeg encodes (H.264 / AAC in mp4; `-o mix.wav` or `mix.ogg` for the sound only). The page is the same page: the frames, `--range`, `--motion-blur`, `--var`, `--size`, `--quality` and the mix (`loudness` included) are planned by the library exactly as for Chrome's export.
+
+- **What it needs**, installed beside the page: `npm i -D pixi-effects pixi.js webgpu @napi-rs/canvas` (plus `pixi-filters` or `@pixi/3d` when the page imports them; the CDN lines of the import map are pointed at these installed packages, and a version that differs from the page's pin is said), and `ffmpeg` on the PATH. macOS works as it is (Metal); Linux needs a GPU with Vulkan, or Mesa 25 or later (lavapipe) on a machine without one. When something is missing, the command says the one line that installs it.
+- **What it cannot draw** (it stops before the first frame, naming the layer): a `shader` written in GLSL (`glsl` / `fragment`): there is no WebGL in Node, write it as `wgsl`; a `video` layer, until a later release.
+- **Close to Chrome's, not identical:** text is rasterised by Skia in the napi canvas, so a frame differs from Chrome's export by about 1/255 on average (measured 0.9–1.3/255 on a test film with text, 0.01–0.5/255 on films without). Twice the same page gives the same frames.
+- `check`, `view`, the PDF of a presentation, `--all-stops`, `--webgl`, webm and mov stay Chrome's: use the command without `--native` for them.
+
 #### Where the encoder comes from: `useMediabunny(source)`
 
 Writing a file (and decoding a `video` layer) is done by [mediabunny](https://mediabunny.dev/), about 180 KB gzipped. It is **fetched the first time something needs it**: the first `render()` (or the download button), or a movie with a `video` asset at `init`. A page that only plays never fetches it and needs no import map entry for it, so a published movie can leave the `"mediabunny"` line out.
