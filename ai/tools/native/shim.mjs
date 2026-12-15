@@ -11,10 +11,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveObjectURL } from 'node:buffer';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { NodeAudioBuffer, NodeAudioContext, NodeOfflineAudioContext } from './audio.mjs';
 
-export const ORIGIN = 'http://pixi-effects.local';
+import { ORIGIN } from './page.mjs';
+import { inside } from './hooks.mjs';
+export { ORIGIN };
 let installed = null;
 
 const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.avif': 'image/avif',
@@ -23,16 +25,24 @@ const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
   '.ttf': 'font/ttf', '.otf': 'font/otf', '.woff': 'font/woff', '.woff2': 'font/woff2', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json',
   '.ktx2': 'image/ktx2', '.sf3': 'application/octet-stream', '.html': 'text/html', '.txt': 'text/plain' };
 
-/** A `fetch` for the page: its own origin read from `root`, everything else handed to Node's fetch. */
+const notFound = () => new Response('not found', { status: 404, statusText: 'Not Found' });
+const fromDisk = (file) => {
+  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) return notFound();
+  return new Response(fs.readFileSync(file), { status: 200, headers: { 'content-type': MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream' } });
+};
+
+/** A `fetch` for the page: its own origin read from `root`, a file: URL from disk, everything else handed to Node's fetch. */
 export function makeFetch(root, nodeFetch = globalThis.fetch.bind(globalThis), base = () => globalThis.location?.href ?? `${ORIGIN}/`) {
   return async function fetch(input, init) {
     const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const url = new URL(raw, base());
     if (url.origin === ORIGIN) {
       const file = path.join(root, decodeURIComponent(url.pathname));
-      if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return new Response('not found', { status: 404, statusText: 'Not Found' });
-      return new Response(fs.readFileSync(file), { status: 200, headers: { 'content-type': MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream' } });
+      if (!inside(root, file)) return notFound();
+      return fromDisk(file);
     }
+    // a file: URL is what `new URL('a.png', import.meta.url)` gives in an installed package's module: read from disk, as its server would
+    if (url.protocol === 'file:') return fromDisk(fileURLToPath(url));
     if (url.protocol === 'blob:') {
       const blob = resolveObjectURL(url.href);
       if (!blob) throw new TypeError(`Failed to fetch ${url.href}: the object URL was revoked`);
@@ -62,6 +72,7 @@ export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, 
   const requestAdapter = gpu.requestAdapter.bind(gpu);
   gpu.requestAdapter = async (opts = {}) => (await requestAdapter(opts)) ?? requestAdapter({ ...opts, forceFallbackAdapter: true });
   const adapter = await gpu.requestAdapter();
+  if (!adapter) throw new Error('native rendering found no GPU adapter (Dawn): macOS draws with Metal; Linux needs Vulkan, or Mesa 25 or later (lavapipe) on a machine without a GPU; or render without --native');
   const info = adapter?.info ?? {};
   const adapterLabel = `${info.description || [info.vendor, info.architecture].filter(Boolean).join(' ') || 'unknown adapter'}${info.isFallbackAdapter ? ' (software)' : ''}`;
 
@@ -165,7 +176,15 @@ export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, 
 
   // ── fonts: FontFace loads its bytes into the napi canvas's font list
   class NodeFontFace {
-    constructor(family, source, descriptors = {}) { this.family = family.replace(/^['"]|['"]$/g, ''); this._source = source; Object.assign(this, { weight: 'normal', style: 'normal', ...descriptors }); this.status = 'unloaded'; this.loaded = this.load(); }
+    // as in a browser: a face from a URL loads when asked (load(), or the font set's load); one from bytes loads at once. `loaded` settles
+    // when it has; a face never asked for never settles, and a failure nobody awaits is not an unhandled rejection.
+    constructor(family, source, descriptors = {}) {
+      this.family = family.replace(/^['"]|['"]$/g, ''); this._source = source; Object.assign(this, { weight: 'normal', style: 'normal', ...descriptors });
+      this.status = 'unloaded';
+      this.loaded = new Promise((ok, bad) => { this._settle = { ok, bad }; });
+      this.loaded.catch(noop);
+      if (typeof source !== 'string') this.load().catch(noop);
+    }
     async load() {
       if (this._loading) return this._loading;
       this.status = 'loading';
@@ -180,8 +199,14 @@ export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, 
           } else bytes = Buffer.from(this._source instanceof ArrayBuffer ? new Uint8Array(this._source) : this._source);
           if (!GlobalFonts.register(bytes, this.family)) throw new Error('the font file could not be read');
           this.status = 'loaded';
+          this._settle.ok(this);
           return this;
-        } catch (e) { this.status = 'error'; throw new Error(`NetworkError: the font "${this.family}" could not be loaded (${e.message})`); }
+        } catch (e) {
+          this.status = 'error';
+          const err = new Error(`NetworkError: the font "${this.family}" could not be loaded (${e.message})`);
+          this._settle.bad(err);
+          throw err;
+        }
       })();
       return this._loading;
     }
@@ -189,9 +214,9 @@ export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, 
   const faces = new Set();
   const fonts = {
     status: 'loaded', ready: Promise.resolve(), onloadingdone: null,
-    add: (f) => { faces.add(f); return fonts; }, delete: (f) => faces.delete(f), clear: () => faces.clear(), has: (f) => faces.has(f),
+    add: (f) => { faces.add(f); f.load?.().catch(noop); return fonts; },        // a browser loads a face when text needs it: here when it is added delete: (f) => faces.delete(f), clear: () => faces.clear(), has: (f) => faces.has(f),
     forEach: (fn) => faces.forEach((f) => fn(f, f, fonts)), [Symbol.iterator]: () => faces.values(), get size() { return faces.size; },
-    load: async () => [...faces], check: () => true, addEventListener: noop, removeEventListener: noop,
+    load: async () => { await Promise.allSettled([...faces].map((f) => f.load?.())); return [...faces].filter((f) => f.status === 'loaded'); }, check: () => true, addEventListener: noop, removeEventListener: noop,
   };
 
   // ── the page's elements, the document, the window

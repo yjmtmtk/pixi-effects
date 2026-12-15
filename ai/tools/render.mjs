@@ -324,7 +324,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process
       ? await (await import('./native/run.mjs')).runNativeRender(opts, console.log, progress)      // (loaded only here: the Chrome path needs none of it)
       : await runRender(opts, console.log, progress);
     if (!opts.quiet && process.stderr.isTTY) process.stderr.write('\r              \r');
-    for (const w of r.notes ?? []) console.error(`native: ${w}`);
+    for (const w of r.notes ?? []) console.error(`note: ${w}`);
     for (const w of r.logs) console.error(`page: ${w.length > 300 ? w.slice(0, 297) + '…' : w}`);
     if (r.problems.length || !r.file) {
       console.error(`pixi-effects render failed: ${r.problems.join('; ') || 'no file written'}`);

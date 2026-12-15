@@ -3,7 +3,10 @@
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { statSync, existsSync } from 'node:fs';
+import { statSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const root = resolve(__dirname, '../../..');
 const dawn = spawnSync(process.execPath, ['-e', "import('webgpu').then(async w => { const a = await w.create([]).requestAdapter(); console.log(a ? 'yes' : 'no'); process.exit(0); }).catch(() => { console.log('no'); process.exit(0); })"], { encoding: 'utf8' }).stdout.trim() === 'yes';
@@ -31,6 +34,34 @@ describe.skipIf(!dawn)('the native shim', () => {
     expect(r.pageFonts.has).toBe(true);
     expect(r.pageFonts.warnings).toEqual(['native rendering could not fetch the stylesheet /nope.css (404): its fonts fall back to system fonts']);
   });
+  it('a FontFace given a URL loads when asked, as in a browser: never asked is no error and leaves no unhandled rejection', () => {
+    expect(r.fontFaceUnloaded).toEqual({ before: 'unloaded', failed: true, unhandled: 0 });
+  });
+  it('a file: URL (new URL(…, import.meta.url) in an installed package) is read from disk', () => { expect(r.fetchFileUrl).toBe(true); });
   it('Web Audio is the Node one', () => { expect(r.offline).toBe(48000); });
   it('installed once per process', () => { expect(r.again).toBe('native shim already installed'); });
+});
+
+describe('makeFetch', () => {
+  it('an address that leaves the root through an encoded slash into a sibling folder whose name starts the same: not found', async () => {
+    const { makeFetch } = await import(pathToFileURL(resolve(root, 'ai/tools/native/shim.mjs')).href);
+    const base = mkdtempSync(join(tmpdir(), 'native-fetch-'));
+    mkdirSync(join(base, 'b')); mkdirSync(join(base, 'bc')); writeFileSync(join(base, 'bc', 'x.txt'), 'secret'); writeFileSync(join(base, 'b', 'y.txt'), 'mine');
+    try {
+      const f = makeFetch(join(base, 'b'), undefined, () => 'http://pixi-effects.local/');
+      expect((await f('http://pixi-effects.local/y.txt')).status).toBe(200);
+      expect((await f('http://pixi-effects.local/..%2Fbc/x.txt')).status).toBe(404);
+    } finally { rmSync(base, { recursive: true, force: true }); }
+  });
+});
+
+describe('installShim with no GPU adapter', () => {
+  it('stops before the page runs, saying what each system needs', () => {
+    const script = `const { installShim } = await import(${JSON.stringify(pathToFileURL(resolve(root, 'ai/tools/native/shim.mjs')).href)});
+try { await installShim({ webgpu: { globals: {}, create: () => ({ requestAdapter: async () => null }) }, canvas: await import('@napi-rs/canvas'), pixi: {}, pageFile: ${JSON.stringify(resolve(root, 'x.html'))}, root: ${JSON.stringify(root)} }); console.log('installed'); }
+catch (e) { console.log(e.message); }
+process.exit(0);`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, encoding: 'utf8', timeout: 30_000 });
+    expect(r.stdout.trim()).toBe('native rendering found no GPU adapter (Dawn): macOS draws with Metal; Linux needs Vulkan, or Mesa 25 or later (lavapipe) on a machine without a GPU; or render without --native');
+  });
 });

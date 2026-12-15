@@ -49,6 +49,18 @@ if (fs.existsSync(fontFile)) await step('pageFonts', async () => {
   const warnings = await registerPageFonts(['https://cdn.jsdelivr.net/npm/pixi-effects@1.9.0/dist/loader.css', '/nope.css'], [css], api);
   return { has: api.GlobalFonts.has('PeCss'), warnings };
 });
+await step('fontFaceUnloaded', async () => {
+  // a FontFace from a URL is loaded only when asked (load(), or the font set): one never loaded is no error, and no rejection goes unhandled
+  let unhandled = 0; const count = () => { unhandled++; }; process.on('unhandledRejection', count);
+  const f = new FontFace('NeverLoaded', 'url(/no-such-font.ttf)');
+  await new Promise((ok) => setTimeout(ok, 300));
+  const before = f.status;
+  const failed = await f.load().then(() => 'loaded', (e) => e.message);
+  await new Promise((ok) => setTimeout(ok, 50));
+  process.off('unhandledRejection', count);
+  return { before, failed: failed.startsWith('NetworkError'), unhandled };
+});
+await step('fetchFileUrl', async () => (await (await fetch(new URL('../../tests/films/assets/LICENSES.md', 'file://' + path.join(root, 'ai/tools/x.mjs')).href)).text()).startsWith('# Assets'));
 await step('offline', async () => (await new OfflineAudioContext(2, 48000, 48000).startRendering()).length);
 await step('again', async () => { try { await installShim({ webgpu: await import('webgpu'), canvas: await import('@napi-rs/canvas'), pixi, pageFile: path.join(root, 'tests/films/y.html'), root }); return 'no error'; } catch (e) { return e.message; } });
 out.adapter = api.adapterLabel;

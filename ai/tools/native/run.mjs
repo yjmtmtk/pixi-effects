@@ -7,14 +7,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { findRoot, shown, sleep } from '../check.mjs';
 import { applyToPage } from '../varArgs.mjs';
 import { UsageError } from '../args.mjs';
-import { findNativeDeps } from './deps.mjs';
-import { readPage, pinnedVersions, rewriteSpecifiers, resolveInstalled, writeEntry } from './page.mjs';
+import { findNativeDeps, installLine } from './deps.mjs';
+import { readPage, pinnedVersions, resolveInstalled, ORIGIN } from './page.mjs';
 import { installShim, registerPageFonts } from './shim.mjs';
-import { refusals, refusalsInTree } from './refuse.mjs';
+import { installHooks, inside } from './hooks.mjs';
+import { refusals, refusalsInTree, assetRefusals } from './refuse.mjs';
 import { drawFrames } from './frames.mjs';
 import { ffmpegArgs, spawnEncoder, writeAudioFile } from './encode.mjs';
 
@@ -38,28 +39,29 @@ function fontFamilies(composition) {
   return [...out];
 }
 
-/** pixi-effects' version where it is installed (its package.json, beside dist/). */
-function installedVersion(distUrl) {
-  try { return JSON.parse(fs.readFileSync(path.join(path.dirname(new URL(distUrl).pathname), '..', 'package.json'), 'utf8')).version; } catch { return null; }
+/** pixi-effects' version where it is installed (its package.json, beside dist/); `distUrl` is the file: URL of its dist module. */
+export function installedVersion(distUrl) {
+  try { return JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(distUrl)), '..', 'package.json'), 'utf8')).version; } catch { return null; }
 }
+
+/** A package the library imports only when a page needs it (pixi-filters, the recorded-sound player …) and that is not installed: its name. */
+const missingPackage = (text) => String(text).match(/Cannot find package '([^']+)'/)?.[1] ?? null;
+
+const CONSOLE = ['log', 'info', 'debug', 'warn', 'error', 'trace', 'dir', 'table'];
 
 export async function runNativeRender(opts, log = console.log, progress = () => {}) {
   const pagePath = path.resolve(opts.page);
   if (!fs.existsSync(pagePath)) throw new Error(`page not found: ${opts.page}`);
   const out = path.resolve(opts.out ?? path.basename(pagePath).replace(/\.[^.]+$/, '') + '.' + opts.format);
   const root = path.resolve(opts.root ?? findRoot(path.dirname(pagePath)));
-  if (!pagePath.startsWith(root)) throw new UsageError(`the page must be inside the root (${root}); use --root`);
+  if (!inside(root, pagePath)) throw new UsageError(`the page must be inside the root (${root}); use --root`);
   const deadline = Date.now() + opts.timeout * 1000;
   const left = () => { if (Date.now() > deadline) throw new Error(`timed out after ${opts.timeout} s`); };
   const result = { page: shown(pagePath), file: null, logs: [], problems: [], notes: [] };
   const t0 = Date.now();
 
-  // the page, its module scripts pointed at the installed packages
   const page = readPage(fs.readFileSync(pagePath, 'utf8'));
-  const modules = page.moduleScripts.map((m) => (m.code !== undefined ? { code: m.code, beside: pagePath } : { code: fs.readFileSync(path.resolve(path.dirname(pagePath), m.src), 'utf8'), beside: path.resolve(path.dirname(pagePath), m.src) }));
-  const rewritten = modules.map((m) => ({ ...m, ...rewriteSpecifiers(m.code, page.importMap, resolveInstalled) }));
-  const missing = [...new Set(rewritten.flatMap((m) => m.missing))];
-  const deps = await findNativeDeps({ extra: missing });
+  const deps = await findNativeDeps();
   if (!deps.ok) { result.problems.push(...deps.problems); return result; }
 
   const peUrl = resolveInstalled('pixi-effects');
@@ -70,55 +72,88 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
     if (pinned[name] && drawnWith[name] && pinned[name] !== drawnWith[name]) result.notes.push(`this page pins ${name} ${pinned[name]}; it is drawn with ${drawnWith[name]} (native rendering uses the installed packages)`);
   }
 
-  const api = await installShim({ webgpu: deps.webgpu, canvas: deps.canvas, pixi, pageFile: pagePath, root, query: opts.query ?? '', canvases: page.canvases });
+  let api;
+  try { api = await installShim({ webgpu: deps.webgpu, canvas: deps.canvas, pixi, pageFile: pagePath, root, query: opts.query ?? '', canvases: page.canvases }); }
+  catch (e) { if (/^native rendering/.test(e?.message)) { result.problems.push(e.message); return result; } throw e; }
   globalThis.document.title = page.title;
   result.adapter = api.adapterLabel;
   result.notes.push(...await registerPageFonts(page.stylesheets, page.inlineStyles, api));
+
+  // every module of the page gets its address on the page origin and goes through the import map (hooks.mjs)
+  const pageUrl = api.pageUrl.split('#')[0];
+  const modules = page.moduleScripts.map((m, i) => (m.code !== undefined ? { url: `${pageUrl}#pe-module-${i}`, code: m.code } : { url: new URL(m.src, pageUrl).href }));
+  const removeHooks = installHooks({ root, pageUrl, importMap: page.importMap, inline: modules.filter((m) => m.code !== undefined).map((m) => [m.url, m.code]) });
 
   // what native cannot draw stops init (and a rebuild) with its sentence, before anything is drawn
   const { Movie } = await import(peUrl);
   const init = Movie.prototype.init, rebuild = Movie.prototype.rebuild;
   const refuse = (found) => { if (found.length) throw new Error(found.join('; ')); };
-  Movie.prototype.init = async function (options = {}) { refuse(refusals(options.composition)); await init.call(this, options); refuse(refusalsInTree(this._rootSequence)); };
+  Movie.prototype.init = async function (options = {}) { refuse([...refusals(options.composition), ...assetRefusals(options.assets, options.composition)]); await init.call(this, options); refuse(refusalsInTree(this._rootSequence)); };
   Movie.prototype.rebuild = async function (...args) { const r = await rebuild.apply(this, args); refuse(refusalsInTree(this._rootSequence)); return r; };
 
-  // the page's failures reach its own listeners, as in a browser (the template's harness logs them)
+  // the page's failures reach its own listeners, as in a browser (the template's harness logs them); its console says nothing here: what
+  // it warns reaches the harness and is printed as its own lines
   const fire = (type, init) => { const e = { type, ...init, preventDefault() {}, stopPropagation() {} }; globalThis.dispatchEvent(e); };
   const onRejection = (reason) => fire('unhandledrejection', { reason });
   const onException = (error) => fire('error', { message: error?.message ?? String(error), error });
   process.on('unhandledRejection', onRejection);
   process.on('uncaughtException', onException);
+  const realConsole = Object.fromEntries(CONSOLE.map((k) => [k, console[k]]));
+  for (const k of CONSOLE) console[k] = () => {};
   const consoleLines = [];
-  const entries = [];
+  const nativeProblems = [];
+  fs.mkdirSync(path.dirname(out), { recursive: true });
   const audioFile = path.join(path.dirname(out), `.${path.basename(out)}.native-${process.pid}.f32`);
   const partial = path.join(path.dirname(out), `.${path.basename(out, path.extname(out))}.native-${process.pid}${path.extname(out)}`);
   let encoder = null;
+  const cleanUp = () => {
+    encoder?.kill();
+    for (const f of [audioFile, partial]) { try { fs.rmSync(f, { force: true }); } catch { /* gone */ } }
+  };
+  // Ctrl-C or a kill: ffmpeg stopped and the temporary files removed, as at any other end
+  const onSignal = (sig) => { cleanUp(); process.exit(sig === 'SIGINT' ? 130 : 143); };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
   try {
     for (const s of page.classicScripts) {
-      const code = typeof s === 'string' ? s : fs.readFileSync(path.resolve(path.dirname(pagePath), s.src), 'utf8');
-      try { vm.runInThisContext(code, { filename: pagePath }); } catch (e) { onException(e); }
-    }
-    // module scripts run in order, as a browser runs them; a top-level await that never ends is the page's business: the wait below ends it
-    const loading = (async () => {
-      for (const [i, m] of rewritten.entries()) {
-        const file = writeEntry(m.beside, m.code, i);
-        entries.push(file);
-        try { await import(pathToFileURL(file).href); } catch (e) { onException(e); consoleLines.push(`uncaught: ${e?.message ?? e}`); return; }
+      let code = s, filename = pagePath;
+      if (typeof s !== 'string') {
+        const url = new URL(s.src, pageUrl);
+        if (url.origin === ORIGIN) {
+          filename = path.join(root, decodeURIComponent(url.pathname));
+          if (!inside(root, filename) || !fs.existsSync(filename)) { result.notes.push(`the page's script ${s.src} was not found (looked for ${filename}): a browser goes on without it too`); continue; }
+          code = fs.readFileSync(filename, 'utf8');
+        } else {
+          const res = await globalThis.fetch(url.href).catch((e) => ({ ok: false, status: e.message }));
+          if (!res.ok) { result.notes.push(`the page's script ${url.href} could not be loaded (${res.status}): a browser goes on without it too`); continue; }
+          code = await res.text(); filename = url.href;
+        }
       }
-    })();
-    loading.catch(() => {});
+      try { vm.runInThisContext(code, { filename }); } catch (e) { onException(e); }
+    }
+    // module scripts start in document order and run as a browser runs them: one that fails or awaits does not hold the next
+    for (const m of modules) {
+      import(m.url).catch((e) => {
+        const message = e?.message ?? String(e);
+        if (/^native rendering/.test(message)) { nativeProblems.push(message); return; }
+        onException(e); consoleLines.push(`uncaught: ${message}`);
+      });
+    }
 
-    let info = null;
     for (const started = Date.now(); ;) {
       left();
       await sleep(100);
       const logs = globalThis.__logs ?? [];
-      if (globalThis.__ready === true || logs.some((l) => /^(init|uncaught)/.test(l)) || consoleLines.length) break;
+      if (globalThis.__ready === true || logs.some((l) => /^(init|uncaught)/.test(l)) || consoleLines.length || nativeProblems.length) break;
       if (Date.now() - started > 60000) break;
     }
     const m = globalThis.movie;
-    result.logs = [...new Set([...(globalThis.__logs ?? []), ...consoleLines])];
+    const collect = () => { result.logs = [...new Set([...(globalThis.__logs ?? []), ...consoleLines])]; };
+    collect();
+    if (nativeProblems.length) { result.problems.push(...new Set(nativeProblems)); return result; }
     if (globalThis.__ready !== true || !m) {
+      const lazy = [...new Set(result.logs.map(missingPackage).filter(Boolean))];
+      if (lazy.length) result.problems.push(installLine(lazy));
       const initFailure = result.logs.find((l) => /^(init failed|init:|uncaught)/.test(String(l)));
       if (initFailure) result.problems.push(`the movie could not start: ${String(initFailure).replace(/^(init( failed)?:|uncaught:?)\s*/, '')}`);
       else result.problems.push(`the page did not become ready (window.__ready !== true${m ? '' : '; window.movie is missing'})${result.logs.length ? ': ' + result.logs[0] : ''}`);
@@ -131,7 +166,7 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
         if (/native rendering/.test(e?.message)) { result.problems.push(e.message.replace(/ \(while applying [^)]*\)$/, '')); return result; }
         throw e;
       }
-      result.logs = [...new Set([...(globalThis.__logs ?? []), ...consoleLines])];
+      collect();
     }
     for (const family of fontFamilies(m.composition ?? m._composition)) {
       if (!api.GlobalFonts.has(family)) result.notes.push(`native rendering has no font file for "${family}": it falls back to a system font; give the font as an asset with a src`);
@@ -171,16 +206,19 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
     result.bytes = fs.statSync(out).size;
     result.length = soundOnly ? Math.round(plan.audio.length / plan.audio.sampleRate * 10) / 10 : Math.round((plan.range.toFrame - plan.range.fromFrame) / m.frameRate * 10) / 10;
     result.seconds = Math.round((Date.now() - t0) / 100) / 10;
-    result.logs = [...new Set([...(globalThis.__logs ?? []), ...consoleLines])];
+    collect();
     return result;
   } catch (e) {
     if (e instanceof UsageError || /^timed out/.test(e?.message)) throw e;
-    result.problems.push(`render failed: ${e?.message ?? e}`);
+    result.problems.push(String(e?.message ?? e));
     return result;
   } finally {
-    encoder?.kill();
-    for (const f of [...entries, audioFile, partial]) { try { fs.rmSync(f, { force: true }); } catch { /* gone */ } }
+    cleanUp();
+    for (const k of CONSOLE) console[k] = realConsole[k];
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
     process.off('unhandledRejection', onRejection);
     process.off('uncaughtException', onException);
+    removeHooks();
   }
 }

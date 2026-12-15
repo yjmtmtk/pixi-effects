@@ -24,6 +24,10 @@ describe('planExport', () => {
     expect(p.scale).toBe(0.5);
     expect(p.motionBlur).toBeNull();
   });
+  it('sound only (wav, ogg): no motion blur is planned, and a motion blur option is not read (as before the plan existed: the picture is not drawn)', () => {
+    expect(planExport(movie({ motionBlur: { samples: 4, shutter: 0.5 } }), { format: 'wav' }).motionBlur).toBeNull();
+    expect(() => planExport(movie(), { format: 'ogg', motionBlur: { samples: 'many' } as never })).not.toThrow();
+  });
   it("the movie's own motion blur when the render names none", () => {
     expect(planExport(movie({ motionBlur: { samples: 4, shutter: 0.5 } }), {}).motionBlur).toMatchObject({ samples: 4 });
   });

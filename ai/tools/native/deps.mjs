@@ -6,6 +6,17 @@
 import { spawnSync } from 'node:child_process';
 
 const PACKAGES = ['webgpu', '@napi-rs/canvas'];
+const BASE = ['pixi-effects', 'pixi.js', ...PACKAGES];
+
+/**
+ * The sentence for packages native rendering cannot find: the whole install line, base packages included. Where pixi-effects ran from the
+ * npx cache (no local install) the packages are looked for there, so installing only the missing ones beside the page would not help:
+ * installed together in the page's folder, `npx pixi-effects` runs that copy and finds them.
+ */
+export function installLine(missing) {
+  const extra = missing.filter((p) => !BASE.includes(p));
+  return `native rendering needs ${missing.join(', ')} installed beside pixi-effects: npm i -D ${[...BASE, ...extra].join(' ')} (in the page's folder; npx pixi-effects then runs that copy)`;
+}
 
 /** `ffmpeg -version`'s first line, or null when there is no ffmpeg to run. */
 export function ffmpegVersion() {
@@ -32,7 +43,7 @@ export async function findNativeDeps({ importer = (spec) => import(spec), ffmpeg
     }
   }
   for (const spec of extra) if (!missing.includes(spec)) missing.push(spec);
-  if (missing.length) problems.unshift(`native rendering needs ${missing.join(', ')} installed beside pixi-effects: npm i -D ${missing.join(' ')}`);
+  if (missing.length) problems.unshift(installLine(missing));
   if (!version()) problems.push('native rendering needs ffmpeg on the PATH (macOS: brew install ffmpeg; Debian/Ubuntu: apt install ffmpeg)');
   return { ok: problems.length === 0, problems, webgpu: loaded.webgpu, canvas: loaded['@napi-rs/canvas'] };
 }

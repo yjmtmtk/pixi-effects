@@ -97,7 +97,8 @@ export function planExport(movie: Movie, options: RenderOptions = {}): ExportPla
   const format = options.format ?? 'mp4';
   const eff = resolveRenderOptions(options);                         // `draft` expanded, `scale` checked
   const range = resolveRange(options.range, { frameRate: movie.frameRate, totalFrames: movie.totalFrames, duration: movie.duration, rows: options.scene !== undefined ? movie.timelineData().rows : undefined }, options.scene);
-  const motionBlur = eff.motionBlur !== undefined ? resolveMotionBlur(eff.motionBlur as MotionBlurSpec, 'movie.render()') : (movie.motionBlur ?? null);
+  // sound only draws no picture: no motion blur, and its option is not read (as render() did before the plan)
+  const motionBlur = isAudioFormat(format) ? null : eff.motionBlur !== undefined ? resolveMotionBlur(eff.motionBlur as MotionBlurSpec, 'movie.render()') : (movie.motionBlur ?? null);
   // a range cuts the audio the same way (with a short fade on a cut edge, not on the movie's own start or end)
   const audio = movie.audioBuffer && range.partial ? sliceAudio(movie.audioBuffer, range.fromSec, range.toSec, range.fromFrame > 0, range.toFrame < movie.totalFrames) : movie.audioBuffer;
   return { range, motionBlur, scale: eff.scale, bitrate: eff.bitrate, audio: audio ?? null, format };

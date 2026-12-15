@@ -18,14 +18,14 @@ describe('findNativeDeps', () => {
     const r = await findNativeDeps({ importer: importer(), ffmpegVersion: ffmpeg });
     expect(r).toMatchObject({ ok: true, problems: [], webgpu: { name: 'webgpu' }, canvas: { name: '@napi-rs/canvas' } });
   });
-  it('the packages missing: one sentence with the install line', async () => {
+  it('the packages missing: one sentence with the whole install line (it also works where pixi-effects ran from the npx cache: installed in the page\'s folder, npx uses that copy)', async () => {
     const r = await findNativeDeps({ importer: importer(['webgpu', '@napi-rs/canvas']), ffmpegVersion: ffmpeg });
     expect(r.ok).toBe(false);
-    expect(r.problems).toEqual(['native rendering needs webgpu, @napi-rs/canvas installed beside pixi-effects: npm i -D webgpu @napi-rs/canvas']);
+    expect(r.problems).toEqual(["native rendering needs webgpu, @napi-rs/canvas installed beside pixi-effects: npm i -D pixi-effects pixi.js webgpu @napi-rs/canvas (in the page's folder; npx pixi-effects then runs that copy)"]);
   });
   it("a package the page needs joins the same line", async () => {
     const r = await findNativeDeps({ importer: importer(['webgpu', '@napi-rs/canvas']), ffmpegVersion: ffmpeg, extra: ['pixi-filters'] });
-    expect(r.problems).toEqual(['native rendering needs webgpu, @napi-rs/canvas, pixi-filters installed beside pixi-effects: npm i -D webgpu @napi-rs/canvas pixi-filters']);
+    expect(r.problems).toEqual(["native rendering needs webgpu, @napi-rs/canvas, pixi-filters installed beside pixi-effects: npm i -D pixi-effects pixi.js webgpu @napi-rs/canvas pixi-filters (in the page's folder; npx pixi-effects then runs that copy)"]);
   });
   it('no ffmpeg: where to get it', async () => {
     const r = await findNativeDeps({ importer: importer(), ffmpegVersion: () => null });
