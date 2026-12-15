@@ -34,6 +34,11 @@ describe('render options: which video codec to write', () => {
     await expect(chooseVideoCodec({ fmt: 'mp4', requested: 'vp8', canEncode: only('avc', 'vp8') })).rejects.toThrow(/"vp8".*mp4.*avc, hevc, vp9, av1/s);   // a codec the container does not hold
   });
 
+  it('with hardware asked for: the error says so and names the way out', async () => {
+    await expect(chooseVideoCodec({ fmt: 'webm', hardware: 'prefer-hardware', canEncode: only() })).rejects.toThrow(/no video encoder for webm with hardware: 'prefer-hardware' \(it tried vp9, av1, vp8\): leave hardware out, or write an mp4/);
+    await expect(chooseVideoCodec({ fmt: 'webm', requested: 'vp9', hardware: 'prefer-hardware', canEncode: only() })).rejects.toThrow(/cannot encode "vp9" video for webm with hardware: 'prefer-hardware'/);
+  });
+
   it('a name that is not a codec gets a did-you-mean', async () => {
     await expect(chooseVideoCodec({ fmt: 'mp4', requested: 'h264', canEncode: only('avc') })).rejects.toThrow(/"h264".*did you mean "avc"/s);
     await expect(chooseVideoCodec({ fmt: 'mp4', requested: 'h265', canEncode: only('hevc') })).rejects.toThrow(/did you mean "hevc"/);

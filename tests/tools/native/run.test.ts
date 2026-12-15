@@ -88,6 +88,16 @@ describe.skipIf(!enabled)('render --native', () => {
     expect(r.stdout).toMatch(/· native \(Dawn .+; h264_videotoolbox\)$/m);
     expect(spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream_tags=encoder', '-of', 'csv=p=0', o], { encoding: 'utf8' }).stdout).toMatch(/h264_videotoolbox/);
   }, 120_000);
+  it('a movie with an odd side: the sentence before any frame, no file (it crashed libx264 and VideoToolbox cropped it)', async () => {
+    for (const extra of [[], ['--hardware', 'prefer-hardware']]) {
+      if (extra.length && !hasVideoToolbox) continue;
+      const o = out(`odd${extra.length}.mp4`);
+      const r = await render([page(movieScript("{ layers: [{ type: 'shape', shape: 'rect', width: 100, height: 100, initial: { x: 160, y: 90, fill: '#2040ff' } }] }", 'width: 321, height: 181,')), '-o', o, ...extra]);
+      expect(r.code, r.stderr).toBe(1);
+      expect(r.stderr).toContain('needs even sides: this picture is 321 × 181');
+      expect(existsSync(o)).toBe(false);
+    }
+  }, 120_000);
   it('a module that throws: its message, exit 1, no file', async () => {
     const o = out('throws.mp4');
     const r = await render([page("import { Movie } from 'pixi-effects';\nthrow new Error('boom');"), '-o', o]);

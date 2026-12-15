@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+const R: any = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/render.mjs')).href);
 const E: any = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/encode.mjs')).href);
 const hasFfmpeg = spawnSync('ffmpeg', ['-version']).status === 0 && spawnSync('ffprobe', ['-version']).status === 0;
 const hasVideoToolbox = hasFfmpeg && / h264_videotoolbox /.test(spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout);
@@ -28,7 +29,12 @@ describe('ffmpegArgs', () => {
     expect(after(E.ffmpegArgs({ ...base, quality: 'low' }), '-crf')).toBe('28');
     expect(after(E.ffmpegArgs({ ...base, quality: 'very-high' }), '-crf')).toBe('14');
     const b = E.ffmpegArgs({ ...base, videoBitrate: '8M' });
-    expect(after(b, '-b:v')).toBe('8M'); expect(after(b, '-maxrate')).toBe('8M'); expect(after(b, '-bufsize')).toBe('16M'); expect(b).not.toContain('-crf');
+    expect(after(b, '-b:v')).toBe('8000000'); expect(after(b, '-maxrate')).toBe('8000000'); expect(after(b, '-bufsize')).toBe('16000000'); expect(b).not.toContain('-crf');
+    // in whole bits a second, as the library reads it: to ffmpeg '8m' is 8 millibits
+    for (const [v, bits] of [['8m', '8000000'], ['800k', '800000'], ['2.5M', '2500000'], ['8000000', '8000000']]) {
+      expect(after(E.ffmpegArgs({ ...base, videoBitrate: v }), '-b:v'), v).toBe(bits);
+      expect(after(E.ffmpegArgs({ ...base, videoBitrate: v, hardware: true }), '-b:v'), v).toBe(bits);
+    }
   });
   it('with a mix: AAC at the quality’s bitrate, the float file as the second input', () => {
     const a = E.ffmpegArgs({ ...base, audioFile: 'a.f32' });
@@ -50,7 +56,24 @@ describe('ffmpegArgs', () => {
     expect(after(a, '-vf')).toBe('scale=out_color_matrix=bt709:out_range=tv,format=yuv420p');
     expect(['very-low', 'low', 'medium', 'high', 'very-high'].map(q => after(E.ffmpegArgs({ ...base, hardware: true, quality: q }), '-q:v'))).toEqual(['47', '57', '67', '77', '82']);
     const b = E.ffmpegArgs({ ...base, hardware: true, videoBitrate: '8M' });
-    expect(after(b, '-b:v')).toBe('8M'); expect(b).not.toContain('-q:v');
+    expect(after(b, '-b:v')).toBe('8000000'); expect(b).not.toContain('-q:v');
+  });
+  it('encodeChoice: what the parsed command asks of the encoder (--draft, --quality, a quality word as --video-bitrate, --hardware)', () => {
+    const choice = (...args: string[]) => E.encodeChoice(R.parseRenderArgs(['p.html', '--native', ...args]));
+    expect(choice()).toEqual({ quality: 'high', videoBitrate: null, hardware: false });
+    expect(choice('--draft', '--hardware', 'prefer-hardware')).toEqual({ quality: 'low', videoBitrate: null, hardware: true });
+    expect(after(E.ffmpegArgs({ ...base, ...choice('--draft', '--hardware', 'prefer-hardware') }), '-q:v')).toBe('57');
+    expect(choice('--draft', '--quality', 'very-high').quality).toBe('very-high');
+    expect(choice('--video-bitrate', 'medium')).toEqual({ quality: 'medium', videoBitrate: null, hardware: false });
+    expect(choice('--video-bitrate', '8m', '--hardware', 'prefer-hardware')).toEqual({ quality: 'high', videoBitrate: '8m', hardware: true });
+    expect(choice('--hardware', 'prefer-software').hardware).toBe(false);
+    expect(choice('--hardware', 'no-preference').hardware).toBe(false);
+    expect(after(E.ffmpegArgs({ ...base, ...choice('--hardware', 'prefer-software') }), '-c:v')).toBe('libx264');
+  });
+  it('oddSides: H.264 needs even sides; a picture with an odd one is said before any frame (a smaller one is rounded even)', () => {
+    expect(E.oddSides(1280, 720, 1)).toBe(null);
+    expect(E.oddSides(321, 181, 0.5)).toBe(null);
+    expect(E.oddSides(321, 180, 1)).toBe("native rendering encodes H.264, which needs even sides: this picture is 321 × 180 (give the movie an even width and height, or render it with --size 320x180 or --scale; Chrome's export, without --native, writes it as VP9)");
   });
   it("the audio bitrates are mediabunny's (what Chrome's export uses)", () => {
     expect(['very-low', 'low', 'medium', 'high', 'very-high'].map(q => E.audioBitrate('aac', q))).toEqual([96000, 96000, 128000, 192000, 192000]);

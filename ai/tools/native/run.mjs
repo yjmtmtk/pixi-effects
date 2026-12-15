@@ -18,9 +18,8 @@ import { installHooks, inside } from './hooks.mjs';
 import { refusals, refusalsInTree } from './refuse.mjs';
 import { endAll as endVideos } from './mediabunny.mjs';
 import { drawFrames } from './frames.mjs';
-import { ffmpegArgs, spawnEncoder, writeAudioFile, HARDWARE_ENCODER } from './encode.mjs';
+import { ffmpegArgs, spawnEncoder, writeAudioFile, HARDWARE_ENCODER, encodeChoice, oddSides } from './encode.mjs';
 
-const QUALITIES = ['very-low', 'low', 'medium', 'high', 'very-high'];
 const GENERIC_FONTS = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'emoji', 'math', 'fangsong', 'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded']);
 
 /** The font families text layers name (`style.fontFamily`, a string or a list), first choice of each. */
@@ -62,8 +61,9 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
   const t0 = Date.now();
 
   const page = readPage(fs.readFileSync(pagePath, 'utf8'));
-  const hardware = opts.hardware === 'prefer-hardware';
-  const deps = await findNativeDeps({ hardware });
+  const choice = encodeChoice(opts);
+  const { hardware } = choice;
+  const deps = await findNativeDeps({ hardware, bitrate: Boolean(choice.videoBitrate) });
   if (!deps.ok) { result.problems.push(...deps.problems); return result; }
 
   const peUrl = resolveInstalled('pixi-effects');
@@ -177,8 +177,7 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
     Object.assign(result, { duration: m.duration, frames: m.totalFrames, width: m.width, height: m.height, frameRate: m.frameRate });
 
     // the frames and the sound the export plan names, as movie.render() would take them
-    const bitrateWord = opts.videoBitrate && QUALITIES.includes(opts.videoBitrate) ? opts.videoBitrate : null;
-    const quality = bitrateWord ?? (opts.draft && !opts.qualityGiven ? 'low' : opts.quality);
+    const { quality } = choice;
     const plan = m._exportPlan({
       format: opts.format,
       ...(opts.range ? { range: [opts.range[0] ?? 0, opts.range[1] ?? m.duration] } : {}),
@@ -197,9 +196,11 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
     } else {
       const renderer = m.app.renderer;
       const frames = plan.range.toFrame - plan.range.fromFrame;
+      const odd = oddSides(renderer.canvas.width, renderer.canvas.height, plan.scale);
+      if (odd) { result.problems.push(odd); return result; }
       await drawFrames(m, plan, async (pixels, format) => {
         left();
-        encoder ??= spawnEncoder(ffmpegArgs({ format: 'mp4', width: renderer.canvas.width, height: renderer.canvas.height, frameRate: m.frameRate, pixFmt: format, scale: plan.scale, quality, videoBitrate: bitrateWord ? null : opts.videoBitrate, audioFile: plan.audio ? audioFile : null, sampleRate, frames, out: partial, hardware }));
+        encoder ??= spawnEncoder(ffmpegArgs({ format: 'mp4', width: renderer.canvas.width, height: renderer.canvas.height, frameRate: m.frameRate, pixFmt: format, scale: plan.scale, quality, videoBitrate: choice.videoBitrate, audioFile: plan.audio ? audioFile : null, sampleRate, frames, out: partial, hardware }));
         await encoder.write(pixels);
       }, (done, total) => progress((done / total) * 100));
       await encoder.finish();

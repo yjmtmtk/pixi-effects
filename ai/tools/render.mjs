@@ -36,9 +36,10 @@ export function formatFromPath(file) {
 
 /** The setting the file was made with, for the result line: `--quality` is relative to the picture (a flat one is small at 'high'), so the line says which one was used. */
 export function qualityLabel(opts) {
-  if (opts.videoBitrate) return `video bitrate ${opts.videoBitrate}`;
-  if (opts.draft && !opts.qualityGiven) return 'draft: quality low';
-  return `quality ${opts.quality}`;
+  const hw = opts.hardware ? `, ${opts.hardware}` : '';
+  if (opts.videoBitrate) return `video bitrate ${opts.videoBitrate}${hw}`;
+  if (opts.draft && !opts.qualityGiven) return `draft: quality low${hw}`;
+  return `quality ${opts.quality}${hw}`;
 }
 
 export function defaultOutput(page, format) {
@@ -62,7 +63,7 @@ export const SPEC = {
     { flag: '--video-codec', value: 'C', help: 'avc hevc vp9 av1 vp8' },
     { flag: '--video-bitrate', value: 'B', help: 'a quality (very-low … very-high) or bits a second (8M, 800k)' },
     { flag: '--audio-codec', value: 'C', help: 'the audio codec (aac, opus, …)' },
-    { flag: '--hardware', value: 'H', help: "prefer-hardware prefer-software no-preference: where the picture is encoded (with --native, prefer-hardware is ffmpeg's h264_videotoolbox on macOS: less CPU, larger files; default libx264)" },
+    { flag: '--hardware', value: 'H', help: "prefer-hardware prefer-software no-preference: where the picture is encoded (with --native, prefer-hardware is ffmpeg's h264_videotoolbox on a Mac, a --quality on Apple silicon: less CPU, larger files; default libx264)" },
     { flag: '--all-stops', help: 'with a PDF: a page for every stop, not only the last of each page' },
     { flag: '--query', value: '"a=1&b=2"', help: 'added to the page address' },
     { flag: '--var', value: 'NAME=VALUE', help: 'a variable of the movie (repeatable)' },
@@ -161,7 +162,7 @@ const UPLOAD = '/__pixi_effects_out';
 const kb = n => (n >= 1048576 ? `${(n / 1048576).toFixed(2)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 /** The page's side: render, and PUT the Blob to our server (so a long video never goes through base64). */
-export const renderScript = (format, quality, videoCodec, audioCodec, motionBlur, shutter, allStops, part = {}, videoBitrate = null) => `(() => {
+const renderScript = (format, quality, videoCodec, audioCodec, motionBlur, shutter, allStops, part = {}, videoBitrate = null) => `(() => {
   window.__r = { state: 'running', progress: 0 };
   movie.on('renderprogress', e => { window.__r.progress = Math.round(e.progress * 100); });
   (async () => {
@@ -187,6 +188,10 @@ export const renderScript = (format, quality, videoCodec, audioCodec, motionBlur
   })();
   return 0;
 })()`;
+
+/** The script the Chrome render runs in the page, from the parsed command (what the tests read: every option reaches movie.render). */
+export const chromeRenderScript = (opts) => renderScript(opts.format, opts.quality, opts.videoCodec, opts.audioCodec, opts.motionBlur, opts.shutter, opts.allStops,
+  { range: opts.range, scene: opts.scene, scale: opts.scale, draft: opts.draft, qualityGiven: opts.qualityGiven, hardware: opts.hardware }, opts.videoBitrate);
 
 /** The length to print: the file's own (read in the page); when that could not be read, the range asked for, and only then the whole movie's. */
 export function fileSeconds(r, opts) {
@@ -289,7 +294,7 @@ export async function runRender(opts, log = console.log, progress = () => {}) {
     }
     Object.assign(result, { duration: info.duration, frames: info.totalFrames, width: info.width, height: info.height, frameRate: info.frameRate });
 
-    await cdp.eval(renderScript(opts.format, opts.quality, opts.videoCodec, opts.audioCodec, opts.motionBlur, opts.shutter, opts.allStops, { range: opts.range, scene: opts.scene, scale: opts.scale, draft: opts.draft, qualityGiven: opts.qualityGiven, hardware: opts.hardware }, opts.videoBitrate));
+    await cdp.eval(chromeRenderScript(opts));
     let state;
     for (;;) {
       left();

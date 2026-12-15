@@ -40,8 +40,9 @@ const CODEC_ALIASES: Record<string, string> = {
  * `fellBackFrom` says so). A codec the caller names is never swapped: it is used, or the error says which one would work.
  */
 export async function chooseVideoCodec(a: {
-  fmt: VideoFormat; requested?: string; canEncode: (codec: string) => Promise<boolean>; supported?: readonly string[];
+  fmt: VideoFormat; requested?: string; canEncode: (codec: string) => Promise<boolean>; supported?: readonly string[]; hardware?: string;
 }): Promise<{ codec: string; fellBackFrom?: string }> {
+  const withHw = a.hardware && a.hardware !== 'no-preference' ? ` with hardware: '${a.hardware}'` : '';
   const held = a.supported ?? VIDEO_CODEC_PREFERENCE[a.fmt];
   const order = VIDEO_CODEC_PREFERENCE[a.fmt].filter(c => held.includes(c));
   const firstThatWorks = async (list: readonly string[]): Promise<string | null> => { for (const c of list) if (await a.canEncode(c)) return c; return null; };
@@ -51,10 +52,12 @@ export async function chooseVideoCodec(a: {
     if (!order.includes(a.requested)) throw new Error(`pixi-effects: render(): "${a.requested}" cannot go in ${a.fmt} (${a.fmt} holds ${order.join(', ')})`);
     if (await a.canEncode(a.requested)) return { codec: a.requested };
     const alt = await firstThatWorks(order.filter(c => c !== a.requested));
-    throw new Error(`pixi-effects: this browser cannot encode "${a.requested}" video for ${a.fmt}` +
+    throw new Error(`pixi-effects: this browser cannot encode "${a.requested}" video for ${a.fmt}${withHw}` +
       (alt ? `; "${alt}" would work: render({ format: '${a.fmt}', video: { codec: '${alt}' } }), or leave video.codec out and the best one is chosen.` : '; it can encode none of ' + order.join(', ') + '.'));
   }
   const chosen = await firstThatWorks(order);
-  if (!chosen) throw new Error(`pixi-effects: this browser has no video encoder for ${a.fmt} (it tried ${order.join(', ')}): try another browser, or another format`);
+  if (!chosen) throw new Error(withHw
+    ? `pixi-effects: this browser has no video encoder for ${a.fmt}${withHw} (it tried ${order.join(', ')}): leave hardware out, or write an mp4 (H.264 is the codec most machines encode in hardware)`
+    : `pixi-effects: this browser has no video encoder for ${a.fmt} (it tried ${order.join(', ')}): try another browser, or another format`);
   return chosen === order[0] ? { codec: chosen } : { codec: chosen, fellBackFrom: order[0]! };
 }

@@ -8,7 +8,8 @@ import { spawn } from 'node:child_process';
 
 const CRF = { 'very-low': 32, low: 28, medium: 23, high: 18, 'very-high': 14 };
 // --hardware prefer-hardware: VideoToolbox's constant quality (-q:v), each word the value whose SSIM matched the x264 CRF above on motion
-// graphics and on camera footage (2026-12-16; the files are about three times larger at the same SSIM: the hardware encoder spends more bits)
+// graphics and on camera footage (2026-12-16). Rendered pages came out 3-64 % larger than with libx264 at the same word (a re-encode of an
+// already smooth clip, the calibration's, up to three times: the hardware encoder spends more bits). -q:v needs Apple silicon.
 const VT_QUALITY = { 'very-low': 47, low: 57, medium: 67, high: 77, 'very-high': 82 };
 export const HARDWARE_ENCODER = 'h264_videotoolbox';
 // mediabunny's Quality(q)._toAudioBitrate(codec), pinned (tests/tools/native/encode.test.ts checks them against it)
@@ -23,8 +24,29 @@ export function audioBitrate(codec, quality = 'high') {
   return b;
 }
 
-/** '8M' → '16M', '800k' → '1600k', '8000000' → '16000000': twice a bitrate written as ffmpeg reads it. */
-const twice = (b) => { const m = String(b).match(/^(\d+(?:\.\d+)?)([kKmM]?)$/); return m ? `${Number(m[1]) * 2}${m[2]}` : String(b); };
+/** '8M', '8m', '800k', '2.5M', 8000000 → whole bits a second, as the library reads a bitrate (to ffmpeg a lower-case m is milli). */
+export function bitsPerSecond(v) {
+  const m = String(v).trim().match(/^(\d+(?:\.\d+)?)\s*([kKmM]?)$/);
+  if (!m) throw new Error(`a bitrate is bits a second (8000000, 8M, 800k), not "${v}"`);
+  return Math.round(Number(m[1]) * { '': 1, k: 1e3, m: 1e6 }[m[2].toLowerCase()]);
+}
+
+const QUALITIES = ['very-low', 'low', 'medium', 'high', 'very-high'];
+/** What the parsed `render --native` command asks of the encoder: the quality word, a bitrate in bits a second, the hardware encoder. */
+export function encodeChoice(opts) {
+  const word = opts.videoBitrate && QUALITIES.includes(opts.videoBitrate) ? opts.videoBitrate : null;
+  return {
+    quality: word ?? (opts.draft && !opts.qualityGiven ? 'low' : opts.quality),
+    videoBitrate: word ? null : (opts.videoBitrate ?? null),
+    hardware: opts.hardware === 'prefer-hardware',
+  };
+}
+
+/** The sentence for a picture H.264 cannot hold (an odd side; a smaller picture is rounded even, as the library rounds it), or null. */
+export function oddSides(width, height, scale = 1) {
+  if (scale < 1 || (width % 2 === 0 && height % 2 === 0)) return null;
+  return `native rendering encodes H.264, which needs even sides: this picture is ${width} × ${height} (give the movie an even width and height, or render it with --size ${width - (width % 2)}x${height - (height % 2)} or --scale; Chrome's export, without --native, writes it as VP9)`;
+}
 
 /** The ffmpeg arguments for one native render (pure: the tests read them). */
 export function ffmpegArgs({ format, width, height, frameRate, pixFmt = 'rgba', scale = 1, quality = 'high', videoBitrate = null, audioFile = null, sampleRate = 48000, frames, out, hardware = false }) {
@@ -35,9 +57,10 @@ export function ffmpegArgs({ format, width, height, frameRate, pixFmt = 'rgba', 
   if (format !== 'mp4') throw new Error(`native rendering writes mp4, wav or ogg, not ${format}`);
   // a smaller picture has even sides (H.264 needs them), rounded as the library rounds them
   const size = scale < 1 ? `${Math.max(2, Math.round((width * scale) / 2) * 2)}:${Math.max(2, Math.round((height * scale) / 2) * 2)}:` : '';
+  const bits = videoBitrate ? bitsPerSecond(videoBitrate) : null;
   const video = hardware
-    ? ['-c:v', HARDWARE_ENCODER, ...(videoBitrate ? ['-b:v', String(videoBitrate)] : ['-q:v', String(VT_QUALITY[quality] ?? VT_QUALITY.high)])]
-    : ['-c:v', 'libx264', '-preset', 'medium', ...(videoBitrate ? ['-b:v', String(videoBitrate), '-maxrate', String(videoBitrate), '-bufsize', twice(videoBitrate)] : ['-crf', String(CRF[quality] ?? CRF.high)])];
+    ? ['-c:v', HARDWARE_ENCODER, ...(bits ? ['-b:v', String(bits)] : ['-q:v', String(VT_QUALITY[quality] ?? VT_QUALITY.high)])]
+    : ['-c:v', 'libx264', '-preset', 'medium', ...(bits ? ['-b:v', String(bits), '-maxrate', String(bits), '-bufsize', String(2 * bits)] : ['-crf', String(CRF[quality] ?? CRF.high)])];
   return [
     ...head,
     '-f', 'rawvideo', '-pix_fmt', pixFmt, '-s', `${width}x${height}`, '-r', String(frameRate), '-i', 'pipe:0',

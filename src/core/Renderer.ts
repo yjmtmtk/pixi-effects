@@ -171,17 +171,18 @@ export async function exportFrames(movie: Movie, options: RenderOptions = {}): P
     : null;
   const smallCtx = small?.getContext('2d') ?? null;
   const picture = small ?? blurCanvas ?? stage;
-  const chosen = await chooseVideoCodec({
-    fmt, requested: options.video?.codec,
-    supported: (container as unknown as { getSupportedVideoCodecs(): string[] }).getSupportedVideoCodecs(),
-    canEncode: c => M.canEncodeVideo(c as never, { width: picture.width, height: picture.height, bitrate: opts.video.bitrate as never }),
-  });
-  if (chosen.fellBackFrom) console.warn(`pixi-effects: this browser cannot encode ${chosen.fellBackFrom.toUpperCase()} video, so the ${fmt} carries ${chosen.codec.toUpperCase()} instead (name a codec with render({ video: { codec } }) to choose yourself).`);
-  opts.video.codec = chosen.codec;
   const hardware = options.video?.hardware;
   if (hardware !== undefined && !['no-preference', 'prefer-hardware', 'prefer-software'].includes(hardware)) {
     throw new Error(`pixi-effects: render({ video: { hardware: "${String(hardware)}" } }): use 'prefer-hardware', 'prefer-software' or 'no-preference'`);
   }
+  const chosen = await chooseVideoCodec({
+    fmt, requested: options.video?.codec,
+    supported: (container as unknown as { getSupportedVideoCodecs(): string[] }).getSupportedVideoCodecs(),
+    canEncode: c => M.canEncodeVideo(c as never, { width: picture.width, height: picture.height, bitrate: opts.video.bitrate as never, ...(hardware ? { hardwareAcceleration: hardware } : {}) } as never),
+    hardware,
+  });
+  if (chosen.fellBackFrom) console.warn(`pixi-effects: this browser cannot encode ${chosen.fellBackFrom.toUpperCase()} video, so the ${fmt} carries ${chosen.codec.toUpperCase()} instead (name a codec with render({ video: { codec } }) to choose yourself).`);
+  opts.video.codec = chosen.codec;
   const canvasSource = new M.CanvasSource(picture, {
     codec: opts.video.codec as any,
     bitrate: opts.video.bitrate,

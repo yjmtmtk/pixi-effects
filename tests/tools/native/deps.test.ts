@@ -2,9 +2,10 @@
 // Native rendering finds Dawn, the napi canvas and ffmpeg, or says the one line that installs what is missing.
 import { describe, it, expect } from 'vitest';
 import { resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-const { findNativeDeps, hardwareEncoder } = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/deps.mjs')).href);
+const { findNativeDeps, probeHardwareEncoder } = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/deps.mjs')).href);
 const notFound = (spec: string) => Object.assign(new Error(`Cannot find package '${spec}'`), { code: 'ERR_MODULE_NOT_FOUND' });
 const importer = (missing: string[] = [], broken: Record<string, string> = {}) => async (spec: string) => {
   if (missing.includes(spec)) throw notFound(spec);
@@ -12,6 +13,7 @@ const importer = (missing: string[] = [], broken: Record<string, string> = {}) =
   return { name: spec };
 };
 const ffmpeg = () => 'ffmpeg version 7.1';
+const appleSiliconVT = process.platform === 'darwin' && process.arch === 'arm64' && / h264_videotoolbox /.test(spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout ?? '');
 
 describe('findNativeDeps', () => {
   it('everything there: ok, and the modules handed back', async () => {
@@ -35,20 +37,22 @@ describe('findNativeDeps', () => {
     const r = await findNativeDeps({ importer: importer([], { webgpu: 'dlopen failed: libvulkan.so.1' }), ffmpegVersion: ffmpeg });
     expect(r.problems).toEqual(['native rendering could not load webgpu: dlopen failed: libvulkan.so.1']);
   });
-  it('--hardware prefer-hardware with an ffmpeg that has no hardware H.264 encoder: what to do instead', async () => {
-    const r = await findNativeDeps({ importer: importer(), ffmpegVersion: ffmpeg, hardware: true, encoders: () => ' V....D libx264  libx264 H.264' });
+  it('--hardware prefer-hardware where VideoToolbox cannot encode a frame (another OS, an Intel Mac at a --quality, a Mac VM): what ffmpeg said, and the ways out', async () => {
+    const asked: unknown[] = [];
+    const r = await findNativeDeps({ importer: importer(), ffmpegVersion: ffmpeg, hardware: true, probe: (o: unknown) => { asked.push(o); return '-q:v qscale not available for encoder. Use -b:v bitrate instead.'; } });
     expect(r.ok).toBe(false);
-    expect(r.problems).toEqual(['--hardware prefer-hardware: this ffmpeg has no hardware H.264 encoder (native rendering uses h264_videotoolbox, on macOS); leave --hardware out to encode with libx264']);
-    const ok = await findNativeDeps({ importer: importer(), ffmpegVersion: ffmpeg, hardware: true, encoders: () => ' V....D h264_videotoolbox    VideoToolbox H.264 Encoder (codec h264)' });
+    expect(r.problems).toEqual(['--hardware prefer-hardware: this ffmpeg cannot encode with h264_videotoolbox here (-q:v qscale not available for encoder. Use -b:v bitrate instead.): it needs macOS, and a --quality needs Apple silicon (on an Intel Mac give --video-bitrate, e.g. 8M); leave --hardware out to encode with libx264']);
+    expect(asked).toEqual([{ bitrate: false }]);
+    const ok = await findNativeDeps({ importer: importer(), ffmpegVersion: ffmpeg, hardware: true, bitrate: true, probe: (o: unknown) => { asked.push(o); return null; } });
     expect(ok).toMatchObject({ ok: true, problems: [] });
+    expect(asked[1]).toEqual({ bitrate: true });   // asked the way the render will encode: a bitrate works on an Intel Mac
+    expect((await findNativeDeps({ importer: importer(), ffmpegVersion: ffmpeg, probe: () => { throw new Error('not asked without --hardware'); } })).ok).toBe(true);
   });
 });
 
-describe('hardwareEncoder', () => {
-  it("the name when ffmpeg lists it, null when it does not or there is no ffmpeg", () => {
-    expect(hardwareEncoder(() => ' V....D h264_videotoolbox    VideoToolbox H.264 Encoder (codec h264)\n V....D libx264')).toBe('h264_videotoolbox');
-    expect(hardwareEncoder(() => ' V....D libx264  libx264 H.264')).toBe(null);
-    expect(hardwareEncoder(() => null)).toBe(null);
+describe.skipIf(!appleSiliconVT)('probeHardwareEncoder, for real (a Mac with Apple silicon)', () => {
+  it('one frame encodes: null, at a quality and at a bitrate', () => {
+    expect(probeHardwareEncoder({ bitrate: false })).toBe(null);
+    expect(probeHardwareEncoder({ bitrate: true })).toBe(null);
   });
 });
-

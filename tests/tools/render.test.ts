@@ -78,8 +78,13 @@ describe('render.mjs — pure helpers', () => {
     expect(() => tool.parseRenderArgs(['p.html', '--hardware', 'gpu'])).toThrow(/--hardware must be prefer-hardware, prefer-software or no-preference \(got "gpu"\)/);
     expect(() => tool.parseRenderArgs(['p.html', '-o', 'a.wav', '--hardware', 'prefer-hardware'])).toThrow(/--hardware.*for a picture/);
     expect(() => tool.parseRenderArgs(['p.html', '-o', 'a.pdf', '--hardware', 'prefer-hardware'])).toThrow(/--hardware.*not for a PDF/);
-    expect(tool.renderScript('mp4', 'high', null, null, null, null, false, { hardware: 'prefer-hardware' })).toContain('hardware: "prefer-hardware"');
-    expect(tool.renderScript('mp4', 'high', null, null, null, null, false, {})).not.toContain('hardware');
+    const script = (...args: string[]) => tool.chromeRenderScript(tool.parseRenderArgs(['p.html', ...args]));
+    expect(script('--hardware', 'prefer-hardware')).toContain('hardware: "prefer-hardware"');
+    expect(script()).not.toContain('hardware');
+    const all = script('--hardware', 'prefer-software', '--draft', '--video-bitrate', '8M');
+    expect(all).toMatch(/const video = \{ bitrate: "8M", hardware: "prefer-software" \}/); expect(all).toContain('draft: true');
+    expect(tool.qualityLabel({ quality: 'high', qualityGiven: false, draft: false, videoBitrate: null, hardware: 'prefer-hardware' })).toBe('quality high, prefer-hardware');
+    expect(tool.qualityLabel({ quality: 'high', qualityGiven: false, draft: false, videoBitrate: '8M', hardware: 'prefer-software' })).toBe('video bitrate 8M, prefer-software');
     expect(tool.USAGE).toContain('--hardware');
   });
 
@@ -174,6 +179,15 @@ describe.skipIf(!chrome || !built || process.env.SKIP_BROWSER_TESTS)('render.mjs
     }
     rmSync(dir, { recursive: true, force: true });
   }, 120_000);
+
+  it("--hardware prefer-hardware for a webm: a codec this browser encodes in hardware, or a sentence that names the way out (not mediabunny's 'configuration is not supported')", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'render-hw-'));
+    const r = await promisify(execFile)('node', [join(root, 'ai/tools/render.mjs'), join(root, 'tests/films/export-range.html'), '-o', join(dir, 'x.webm'), '--hardware', 'prefer-hardware', '--range', '0:0.5', '--quiet', '--timeout', '150'], { timeout: 170_000 })
+      .then((x) => ({ ...x, code: 0 }), (e: { stdout: string; stderr: string; code: number }) => e);
+    expect(r.stderr).not.toMatch(/configuration .* is not supported/);
+    if (r.code !== 0) expect(r.stderr).toMatch(/no video encoder for webm with hardware: 'prefer-hardware'.*leave hardware out/s);
+    rmSync(dir, { recursive: true, force: true });
+  }, 200_000);
 
   it('--range / --scene / --draft write a smaller file for part of the movie (and --scene with an unknown name exits 1 saying so)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'render-range-'));

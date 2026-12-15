@@ -25,25 +25,26 @@ export function ffmpegVersion() {
   return r.stdout.split('\n')[0] ?? 'ffmpeg';
 }
 
-/** `ffmpeg -encoders`' list, or null when there is no ffmpeg to run. */
-export function ffmpegEncoders() {
-  const r = spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' });
-  return r.error || r.status !== 0 ? null : r.stdout;
-}
-
-/** The hardware H.264 encoder native rendering uses (VideoToolbox, on macOS) when this ffmpeg has it, else null. */
-export function hardwareEncoder(list = ffmpegEncoders) {
-  return / h264_videotoolbox /.test(list() ?? '') ? 'h264_videotoolbox' : null;
+/**
+ * Whether ffmpeg's VideoToolbox encoder works here, asked as the render will ask it (`-q:v`, or a bitrate): one 64 × 64 frame. Being listed
+ * by `ffmpeg -encoders` is not enough: an Intel Mac has no constant quality, a Mac VM no encoder session. null when it works, else what
+ * ffmpeg said (its last line).
+ */
+export function probeHardwareEncoder({ bitrate = false } = {}) {
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=64x64:r=30', '-frames:v', '1',
+    '-pix_fmt', 'yuv420p', '-c:v', 'h264_videotoolbox', ...(bitrate ? ['-b:v', '1000000'] : ['-q:v', '77']), '-f', 'null', '-'], { encoding: 'utf8' });
+  if (!r.error && r.status === 0) return null;
+  return (r.error?.message ?? r.stderr.trim().split('\n').filter(Boolean).pop() ?? `exit ${r.status}`).slice(0, 300);
 }
 
 const isNotFound = (e) => e && (e.code === 'ERR_MODULE_NOT_FOUND' || e.code === 'MODULE_NOT_FOUND');
 
 /**
  * Find the packages and ffmpeg. `extra`: more packages the page imports (a pixi-filters filter, PixiJS 3D) that must be installed too;
- * `hardware`: --hardware prefer-hardware, which needs ffmpeg's VideoToolbox encoder.
+ * `hardware`: --hardware prefer-hardware, which needs ffmpeg's VideoToolbox encoder to work here (`bitrate`: asked at a bitrate, not a quality).
  * Returns `{ ok, problems, webgpu, canvas }`: the loaded modules when they load, and one sentence per kind of problem.
  */
-export async function findNativeDeps({ importer = (spec) => import(spec), ffmpegVersion: version = ffmpegVersion, extra = [], hardware = false, encoders = ffmpegEncoders } = {}) {
+export async function findNativeDeps({ importer = (spec) => import(spec), ffmpegVersion: version = ffmpegVersion, extra = [], hardware = false, bitrate = false, probe = probeHardwareEncoder } = {}) {
   const problems = [];
   const missing = [];
   const loaded = {};
@@ -57,6 +58,9 @@ export async function findNativeDeps({ importer = (spec) => import(spec), ffmpeg
   for (const spec of extra) if (!missing.includes(spec)) missing.push(spec);
   if (missing.length) problems.unshift(installLine(missing));
   if (!version()) problems.push('native rendering needs ffmpeg on the PATH (macOS: brew install ffmpeg; Debian/Ubuntu: apt install ffmpeg)');
-  else if (hardware && !hardwareEncoder(encoders)) problems.push('--hardware prefer-hardware: this ffmpeg has no hardware H.264 encoder (native rendering uses h264_videotoolbox, on macOS); leave --hardware out to encode with libx264');
+  else if (hardware) {
+    const said = probe({ bitrate });
+    if (said) problems.push(`--hardware prefer-hardware: this ffmpeg cannot encode with h264_videotoolbox here (${said}): it needs macOS, and a --quality needs Apple silicon (on an Intel Mac give --video-bitrate, e.g. 8M); leave --hardware out to encode with libx264`);
+  }
   return { ok: problems.length === 0, problems, webgpu: loaded.webgpu, canvas: loaded['@napi-rs/canvas'] };
 }
