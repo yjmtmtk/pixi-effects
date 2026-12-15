@@ -5,7 +5,9 @@
  * mean what they mean in the browser. A bare name goes through the import map: a line pointing at a CDN becomes the package of that name
  * installed beside pixi-effects (the copy the library and the shim use: one pixi.js); a line pointing at the page's own files is that file.
  * Files of an installed package (anything in a node_modules folder, pixi-effects' own dist/) are given by their file: URL, so Node
- * resolves their imports and the copy is the one the library itself imports. `pixi-effects/controller` (the player bar) is a stub.
+ * resolves their relative imports; their bare imports go through the page's import map as well, as every module's do in the browser, so a
+ * package the page maps to a file of its own is that one copy (a name the map does not list is Node's to resolve). `pixi-effects/controller`
+ * (the player bar) is a stub.
  * `mediabunny`, from any importer (the library's own `import('mediabunny')` for a video layer), is the native stand-in (mediabunny.mjs).
  *
  * `installHooks` registers it in this thread (`module.registerHooks`, Node 22.15+), or off-thread (`module.register`) on an older Node.
@@ -60,11 +62,18 @@ export function makeResolver({ root, pageUrl, importMap = {}, resolve: resolvePa
     if (library(file) && fs.existsSync(file)) return pathToFileURL(fs.realpathSync(file)).href;
     return url;
   };
+  let finding = false;     // finding an installed package resolves through Node, which comes back here: that inner call is Node's own
+  const installedPackage = (spec) => { finding = true; try { return resolvePackage(spec); } finally { finding = false; } };
   return function resolve(specifier, parentURL) {
+    if (finding) return null;
     if (onPage(specifier)) return pageAddress(specifier);
     if (specifier === 'mediabunny') return MEDIABUNNY_STAND_IN;
-    if (!onPage(parentURL)) return null;
     if (specifier === 'pixi-effects/controller') return CONTROLLER_STUB;
+    if (!onPage(parentURL)) {
+      // an installed package's own imports: a bare name the page's map lists goes where the map says, as in the browser (the library's
+      // dist/3d.js importing '@pixi/3d' gets the page's copy, not a second one); anything else is Node's to resolve
+      if (!isBare(specifier) || lookup(specifier) === null) return null;
+    }
     if (isBare(specifier)) {
       const value = lookup(specifier);
       if (value === null) {
@@ -72,7 +81,7 @@ export function makeResolver({ root, pageUrl, importMap = {}, resolve: resolvePa
       }
       const target = new URL(value, pageUrl);
       if (target.origin === ORIGIN) return pageAddress(target.href);
-      const installed = resolvePackage(specifier);
+      const installed = installedPackage(specifier);
       if (!installed) throw new Error(installLine([packageOf(specifier)]));
       return installed;
     }

@@ -64,9 +64,23 @@ describe('makeResolver', () => {
     expect(r('mediabunny', 'file:///installed/pixi-effects/index.js')).toBe(MEDIABUNNY_STAND_IN);
     expect(resolver({})('mediabunny', 'file:///installed/pixi-effects/chunk.js')).toBe(MEDIABUNNY_STAND_IN);
   });
-  it("what is not the page's own is left to Node: imports of an installed package's files, node: and data: URLs", () => {
+  it("an installed package's bare import goes through the page's import map too, as in Chrome: one copy of a package the page maps to a file", () => {
+    // the page maps @pixi/3d to a file of its own; the library's dist/3d.js imports '@pixi/3d': the same file (two copies drew no 3D)
+    const r = resolver({ '@pixi/3d': '/node_modules/@pixi/3d/dist/pixijs-3d.mjs', 'pixi.js': 'https://esm.sh/pixi.js' });
+    const own = pathToFileURL(realpathSync(join(root, 'node_modules/@pixi/3d/dist/pixijs-3d.mjs'))).href;
+    expect(r('@pixi/3d', `${page}#pe-module-0`)).toBe(own);
+    expect(r('@pixi/3d', 'file:///installed/pixi-effects/dist/3d.js')).toBe(own);
+    expect(r('pixi.js', 'file:///installed/pixi-effects/index.js')).toBe('file:///installed/pixi.js/index.js');   // a CDN line: the installed package
+  });
+  it('finding an installed package (which resolves through Node, and so through this hook) does not come back into the map', () => {
+    let r: any;
+    const reentrant = (spec: string) => (r(spec, 'file:///installed/pixi-effects/ai/tools/native/page.mjs') ?? `file:///installed/${spec}/index.js`);
+    r = makeResolver({ root: join(root), pageUrl: page, importMap: { 'pixi.js': 'https://esm.sh/pixi.js' }, resolve: reentrant, libDir: join(root, 'lib') });
+    expect(r('pixi.js', 'file:///installed/@pixi/3d/index.mjs')).toBe('file:///installed/pixi.js/index.js');
+  });
+  it("what the page does not decide is left to Node: a name its map does not list, imported by a package; relative imports of a package's files; node: URLs", () => {
     const r = resolver({ 'pixi.js': 'https://esm.sh/pixi.js' });
-    expect(r('pixi.js', 'file:///installed/pixi-effects/index.js')).toBeNull();
+    expect(r('earcut', 'file:///installed/pixi.js/index.js')).toBeNull();
     expect(r('./x.js', 'file:///installed/pixi-effects/index.js')).toBeNull();
     expect(r('node:fs', `${page}#pe-module-0`)).toBe('node:fs');
   });
