@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8" /><title>film · native render: video layers</title></head>
+<body style="margin:0">
+  <!--
+    Test film (tests/films/native.test.ts): `render --native` decodes video layers with ffmpeg (ai/tools/native/mediabunny.mjs) and draws the frames Chrome's export draws.
+    1280 x 720, 30 fps, 3 s, no network: assets/native-clip.mp4 (24 fps, 2 s, a frame counter) played as it is (with its sound), looped,
+    at speed 2, backward, through time keyframes (a ramp, a hold, a jump back), and as a luma matte of a shape.
+  -->
+  <canvas id="stage" width="1280" height="720"></canvas>
+  <script>
+    window.__logs = [];
+    for (const k of ['warn', 'error']) {
+      const orig = console[k].bind(console);
+      console[k] = (...a) => { window.__logs.push(k + ': ' + a.map(x => (x && x.message) || String(x)).join(' ')); orig(...a); };
+    }
+    window.addEventListener('error', e => window.__logs.push('uncaught: ' + e.message));
+  </script>
+  <script type="importmap">
+  { "imports": { "pixi.js": "https://esm.sh/pixi.js@8.23.0?bundle-deps", "mediabunny": "https://esm.sh/mediabunny@1.61.3" } }
+  </script>
+  <script type="module">
+    import { Movie } from '../../dist/index.js';
+    const movie = new Movie();
+    window.movie = movie;
+    const layers = [
+      { type: 'video', name: 'clip', asset: 'clip', volume: 0.8, initial: { x: 20, y: 20 } },
+      { type: 'video', name: 'looped', asset: 'clip', loop: true, duration: 3, audio: false, initial: { x: 520, y: 20, scale: 0.8 } },
+      { type: 'video', name: 'fast', asset: 'clip', speed: 2, audio: false, initial: { x: 20, y: 330, scale: 0.5 } },
+      { type: 'video', name: 'backward', asset: 'clip', speed: -1, duration: 2, audio: false, initial: { x: 280, y: 330, scale: 0.5 } },
+      { type: 'video', name: 'ramp', asset: 'clip', audio: false, duration: 3, initial: { x: 540, y: 330, scale: 0.5 },
+        keyframes: [{ at: 0, from: { time: 0 }, to: { time: 1.5 }, duration: 1 }, { at: 1, to: { time: 1.5 }, duration: 0.5 }, { at: 1.5, to: { time: 0.25 }, duration: 1.5, ease: 'power2.inOut' }] },
+      { type: 'video', name: 'matte', asset: 'clip', loop: true, duration: 3, audio: false, initial: { x: 820, y: 330, scale: 0.8 } },
+      { type: 'shape', shape: 'rect', name: 'cut', width: 384, height: 216, mask: { layer: 'matte', channel: 'luma' }, initial: { x: 1012, y: 438, fill: '#ffcc00' } },
+      { type: 'shape', shape: 'rect', name: 'card', width: 160, height: 60, initial: { x: 120, y: 660, fill: '#3a86ff' },
+        keyframes: [{ at: 0, duration: 3, to: { x: 1160 } }] },
+    ];
+    try {
+      await movie.init({ canvas: document.getElementById('stage'), width: 1280, height: 720, duration: 3, frameRate: 30, background: '#101828', loudness: -16,
+        assets: [{ name: 'clip', src: 'assets/native-clip.mp4' }],
+        composition: { layers } });
+      window.__ready = true;
+    } catch (e) { window.__logs.push('init failed: ' + (e && e.message || e)); }
+  </script>
+</body>
+</html>

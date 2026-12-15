@@ -9,6 +9,8 @@
 //    mean ≤ 3/255 and at most 2 % of the values off by more than 40/255. The sound is the same mix encoded by another AAC encoder:
 //    the loudness within 0.5 LU, the length within 60 ms of the picture.
 import { describe, it, expect } from 'vitest';
+import { readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { chromeFile, diff, frameAt, frameCount, framemd5, lastNative, loudness, nativeEnabled, renderNative } from './support/native';
 
 const MEAN = 3;               // in /255: diff() returns the mean of 0–255 values
@@ -58,8 +60,19 @@ native('Native: a page rendered without Chrome is Chrome\'s export within a tole
     expect(Math.abs(n.seconds - 3), `the native sound lasts ${n.seconds} s, the picture 3 s`).toBeLessThanOrEqual(0.06);
   }, 240_000);
 
-  it('twice the same page natively gives the same frames (native-layers, native-scenes)', async () => {
-    for (const name of ['native-layers', 'native-scenes']) {
+  it('native-video (a 24 fps file as it is, looped, at speed 2, backward, through time keyframes, as a luma matte): frames as Chrome\'s, its sound as Chrome\'s, no decoder or copy left', async () => {
+    const before = readdirSync(tmpdir()).filter((f) => f.startsWith('pe-native-video-'));
+    await againstChrome('native-video');
+    expect(readdirSync(tmpdir()).filter((f) => f.startsWith('pe-native-video-')), 'the copies of the video are removed at the end').toEqual(before);
+    const n = await loudness(await renderNative('native-video'));
+    const c = await loudness(await chromeFile('native-video'));
+    console.log(`[native] native-video loudness: native ${n.integrated} LUFS ${n.seconds} s, Chrome ${c.integrated} LUFS ${c.seconds} s`);
+    expect(Math.abs(n.integrated - c.integrated), `native ${n.integrated} LUFS, Chrome ${c.integrated} LUFS`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(n.seconds - 3), `the native sound lasts ${n.seconds} s, the picture 3 s`).toBeLessThanOrEqual(0.06);
+  }, 240_000);
+
+  it('twice the same page natively gives the same frames (native-layers, native-scenes, native-video)', async () => {
+    for (const name of ['native-layers', 'native-scenes', 'native-video']) {
       const a = await framemd5(await renderNative(name));
       const b = await framemd5(await renderNative(name));
       expect(a.split('\n').length, `${name}: 90 frame hashes`).toBe(90);

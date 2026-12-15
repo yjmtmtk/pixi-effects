@@ -15,7 +15,8 @@ import { findNativeDeps, installLine } from './deps.mjs';
 import { readPage, pinnedVersions, resolveInstalled, ORIGIN } from './page.mjs';
 import { installShim, registerPageFonts } from './shim.mjs';
 import { installHooks, inside } from './hooks.mjs';
-import { refusals, refusalsInTree, assetRefusals } from './refuse.mjs';
+import { refusals, refusalsInTree } from './refuse.mjs';
+import { endAll as endVideos } from './mediabunny.mjs';
 import { drawFrames } from './frames.mjs';
 import { ffmpegArgs, spawnEncoder, writeAudioFile } from './encode.mjs';
 
@@ -88,7 +89,7 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
   const { Movie } = await import(peUrl);
   const init = Movie.prototype.init, rebuild = Movie.prototype.rebuild;
   const refuse = (found) => { if (found.length) throw new Error(found.join('; ')); };
-  Movie.prototype.init = async function (options = {}) { refuse([...refusals(options.composition), ...assetRefusals(options.assets, options.composition)]); await init.call(this, options); refuse(refusalsInTree(this._rootSequence)); };
+  Movie.prototype.init = async function (options = {}) { refuse(refusals(options.composition)); await init.call(this, options); refuse(refusalsInTree(this._rootSequence)); };
   Movie.prototype.rebuild = async function (...args) { const r = await rebuild.apply(this, args); refuse(refusalsInTree(this._rootSequence)); return r; };
 
   // the page's failures reach its own listeners, as in a browser (the template's harness logs them); its console says nothing here: what
@@ -108,6 +109,7 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
   let encoder = null;
   const cleanUp = () => {
     encoder?.kill();
+    endVideos();                                   // the ffmpeg processes reading video layers, and their temporary copies
     for (const f of [audioFile, partial]) { try { fs.rmSync(f, { force: true }); } catch { /* gone */ } }
   };
   // Ctrl-C or a kill: ffmpeg stopped and the temporary files removed, as at any other end

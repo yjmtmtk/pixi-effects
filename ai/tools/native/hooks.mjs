@@ -6,6 +6,7 @@
  * installed beside pixi-effects (the copy the library and the shim use: one pixi.js); a line pointing at the page's own files is that file.
  * Files of an installed package (anything in a node_modules folder, pixi-effects' own dist/) are given by their file: URL, so Node
  * resolves their imports and the copy is the one the library itself imports. `pixi-effects/controller` (the player bar) is a stub.
+ * `mediabunny`, from any importer (the library's own `import('mediabunny')` for a video layer), is the native stand-in (mediabunny.mjs).
  *
  * `installHooks` registers it in this thread (`module.registerHooks`, Node 22.15+), or off-thread (`module.register`) on an older Node.
  * The same `resolve` / `load` serve both: they never await, and hand Node's own `next…` result back as it comes.
@@ -21,6 +22,9 @@ export { ORIGIN };
 
 /** pixi-effects' own folder: this file is ai/tools/native/hooks.mjs inside it. */
 const LIB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+/** What `mediabunny` is under --native: frames and sound of a video by ffmpeg. */
+export const MEDIABUNNY_STAND_IN = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'mediabunny.mjs')).href;
 
 /** Whether `p` is `dir` or inside it (a sibling whose name starts the same is not). */
 export function inside(dir, p) {
@@ -58,6 +62,7 @@ export function makeResolver({ root, pageUrl, importMap = {}, resolve: resolvePa
   };
   return function resolve(specifier, parentURL) {
     if (onPage(specifier)) return pageAddress(specifier);
+    if (specifier === 'mediabunny') return MEDIABUNNY_STAND_IN;
     if (!onPage(parentURL)) return null;
     if (specifier === 'pixi-effects/controller') return CONTROLLER_STUB;
     if (isBare(specifier)) {

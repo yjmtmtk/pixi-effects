@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const { makeResolver, makeLoader, ORIGIN } = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/hooks.mjs')).href);
+const { makeResolver, makeLoader, ORIGIN, MEDIABUNNY_STAND_IN } = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/hooks.mjs')).href);
 const { CONTROLLER_STUB } = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/page.mjs')).href);
 
 let root: string;
@@ -56,6 +56,13 @@ describe('makeResolver', () => {
   });
   it('the controller is a stub wherever the page imports it from', () => {
     expect(resolver({ 'pixi-effects/controller': 'https://cdn.jsdelivr.net/npm/pixi-effects@1.9.0/dist/controller.js' })('pixi-effects/controller', 'http://pixi-effects.local/site/js/main.js')).toBe(CONTROLLER_STUB);
+  });
+  it("mediabunny is the native stand-in for every importer: the page's map line, the library's own import('mediabunny'), none in the map", () => {
+    expect(MEDIABUNNY_STAND_IN).toBe(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/mediabunny.mjs')).href);
+    const r = resolver({ mediabunny: 'https://esm.sh/mediabunny' });
+    expect(r('mediabunny', 'http://pixi-effects.local/site/js/main.js')).toBe(MEDIABUNNY_STAND_IN);
+    expect(r('mediabunny', 'file:///installed/pixi-effects/index.js')).toBe(MEDIABUNNY_STAND_IN);
+    expect(resolver({})('mediabunny', 'file:///installed/pixi-effects/chunk.js')).toBe(MEDIABUNNY_STAND_IN);
   });
   it("what is not the page's own is left to Node: imports of an installed package's files, node: and data: URLs", () => {
     const r = resolver({ 'pixi.js': 'https://esm.sh/pixi.js' });
