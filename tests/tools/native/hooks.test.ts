@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const { makeResolver, makeLoader, ORIGIN, MEDIABUNNY_STAND_IN } = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/hooks.mjs')).href);
+const { makeResolver, makeLoader, ORIGIN, MEDIABUNNY_STAND_IN, initialize, resolve: hookResolve } = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/hooks.mjs')).href);
 const { CONTROLLER_STUB } = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/page.mjs')).href);
 
 let root: string;
@@ -64,23 +64,44 @@ describe('makeResolver', () => {
     expect(r('mediabunny', 'file:///installed/pixi-effects/index.js')).toBe(MEDIABUNNY_STAND_IN);
     expect(resolver({})('mediabunny', 'file:///installed/pixi-effects/chunk.js')).toBe(MEDIABUNNY_STAND_IN);
   });
-  it("an installed package's bare import goes through the page's import map too, as in Chrome: one copy of a package the page maps to a file", () => {
-    // the page maps @pixi/3d to a file of its own; the library's dist/3d.js imports '@pixi/3d': the same file (two copies drew no 3D)
+  it("the library's bare import of a name the page maps to a file of its own: that file, as in Chrome (one copy: two drew no 3D)", () => {
     const r = resolver({ '@pixi/3d': '/node_modules/@pixi/3d/dist/pixijs-3d.mjs', 'pixi.js': 'https://esm.sh/pixi.js' });
     const own = pathToFileURL(realpathSync(join(root, 'node_modules/@pixi/3d/dist/pixijs-3d.mjs'))).href;
     expect(r('@pixi/3d', `${page}#pe-module-0`)).toBe(own);
-    expect(r('@pixi/3d', 'file:///installed/pixi-effects/dist/3d.js')).toBe(own);
-    expect(r('pixi.js', 'file:///installed/pixi-effects/index.js')).toBe('file:///installed/pixi.js/index.js');   // a CDN line: the installed package
+    expect(r('@pixi/3d', pathToFileURL(join(root, 'lib/dist/3d.js')).href)).toBe(own);                 // pixi-effects' own dist/
+    expect(r('@pixi/3d', pathToFileURL(join(root, 'node_modules/pixi-effects/dist/3d.js')).href)).toBe(own);   // an installed copy
   });
-  it('finding an installed package (which resolves through Node, and so through this hook) does not come back into the map', () => {
-    let r: any;
-    const reentrant = (spec: string) => (r(spec, 'file:///installed/pixi-effects/ai/tools/native/page.mjs') ?? `file:///installed/${spec}/index.js`);
-    r = makeResolver({ root: join(root), pageUrl: page, importMap: { 'pixi.js': 'https://esm.sh/pixi.js' }, resolve: reentrant, libDir: join(root, 'lib') });
-    expect(r('pixi.js', 'file:///installed/@pixi/3d/index.mjs')).toBe('file:///installed/pixi.js/index.js');
+  it("the rest of what a module that is not the page's imports is Node's: a CDN line (the package Node finds from there), the tool's own files, a package's dependencies", () => {
+    const r = resolver({ '@pixi/3d': '/node_modules/@pixi/3d/dist/pixijs-3d.mjs', 'pixi.js': 'https://esm.sh/pixi.js' });
+    expect(r('pixi.js', pathToFileURL(join(root, 'lib/dist/index.js')).href)).toBeNull();
+    expect(r('@pixi/3d', pathToFileURL(join(root, 'lib/ai/tools/native/run.mjs')).href)).toBeNull();
+    expect(r('@pixi/3d', 'file:///somewhere/else/script.mjs')).toBeNull();
+    expect(r('@pixi/3d', pathToFileURL(join(root, 'node_modules/@pixi/3d/node_modules/x/index.js')).href)).toBe(pathToFileURL(realpathSync(join(root, 'node_modules/@pixi/3d/dist/pixijs-3d.mjs'))).href);
+  });
+  it("mediabunny loaded by URL (useMediabunny('https://…mediabunny…')): the native stand-in, from any CDN or a node_modules path", () => {
+    const r = resolver();
+    for (const url of ['https://cdn.jsdelivr.net/npm/mediabunny@1/+esm', 'https://cdn.jsdelivr.net/npm/mediabunny@1.61.3/dist/modules/src/index.js',
+      'https://esm.sh/mediabunny@1.61.3', 'https://unpkg.com/mediabunny@1/dist/bundles/mediabunny.mjs', 'http://pixi-effects.local/node_modules/mediabunny/dist/modules/src/index.js']) {
+      expect(r(url, pathToFileURL(join(root, 'lib/dist/index.js')).href), url).toBe(MEDIABUNNY_STAND_IN);
+    }
+    expect(() => r('https://esm.sh/not-mediabunny@1', `${page}#pe-module-0`)).toThrow(/cannot load the module/);
+  });
+  it("a CDN line, found by Node's own resolver from pixi-effects' folder (the hook's next step, in this thread or the loader's): no lookup of its own", async () => {
+    initialize({ root, pageUrl: page, importMap: { 'pixi.js': 'https://esm.sh/pixi.js' }, inline: [] });
+    const asked: any[] = [];
+    const sync = hookResolve('pixi.js', { parentURL: `${page}#pe-module-0`, conditions: ['import'] }, (spec: string, ctx: any) => { asked.push([spec, ctx.parentURL]); return { url: 'file:///found/pixi.js' }; });
+    expect(sync).toEqual({ url: 'file:///found/pixi.js' });
+    expect(asked[0][0]).toBe('pixi.js');
+    expect(asked[0][1]).toMatch(/^file:\/\/.*\/package\.json$/);
+    const viaPromise = await hookResolve('pixi.js', { parentURL: `${page}#pe-module-0` }, async () => ({ url: 'file:///found/async.js' }));
+    expect(viaPromise).toEqual({ url: 'file:///found/async.js' });
+    const missing = () => { const e: any = new Error('Cannot find package'); e.code = 'ERR_MODULE_NOT_FOUND'; return e; };
+    expect(() => hookResolve('pixi.js', { parentURL: `${page}#pe-module-0` }, () => { throw missing(); })).toThrow(/native rendering needs pixi.js installed beside pixi-effects/);
+    await expect(hookResolve('pixi.js', { parentURL: `${page}#pe-module-0` }, async () => { throw missing(); })).rejects.toThrow(/native rendering needs pixi.js installed/);
   });
   it("what the page does not decide is left to Node: a name its map does not list, imported by a package; relative imports of a package's files; node: URLs", () => {
     const r = resolver({ 'pixi.js': 'https://esm.sh/pixi.js' });
-    expect(r('earcut', 'file:///installed/pixi.js/index.js')).toBeNull();
+    expect(r('earcut', pathToFileURL(join(root, 'node_modules/pixi.js/lib/index.mjs')).href)).toBeNull();
     expect(r('./x.js', 'file:///installed/pixi-effects/index.js')).toBeNull();
     expect(r('node:fs', `${page}#pe-module-0`)).toBe('node:fs');
   });

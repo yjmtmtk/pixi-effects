@@ -5,10 +5,14 @@
  * mean what they mean in the browser. A bare name goes through the import map: a line pointing at a CDN becomes the package of that name
  * installed beside pixi-effects (the copy the library and the shim use: one pixi.js); a line pointing at the page's own files is that file.
  * Files of an installed package (anything in a node_modules folder, pixi-effects' own dist/) are given by their file: URL, so Node
- * resolves their relative imports; their bare imports go through the page's import map as well, as every module's do in the browser, so a
- * package the page maps to a file of its own is that one copy (a name the map does not list is Node's to resolve). `pixi-effects/controller`
- * (the player bar) is a stub.
- * `mediabunny`, from any importer (the library's own `import('mediabunny')` for a video layer), is the native stand-in (mediabunny.mjs).
+ * resolves their relative imports. Their bare imports are Node's too (the package Node finds from there: the same one a CDN line of the
+ * page becomes), except a name the page maps to a file of its own, which is that one copy, as in the browser (the library's dist/3d.js
+ * importing '@pixi/3d'). What any other module imports (the tool's own files) is Node's. `pixi-effects/controller` (the player bar) is a
+ * stub.
+ * `mediabunny`, from any importer (the library's own `import('mediabunny')` for a video layer), is the native stand-in (mediabunny.mjs),
+ * and so is a URL of the mediabunny package (`useMediabunny('https://cdn.jsdelivr.net/npm/mediabunny@1/+esm')`).
+ * A CDN line is found by Node's own resolver from pixi-effects' folder, as the hook's next step: it works in this thread and in the
+ * loader's (where a module has no `import.meta.resolve`).
  *
  * `installHooks` registers it in this thread (`module.registerHooks`, Node 22.15+), or off-thread (`module.register`) on an older Node.
  * The same `resolve` / `load` serve both: they never await, and hand Node's own `next…` result back as it comes.
@@ -17,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import module from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CONTROLLER_STUB, ORIGIN, packageOf, resolveInstalled } from './page.mjs';
+import { CONTROLLER_STUB, ORIGIN, packageOf } from './page.mjs';
 import { installLine } from './deps.mjs';
 
 export { ORIGIN };
@@ -27,6 +31,12 @@ const LIB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.
 
 /** What `mediabunny` is under --native: frames and sound of a video by ffmpeg. */
 export const MEDIABUNNY_STAND_IN = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'mediabunny.mjs')).href;
+
+/** Where a CDN line's package is looked for: from pixi-effects' folder, as the library's own imports find it. */
+const LIB_PARENT = pathToFileURL(path.join(LIB_DIR, 'package.json')).href;
+
+/** A URL of the mediabunny package on a CDN or in a node_modules folder (jsDelivr /npm/mediabunny@…, esm.sh, unpkg, skypack). */
+const MEDIABUNNY_URL = /^https?:\/\/[^/]+\/(?:npm\/|(?:.*\/)?node_modules\/|(?:v\d+\/)?)?mediabunny(?:@[^/]*)?(?:\/|$|\?)/;
 
 /** Whether `p` is `dir` or inside it (a sibling whose name starts the same is not). */
 export function inside(dir, p) {
@@ -45,10 +55,12 @@ function fileAt(root, url) {
 }
 
 /**
- * `resolve(specifier, parentURL)` → the URL the module has, or null to let Node resolve it (an import that is not the page's own).
- * `importMap`: the page's `imports`; `pageUrl`: its address; `resolve`: how an installed package is found; `libDir`: pixi-effects' folder.
+ * `resolve(specifier, parentURL)` → the URL the module has; `{ installed: name }` for a CDN line (the package of that name, which the hook
+ * finds with Node's resolver); or null to let Node resolve it (an import that is not the page's own).
+ * `importMap`: the page's `imports`; `pageUrl`: its address; `libDir`: pixi-effects' folder; `resolve`: how a CDN line's package is found
+ * (a URL, or null when it is not installed; by default the `{ installed }` the hook resolves).
  */
-export function makeResolver({ root, pageUrl, importMap = {}, resolve: resolvePackage = resolveInstalled, libDir = LIB_DIR }) {
+export function makeResolver({ root, pageUrl, importMap = {}, resolve: resolvePackage = (name) => ({ installed: name }), libDir = LIB_DIR }) {
   const keys = Object.keys(importMap);
   const lookup = (spec) => {
     if (importMap[spec] !== undefined) return importMap[spec];
@@ -56,23 +68,25 @@ export function makeResolver({ root, pageUrl, importMap = {}, resolve: resolvePa
     return prefix ? importMap[prefix] + spec.slice(prefix.length) : null;
   };
   const library = (file) => inside(path.join(libDir, 'dist'), file) || file.split(path.sep).includes('node_modules');
+  const fileOfUrl = (url) => { try { return url?.startsWith('file:') ? fileURLToPath(url) : null; } catch { return null; } };
   /** An address on the page origin: the library's and the packages' files by their real file: URL, the page's own by its address. */
   const pageAddress = (url) => {
     const file = fileAt(root, url);
     if (library(file) && fs.existsSync(file)) return pathToFileURL(fs.realpathSync(file)).href;
     return url;
   };
-  let finding = false;     // finding an installed package resolves through Node, which comes back here: that inner call is Node's own
-  const installedPackage = (spec) => { finding = true; try { return resolvePackage(spec); } finally { finding = false; } };
   return function resolve(specifier, parentURL) {
-    if (finding) return null;
+    if (specifier === 'mediabunny' || MEDIABUNNY_URL.test(specifier)) return MEDIABUNNY_STAND_IN;
     if (onPage(specifier)) return pageAddress(specifier);
-    if (specifier === 'mediabunny') return MEDIABUNNY_STAND_IN;
     if (specifier === 'pixi-effects/controller') return CONTROLLER_STUB;
     if (!onPage(parentURL)) {
-      // an installed package's own imports: a bare name the page's map lists goes where the map says, as in the browser (the library's
-      // dist/3d.js importing '@pixi/3d' gets the page's copy, not a second one); anything else is Node's to resolve
-      if (!isBare(specifier) || lookup(specifier) === null) return null;
+      // a module that is not the page's: only the library's and its packages' bare imports of a name the page maps to its own file
+      const parentFile = fileOfUrl(parentURL);
+      if (!parentFile || !library(parentFile) || !isBare(specifier)) return null;
+      const value = lookup(specifier);
+      if (value === null) return null;
+      const target = new URL(value, pageUrl);
+      return target.origin === ORIGIN ? pageAddress(target.href) : null;
     }
     if (isBare(specifier)) {
       const value = lookup(specifier);
@@ -81,7 +95,7 @@ export function makeResolver({ root, pageUrl, importMap = {}, resolve: resolvePa
       }
       const target = new URL(value, pageUrl);
       if (target.origin === ORIGIN) return pageAddress(target.href);
-      const installed = installedPackage(specifier);
+      const installed = resolvePackage(specifier);
       if (!installed) throw new Error(installLine([packageOf(specifier)]));
       return installed;
     }
@@ -116,8 +130,17 @@ export function initialize(data) {
 }
 
 export function resolve(specifier, context, nextResolve) {
-  const url = resolver?.(specifier, context.parentURL) ?? null;
-  return url === null ? nextResolve(specifier, context) : { url, shortCircuit: true };
+  const found = resolver?.(specifier, context.parentURL) ?? null;
+  if (found === null) return nextResolve(specifier, context);
+  if (typeof found === 'string') return { url: found, shortCircuit: true };
+  // a CDN line: the package Node finds from pixi-effects' folder (sync in this thread, a promise in the loader's)
+  const notInstalled = (e) => {
+    if (e && (e.code === 'ERR_MODULE_NOT_FOUND' || e.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED')) throw new Error(installLine([packageOf(found.installed)]));
+    throw e;
+  };
+  let r;
+  try { r = nextResolve(found.installed, { ...context, parentURL: LIB_PARENT }); } catch (e) { notInstalled(e); }
+  return r && typeof r.then === 'function' ? r.then((x) => x, notInstalled) : r;
 }
 
 export function load(url, context, nextLoad) {

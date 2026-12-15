@@ -60,6 +60,24 @@ describe.skipIf(!enabled)('render --native', () => {
     expect(r.stdout).toMatch(/1280×720 @ 30 fps · mp4 · rendered in [\d.]+ s · native \(Dawn [^)]+\)/);
     expect(leftovers()).toEqual([]);
   }, 180_000);
+  it("a page whose import map points at a CDN, with the hooks off-thread (an older Node's way): the installed packages", async () => {
+    const file = join(films, `.native-run-${process.pid}-cdn-register.html`); made.push(file);
+    writeFileSync(file, template.replace(/<\/title>/, '</title>').replace(/(<script type="module">)[\s\S]*?(<\/script>\s*<\/body>)/, `$1\n${movieScript("{ layers: [{ type: 'shape', shape: 'rect', width: 100, height: 100, fill: '#ff0000' }] }")}\n$2`));
+    expect(readFileSync(file, 'utf8')).toMatch(/"pixi-effects":\s*"https:/);
+    const o = out('cdn-register.mp4');
+    const r = await render([file, '-o', o], 120_000, { PE_NATIVE_HOOKS: 'register' });
+    expect(r.code, r.stderr).toBe(0);
+    expect((await pictureFrames(readFileSync(o))).frames).toBe(30);
+  }, 120_000);
+  it("mediabunny given by a URL (useMediabunny('https://…')): the native stand-in plays the video layer", async () => {
+    const o = out('usemb.mp4');
+    const body = movieScript("{ layers: [{ type: 'video', name: 'v', asset: 'clip', audio: false }] }", "assets: [{ name: 'clip', src: 'assets/native-clip.mp4' }],")
+      .replace("import { Movie } from 'pixi-effects';", "import { Movie, useMediabunny } from 'pixi-effects';\nuseMediabunny('https://cdn.jsdelivr.net/npm/mediabunny@1/+esm');");
+    const r = await render([page(body), '-o', o]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stderr).not.toMatch(/page: (warn|error)/);
+    expect((await pictureFrames(readFileSync(o))).frames).toBe(30);
+  }, 120_000);
   it('a module that throws: its message, exit 1, no file', async () => {
     const o = out('throws.mp4');
     const r = await render([page("import { Movie } from 'pixi-effects';\nthrow new Error('boom');"), '-o', o]);
