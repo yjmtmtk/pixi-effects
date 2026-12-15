@@ -71,6 +71,18 @@ describe('render.mjs — pure helpers', () => {
     expect(() => tool.formatFromPath('x.gif')).toThrow(/mp4, webm, mov, mkv, wav, ogg or pdf/);
   });
 
+  it('--native: mp4, wav and ogg with the options that apply; what is Chrome\'s is refused with a sentence', () => {
+    expect(tool.parseRenderArgs(['p.html', '--native']).native).toBe(true);
+    expect(tool.parseRenderArgs(['p.html', '--native', '-o', 'a.wav']).format).toBe('wav');
+    expect(tool.parseRenderArgs(['p.html', '--native', '-o', 'a.ogg']).format).toBe('ogg');
+    const ok = tool.parseRenderArgs(['p.html', '--native', '--scale', '0.5', '--range', '1:2', '--motion-blur', '4', '--quality', 'low', '--var', 'a=1', '--size', '640x360', '--root', '.', '--video-codec', 'avc']);
+    expect(ok.native).toBe(true);
+    for (const [args, word] of [[['-o', 'a.webm'], 'webm'], [['-o', 'a.mov'], 'mov'], [['-o', 'a.mkv'], 'mkv'], [['-o', 'a.pdf'], 'pdf'], [['--webgl'], '--webgl'], [['--chrome', '/x'], '--chrome'], [['--video-codec', 'vp9'], 'vp9'], [['--audio-codec', 'opus'], 'opus']] as const) {
+      expect(() => tool.parseRenderArgs(['p.html', '--native', ...args]), word).toThrow(new RegExp(`${word.replace('-', '\\-')}.*Chrome`));
+    }
+    expect(tool.USAGE).toContain('--native');
+  });
+
   it('parseRenderArgs: a page, -o, and options; the format comes from -o unless --format says otherwise', () => {
     const o = tool.parseRenderArgs(['my.html', '-o', 'out/video.webm', '--quality', 'medium', '--timeout', '900', '--query', 'lang=ja', '--quiet']);
     expect(o).toMatchObject({ page: 'my.html', out: 'out/video.webm', format: 'webm', quality: 'medium', timeout: 900, query: 'lang=ja', quiet: true });

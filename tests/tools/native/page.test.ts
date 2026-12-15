@@ -45,6 +45,7 @@ describe('rewriteSpecifiers', () => {
   it('the controller becomes a stub that does nothing', () => {
     const r = P.rewriteSpecifiers("import { Controller } from 'pixi-effects/controller';", map, to);
     expect(r.code).toBe(`import { Controller } from '${P.CONTROLLER_STUB}';`);
+    expect(P.CONTROLLER_STUB).not.toMatch(/['"]/);                     // it goes inside the page's own quotes
   });
   it('a name that is not installed is listed once, by its package', () => {
     const r = P.rewriteSpecifiers("import 'pixi-filters';\nimport('pixi-filters');", map, (s: string) => (s === 'pixi-filters' ? null : to(s)));

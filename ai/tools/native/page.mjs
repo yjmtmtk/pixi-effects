@@ -54,7 +54,7 @@ export function pinnedVersions(importMap) {
 /** A module whose `Controller` takes anything and does nothing: the player bar has nothing to show in Node. */
 export const CONTROLLER_STUB = 'data:text/javascript,' + encodeURIComponent(
   "export class Controller { constructor() { return new Proxy(this, { get: (t, k) => (typeof k === 'symbol' || k === 'then' ? undefined : (k in t ? t[k] : () => undefined)) }); } }",
-);
+).replace(/'/g, '%27');
 
 /** The URL of an installed package's module, resolved as pixi-effects resolves it (from this file); null when it is not installed. */
 export function resolveInstalled(spec) {

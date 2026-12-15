@@ -71,13 +71,14 @@ export const SPEC = {
     { flag: '--timeout', value: 'SECONDS', help: 'give up after that long (default 900)' },
     { flag: '--root', value: 'DIR', help: 'the folder served (default: the nearest folder above the page with dist/)' },
     { flag: '--chrome', value: 'PATH', help: 'the Chrome / Chromium to use (or set CHROME_PATH)' },
+    { flag: '--native', help: 'experimental: render without Chrome (Node + Dawn + ffmpeg; mp4, wav, ogg; no glsl shaders, no video layers; needs npm i -D webgpu @napi-rs/canvas and ffmpeg)' },
   ],
   renamed: { '--fail-on-warn': '--strict (the same word as in check: a warning, or anything it would only list, fails the run)' },
 };
 export const USAGE = helpText(SPEC);
 
 export function parseRenderArgs(argv) {
-  const o = { range: null, scene: null, scale: null, draft: false, qualityGiven: false, page: null, out: null, format: null, quality: 'high', videoCodec: null, videoBitrate: null, audioCodec: null, allStops: false, motionBlur: null, shutter: null, query: null, vars: [], size: null, strict: false, quiet: false, timeout: 900, root: null, chrome: null };
+  const o = { native: false, range: null, scene: null, scale: null, draft: false, qualityGiven: false, page: null, out: null, format: null, quality: 'high', videoCodec: null, videoBitrate: null, audioCodec: null, allStops: false, motionBlur: null, shutter: null, query: null, vars: [], size: null, strict: false, quiet: false, timeout: 900, root: null, chrome: null };
   const r = readArgs(argv, SPEC);
   if (r.help) return { ...o, help: true };
   const bad = (m) => { throw new UsageError(`render: ${m}`); };
@@ -125,6 +126,7 @@ export function parseRenderArgs(argv) {
     else if (a === '--timeout') o.timeout = Math.max(10, Number(v) || 900);
     else if (a === '--root') o.root = v;
     else if (a === '--chrome') o.chrome = v;
+    else if (a === '--native') o.native = true;
   }
   if (r.positional.length > 1) bad(`unexpected argument ${r.positional[1]} (one page at a time; a path with spaces needs quotes)`);
   o.page = r.positional[0] ?? null;
@@ -136,6 +138,16 @@ export function parseRenderArgs(argv) {
   if (o.range && o.scene !== null) bad('--range and --scene cannot be used together: a scene is a range');
   if (SOUND_ONLY.includes(o.format) && (o.scale !== null || o.draft || o.motionBlur !== null || o.videoCodec || o.videoBitrate)) bad(`--scale, --draft, --motion-blur, --video-codec and --video-bitrate are for a picture: ${o.format} writes only the sound`);
   if (o.format === 'pdf' && (o.range || o.scene !== null || o.scale !== null || o.draft)) bad('--range, --scene, --scale and --draft are not for a PDF (a PDF is the pages of a deck)');
+  if (o.native) {
+    const chrome = (what) => bad(`${what} is for the Chrome render (without --native): native rendering writes mp4, wav and ogg`);
+    if (!['mp4', 'wav', 'ogg'].includes(o.format)) chrome(`${o.format}`);
+    if (o.webgl) chrome('--webgl');
+    if (o.chrome) chrome('--chrome');
+    if (o.allStops) chrome('--all-stops');
+    if (o.videoCodec && !['avc', 'h264'].includes(o.videoCodec.toLowerCase())) chrome(`--video-codec ${o.videoCodec} (native encodes H.264: avc)`);
+    const audioCodec = { mp4: 'aac', ogg: 'opus', wav: 'pcm-s16' }[o.format];
+    if (o.audioCodec && o.audioCodec.toLowerCase() !== audioCodec) chrome(`--audio-codec ${o.audioCodec} (native writes ${audioCodec} in ${o.format})`);
+  }
   return o;
 }
 
@@ -308,8 +320,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process
     if (opts.help) { console.log(USAGE); process.exit(0); }
     if (!opts.page) throw missing(SPEC, 'the page to render: pixi-effects render my-video.html -o my-video.mp4');
     const progress = makeProgress({ quiet: opts.quiet, isTTY: !!process.stderr.isTTY, write: s => process.stderr.write(s) });
-    const r = await runRender(opts, console.log, progress);
+    const r = opts.native
+      ? await (await import('./native/run.mjs')).runNativeRender(opts, console.log, progress)      // (loaded only here: the Chrome path needs none of it)
+      : await runRender(opts, console.log, progress);
     if (!opts.quiet && process.stderr.isTTY) process.stderr.write('\r              \r');
+    for (const w of r.notes ?? []) console.error(`native: ${w}`);
     for (const w of r.logs) console.error(`page: ${w.length > 300 ? w.slice(0, 297) + '…' : w}`);
     if (r.problems.length || !r.file) {
       console.error(`pixi-effects render failed: ${r.problems.join('; ') || 'no file written'}`);
@@ -317,7 +332,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process
     }
     const picture = !SOUND_ONLY.includes(opts.format) && opts.format !== 'pdf';
     const rate = picture ? bitrateLine(r.bytes, fileSeconds(r, opts), opts.videoBitrate) : { mbps: null, note: '' };
-    console.log(`${shown(r.file)}  ${kb(r.bytes)} · ${fileSeconds(r, opts)} s${rate.mbps !== null ? ` · ${rate.mbps} Mbps (${qualityLabel(opts)})` : ''} · ${SOUND_ONLY.includes(opts.format) ? 'sound only' : `${r.width}×${r.height} @ ${r.frameRate} fps`} · ${opts.format} · rendered in ${r.seconds} s`);
+    console.log(`${shown(r.file)}  ${kb(r.bytes)} · ${fileSeconds(r, opts)} s${rate.mbps !== null ? ` · ${rate.mbps} Mbps (${qualityLabel(opts)})` : ''} · ${SOUND_ONLY.includes(opts.format) ? 'sound only' : `${r.width}×${r.height} @ ${r.frameRate} fps`} · ${opts.format} · rendered in ${r.seconds} s${r.adapter ? ` · native (Dawn ${r.adapter})` : ''}`);
     if (rate.note) console.error(`note: ${rate.note}`);
     process.exit(opts.strict && r.logs.length ? 1 : 0);
   } catch (e) {
