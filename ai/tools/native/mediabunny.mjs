@@ -5,7 +5,7 @@
  *
  * What Chrome's export does, kept here (measured 2026-12-15): a frame's time is the file's own presentation time (a file that starts late
  * has no frame before its start); a layer draws the frame that starts at or before its time; the picture is the coded one, not turned by
- * a phone's rotation; non-square pixels are scaled to the display width. A frame is a canvas of the page (the napi canvas the shim gives),
+ * a phone's rotation; non-square pixels are scaled to the display width; a file that does not say its colour matrix is BT.709. A frame is a canvas of the page (the napi canvas the shim gives),
  * with `displayWidth`, `displayHeight`, `allocationSize()` and `close()`, which `drawImage` takes.
  */
 import fs from 'node:fs';
@@ -14,6 +14,8 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 
 const EPS = 1e-6;
+/** ffprobe's colour space names → the matrix ffmpeg's scale filter reads the picture by. */
+const MATRIX = { bt709: 'bt709', bt470bg: 'bt601', smpte170m: 'bt601', bt2020nc: 'bt2020', bt2020c: 'bt2020', smpte240m: 'smpte240m', fcc: 'fcc' };
 const live = new Set();
 let tempDir = null;
 
@@ -27,14 +29,20 @@ export function endAll() {
   if (tempDir) { fs.rmSync(tempDir, { recursive: true, force: true }); tempDir = null; }
 }
 
-const run = (cmd, args) => new Promise((resolve, reject) => {
-  execFile(cmd, args, { maxBuffer: 1 << 28 }, (err, stdout, stderr) => (err ? reject(new Error(`${cmd} failed: ${String(stderr || err.message).trim().split('\n').pop()}`)) : resolve(stdout)));
+/** ffprobe's JSON for `file`; what it cannot read is said without the temporary path (the page's asset is what the reader knows). */
+const ffprobe = (file, args) => new Promise((resolve, reject) => {
+  execFile('ffprobe', ['-v', 'error', ...args, '-of', 'json', file], { maxBuffer: 1 << 28 }, (err, stdout, stderr) => {
+    if (!err) { resolve(JSON.parse(stdout)); return; }
+    const why = String(stderr || err.message).trim().split('\n').pop().split(`${file}: `).join('').replaceAll(file, 'the file');
+    reject(new Error(`the video could not be read by ffprobe (${why || 'no reason given'})`));
+  });
 });
+let copies = 0;
 
 /** The Blob as a file ffmpeg can seek in: written once to this run's temporary folder. */
 async function fileOf(blob) {
   tempDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'pe-native-video-'));
-  const file = path.join(tempDir, `v${fs.readdirSync(tempDir).length}`);
+  const file = path.join(tempDir, `v${copies++}`);            // a number taken at once: videos loaded together each get their own
   const out = fs.createWriteStream(file);
   for await (const chunk of blob.stream()) if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
   await new Promise((resolve, reject) => out.end((e) => (e ? reject(e) : resolve())));
@@ -45,7 +53,7 @@ const ratio = (s) => { const [n, d] = String(s ?? '').split(/[/:]/).map(Number);
 
 /** The first stream of a kind, and its packets' times in seconds (presentation order), from ffprobe. */
 async function probeStream(file, kind) {
-  const info = JSON.parse(await run('ffprobe', ['-v', 'error', '-select_streams', `${kind}:0`, '-show_streams', '-show_entries', 'packet=pts,duration', '-of', 'json', file]));
+  const info = await ffprobe(file, ['-select_streams', `${kind}:0`, '-show_streams', '-show_entries', 'packet=pts,duration']);
   const s = info.streams?.[0];
   if (!s) return null;
   const tb = ratio(s.time_base) ?? 1 / 90000;
@@ -65,7 +73,7 @@ export class Input {
   _path() { return (this._file ??= fileOf(this._blob)); }
   async _start() {
     const file = await this._path();
-    const fmt = JSON.parse(await run('ffprobe', ['-v', 'error', '-show_entries', 'format=start_time', '-of', 'json', file]));
+    const fmt = await ffprobe(file, ['-show_entries', 'format=start_time']);
     return Number(fmt.format?.start_time ?? 0) || 0;
   }
   async getPrimaryVideoTrack() {
@@ -87,6 +95,10 @@ class VideoTrack {
     const sar = ratio(s.sample_aspect_ratio) ?? 1;
     this.codedWidth = s.width; this.codedHeight = s.height;
     this.displayWidth = Math.max(1, Math.round(s.width * sar)); this.displayHeight = s.height;
+    // the colour matrix and range the file says; a file that says none is read as BT.709 and limited range, as Chrome reads it (measured
+    // 2026-12-15: every size but 640 × 360, which Chrome's hardware decoder reads as BT.601)
+    this.matrix = MATRIX[s.color_space] ?? 'bt709';
+    this.range = s.color_range === 'pc' || s.color_range === 'jpeg' || /^yuvj/.test(s.pix_fmt ?? '') ? 'full' : 'limited';
   }
   async canDecode() { return true; }
   async computeDuration() { return this._end; }
@@ -191,7 +203,7 @@ export class VideoSampleSink {
     const at = tr.times[k] - fileStart - 0.0005;
     const args = ['-hide_banner', '-loglevel', 'error', '-noautorotate', ...(k > 0 && at > 0 ? ['-ss', at.toFixed(6)] : []), '-i', tr.file,
       '-map', '0:v:0', '-an', '-sn', '-fps_mode', 'passthrough', ...(count ? ['-frames:v', String(count)] : []),
-      '-vf', `scale=${w}:${h}:flags=bicubic,format=rgba`, '-f', 'rawvideo', 'pipe:1'];
+      '-vf', `scale=${w}:${h}:flags=bicubic:in_color_matrix=${tr.matrix}:in_range=${tr.range},format=rgba`, '-f', 'rawvideo', 'pipe:1'];
     const p = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
     live.add(p);
     let err = '';

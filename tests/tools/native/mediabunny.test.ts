@@ -82,6 +82,21 @@ describe.skipIf(!hasFfmpeg)('the mediabunny stand-in', () => {
     expect(bytes((await sink.getSample(1 / 24)).toVideoFrame())).toEqual(bytes(whole[1].toVideoFrame()));   // exactly on a frame's start
   });
 
+  it('videos opened at the same time stay apart (each its own copy): a page loads its video assets together', async () => {
+    ff('-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24:duration=1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file('small.mp4'));
+    const [a, b] = await Promise.all([open('clip.mp4'), open('small.mp4')]);
+    expect([a.video.displayWidth, b.video.displayWidth]).toEqual([320, 160]);
+    const [fa, fb] = await Promise.all([new M.VideoSampleSink(a.video).getSample(0), new M.VideoSampleSink(b.video).getSample(0)]);
+    expect([fa.toVideoFrame().displayWidth, fb.toVideoFrame().displayWidth]).toEqual([320, 160]);
+  });
+
+  it('a file that is not a video stops with a sentence that names no temporary path', async () => {
+    const input = new M.Input({ source: new M.BlobSource(new Blob([Buffer.from('not a video at all')])), formats: M.ALL_FORMATS });
+    const err = await input.getPrimaryVideoTrack().catch((e: Error) => e);
+    expect(err.message).toMatch(/^the video could not be read by ffprobe \(.+\)$/);
+    expect(err.message).not.toMatch(/pe-native-video|\/var\/|\/tmp\//);
+  });
+
   it('times are the file\'s own: a file that starts late has no frame before its start', async () => {
     const { video } = await open('late.mp4');
     const sink = new M.VideoSampleSink(video);
