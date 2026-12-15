@@ -22,10 +22,14 @@ export interface FrameCacheOptions {
   /** The length of the file in seconds: with `loop`, the start of the file is read before the end comes, so the wrap does not pause. */
   duration?: number;
   loop?: boolean;
+  /** Who the frames are for, in the warning a video whose frames always fail gives (`layer "clip"`). */
+  label?: string;
 }
 
 const BUDGET_BYTES = 96 * 1024 * 1024;
 const MIN_HELD = 3;
+/** Failures in a row, no frame between them, after which a video says that it cannot be drawn (a hiccup is one or two). */
+const FAILURES_TO_WARN = 3;
 const JUMP_SECONDS = 1;                 // a request further ahead than this restarts the pass (a seek and a GOP) instead of decoding everything in between
 const EPS = 1e-6;
 const LOW_BEHIND = 14;
@@ -38,10 +42,19 @@ interface Held { ts: number; end: number | null; frame: VideoFrame; req?: number
 function reportDecodeError(err: unknown, time: number): void {
   // WebCodecs decoders occasionally surface EncodingError / NotSupportedError on certain seeks (rapid scrubbing, malformed packets at chapter
   // joins, EOF probes). These are known-transient and the next request usually succeeds, so log them at `debug` (hidden in default consoles)
-  // instead of `warn`. Anything else still warns loudly.
+  // instead of `warn`. Anything else still warns loudly. (A failure that keeps coming back is said once by FrameCache: _failed.)
   const isTransient = err instanceof DOMException && (err.name === 'EncodingError' || err.name === 'NotSupportedError');
   if (isTransient) console.debug('pixi-effects: transient video decode failure at', time, 's —', err.name);
   else console.warn('pixi-effects: video frame decode failed at', time, 's —', err);
+}
+
+/** The bytes a decoded frame holds. A GPU-backed frame (format null: Chrome's 10-bit HDR frames) has no allocationSize: 4 bytes a pixel. */
+function frameBytes(frame: VideoFrame): number {
+  try {
+    const n = (frame as unknown as { allocationSize?: () => number }).allocationSize?.();
+    if (typeof n === 'number' && n > 0) return n;
+  } catch { /* no format to measure by */ }
+  return (frame.displayWidth || 1920) * (frame.displayHeight || 1080) * 4;
 }
 
 export class FrameCache {
@@ -75,6 +88,20 @@ export class FrameCache {
     this.capacity = options.capacity ?? 30;
     this._duration = options.duration ?? null;
     this._loop = !!options.loop;
+    this._label = options.label ?? '';
+  }
+
+  private _label: string;
+  private _failures = 0;
+  private _warned = false;
+
+  /** A decode failed: said at debug level as a hiccup; when it keeps failing with no frame between, said once as a warning. */
+  private _failed(err: unknown, time: number): void {
+    reportDecodeError(err, time);
+    if (++this._failures < FAILURES_TO_WARN || this._warned) return;
+    this._warned = true;
+    const why = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    console.warn(`pixi-effects: the video's frames cannot be drawn${this._label ? ` (${this._label})` : ''}: ${why}. The layer shows nothing; if this browser cannot decode the file, re-encode it (H.264, 8-bit).`);
   }
 
   /** How many decoded frames are held right now (the sequential reader's own list, plus the exact-time cache of the old path). */
@@ -85,7 +112,12 @@ export class FrameCache {
   }
 
   async getFrameAt(time: number): Promise<VideoFrame | null> {
-    if (this.sink.samples) return this._enqueue(() => this._sequentialAt(time));
+    const frame = this.sink.samples ? await this._enqueue(() => this._sequentialAt(time)) : await this._randomAt(time);
+    if (frame) this._failures = 0;
+    return frame;
+  }
+
+  private async _randomAt(time: number): Promise<VideoFrame | null> {
     const key = this._key(time);
 
     if (this.cache.has(key)) {
@@ -132,7 +164,7 @@ export class FrameCache {
       sample.close?.();
       return frame;
     } catch (err) {
-      reportDecodeError(err, time);
+      this._failed(err, time);
       return null;
     }
   }
@@ -165,7 +197,7 @@ export class FrameCache {
     try {
       frame = await this._serve(time, last);
     } catch (err) {
-      reportDecodeError(err, time);
+      this._failed(err, time);
       await this._closeIter();
       return null;
     }
@@ -227,7 +259,7 @@ export class FrameCache {
         }
       }
     } catch (err) {
-      reportDecodeError(err, earliest);
+      this._failed(err, earliest);
     } finally {
       for (const s of got) s.close?.();
       this._backBusy = false;
@@ -266,7 +298,7 @@ export class FrameCache {
         if (cur) { this._standby = { iter, cur, next }; keep = true; }
       }
     } catch (err) {
-      reportDecodeError(err, 0);
+      this._failed(err, 0);
     } finally {
       for (const s of got) s.close?.();
       this._standbyBusy = false;
@@ -331,7 +363,7 @@ export class FrameCache {
         try { r = await this._iter!.next(); }
         catch (err) {
           // the read-ahead failed: the frame we stand on may still be the right answer (the next one would only have ended it), else there is none
-          reportDecodeError(err, time);
+          this._failed(err, time);
           await this._closeIter();
           const prev = this._frames.length > 1 ? this._frames[this._frames.length - 2]! : null;
           const spacing = prev ? cur().ts - prev.ts : 1 / 24;
@@ -357,7 +389,7 @@ export class FrameCache {
   /** Hold a frame (the first one sets how many fit: a byte budget, not a count) and close the oldest beyond that; the frame the pass stands on is never closed. */
   private _keep(entry: Held, frame: VideoFrame): void {
     if (this._held === 0) {
-      const bytes = (frame as unknown as { allocationSize?: () => number }).allocationSize?.() ?? (frame.displayWidth * frame.displayHeight * 1.5);
+      const bytes = frameBytes(frame);
       this._held = Math.max(MIN_HELD, Math.min(this.capacity, Math.floor(BUDGET_BYTES / Math.max(1, bytes))));
     }
     this._frames.push(entry);

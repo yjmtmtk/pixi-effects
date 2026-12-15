@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed:** a 10-bit HDR video (HLG or PQ, HEVC) drew nothing, in playback and in the export, with no warning: Chrome gives its frames GPU-backed, with no `allocationSize()`, and the frame cache took the error for a passing hiccup. They are drawn now. A video whose frames fail every time says so once, as a warning naming the layer, instead of only at debug level.
+
 ## 1.11.0
 
 - **`render --native` draws video layers.** ffmpeg decodes them where mediabunny does in the browser (a stand-in module the native run gives for `mediabunny`): the frames Chrome's export draws (the file's own timestamps, the frame that starts at or before the layer's time, a phone video's rotation not applied), `loop`, `speed`, `time` keyframes, a video as a mask, the video's sound in the mix; the colour matrix the file names, BT.709 when it names none. A frame is known by its own time, so an open GOP (leading B-frames), a frame the decoder drops and a file cut with an edit list keep every frame in its place. A test film with every one of these is within 0.9/255 of Chrome's export. Nothing is refused but a GLSL shader.

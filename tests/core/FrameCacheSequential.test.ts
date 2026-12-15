@@ -2,10 +2,12 @@ import { describe, it, expect, vi } from 'vitest';
 import { FrameCache, type FrameSink } from '../../src/core/FrameCache';
 
 /** A fake video of `n` frames at 30 fps: samples() yields them in order from the one that covers `start`; getSample(t) is the old random-access call. */
-function fakeVideo(n: number, opts: { bytes?: number; failAt?: number } = {}) {
-  const frames = Array.from({ length: n }, (_, i) => ({ id: i, close: vi.fn(), allocationSize: () => opts.bytes ?? 3_000_000 }));
+function fakeVideo(n: number, opts: { bytes?: number; failAt?: number; gpuBacked?: boolean; undecodable?: boolean } = {}) {
+  // a GPU-backed frame (Chrome's 10-bit HDR frames: format null) has no allocationSize: it throws NotSupportedError
+  const size = () => { if (opts.gpuBacked) throw new DOMException('no format', 'NotSupportedError'); return opts.bytes ?? 3_000_000; };
+  const frames = Array.from({ length: n }, (_, i) => ({ id: i, close: vi.fn(), displayWidth: 1280, displayHeight: 720, allocationSize: size }));
   const log = { samplesCalls: [] as number[], getSampleCalls: 0, pulls: 0, iteratorReturns: 0 };
-  const sample = (i: number) => ({ timestamp: i / 30, toVideoFrame: () => frames[i] as unknown as VideoFrame, close: vi.fn() });
+  const sample = (i: number) => ({ timestamp: i / 30, toVideoFrame: () => { if (opts.undecodable) throw new DOMException('cannot', 'NotSupportedError'); return frames[i] as unknown as VideoFrame; }, close: vi.fn() });
   const covering = (t: number) => Math.min(n - 1, Math.max(0, Math.floor(t * 30 + 1e-6)));
   const sink: FrameSink = {
     async getSample(t) { log.getSampleCalls++; return t < 0 ? null : sample(covering(t)); },
@@ -172,3 +174,35 @@ describe('FrameCache, reading ahead — the pauses of reverse play and of a loop
   });
 });
 
+describe('FrameCache, frames it cannot measure or draw', () => {
+  it("a GPU-backed frame (format null, as Chrome gives a 10-bit HDR video's frames: allocationSize throws) is served, and held by the budget of 4 bytes a pixel", async () => {
+    const v = fakeVideo(60, { gpuBacked: true });
+    const cache = new FrameCache(v.sink, { capacity: 8 });
+    for (let i = 0; i < 30; i++) expect(idOf(await cache.getFrameAt(i / 30 + 0.001))).toBe(i);
+    expect(v.log.samplesCalls.length).toBe(1);
+  });
+
+  it('a video whose frames fail every time says so once (a warning), not only at debug level as a passing hiccup does', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    try {
+      const v = fakeVideo(60, { undecodable: true });
+      const cache = new FrameCache(v.sink, { capacity: 8 });
+      for (let i = 0; i < 10; i++) expect(await cache.getFrameAt(i / 30 + 0.001)).toBeNull();
+      const said = warn.mock.calls.map((c) => c.join(' ')).filter((m) => /pixi-effects: the video's frames cannot be drawn/.test(m));
+      expect(said.length).toBe(1);
+      expect(said[0]).toMatch(/NotSupportedError/);
+    } finally { warn.mockRestore(); debug.mockRestore(); }
+  });
+
+  it('a hiccup that the next frame gets past stays at debug level (no warning)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    try {
+      const v = fakeVideo(60, { failAt: 20 });
+      const cache = new FrameCache(v.sink, { capacity: 8 });
+      for (let i = 0; i < 40; i++) await cache.getFrameAt(i / 30 + 0.001);
+      expect(warn).not.toHaveBeenCalled();
+    } finally { warn.mockRestore(); debug.mockRestore(); }
+  });
+});

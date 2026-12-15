@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>check · a 10-bit HDR video layer</title>
+</head>
+<body style="margin:0;background:#222">
+  <!--
+    Acceptance check (not an example): a 10-bit HLG HEVC clip (assets/hdr-hlg.mp4: the left half red, the right half blue) as a video layer
+    over a black background. Chrome gives such a video's frames GPU-backed (format null, no allocationSize); they must be drawn, not dropped.
+    window.picture(frame) gives the colours of the left and the right half of a snapshot. tests/films/media-video-hdr.test.ts reads it.
+  -->
+  <canvas id="stage" width="320" height="180"></canvas>
+  <script>
+    window.__logs = [];
+    for (const k of ['warn', 'error']) { const o = console[k].bind(console); console[k] = (...a) => { window.__logs.push(k + ': ' + a.map(x => (x && x.message) || String(x)).join(' ')); o(...a); }; }
+  </script>
+  <script type="importmap">
+  { "imports": { "pixi.js": "https://esm.sh/pixi.js@8.23.0?bundle-deps", "mediabunny": "https://esm.sh/mediabunny@1.61.3" } }
+  </script>
+  <script type="module">
+    import { Movie } from '../../dist/index.js';
+    const movie = new Movie();
+    window.movie = movie;
+    try {
+      await movie.init({ canvas: document.getElementById('stage'), width: 320, height: 180, duration: 0.5, frameRate: 30, loader: false, background: '#000',
+        assets: [{ name: 'hdr', src: 'assets/hdr-hlg.mp4' }],
+        composition: { layers: [{ type: 'video', name: 'clip', asset: 'hdr', audio: false, initial: { x: 0, y: 0 } }] } });
+    } catch (e) { window.__error = String(e && e.message || e); }
+    window.picture = async (f) => {
+      const img = await movie.snapshot(f, { as: 'imageData' });
+      const at = (x, y) => { const i = (y * img.width + x) * 4; return [img.data[i], img.data[i + 1], img.data[i + 2]]; };
+      return { left: at(80, 90), right: at(240, 90) };
+    };
+    window.__ready = true;
+  </script>
+</body>
+</html>

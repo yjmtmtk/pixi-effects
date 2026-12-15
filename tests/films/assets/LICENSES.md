@@ -6,3 +6,4 @@
 | `green.mp4` | A generated green-screen test clip. | Made for this repository. |
 | `native-photo.png` | A generated 320 × 240 picture (a gradient, five discs, a bar) for the native films. | Made for this repository. |
 | `native-clip.mp4` | A generated 480 × 270, 24 fps, 2 s video (ffmpeg's testsrc2: a frame counter and moving shapes; a key frame every 12 frames) with a 440 Hz left / 660 Hz right tone, for the native video film. | Made for this repository. |
+| `hdr-hlg.mp4` | A generated 10-bit HLG HEVC test clip (left half red, right half blue, 0.5 s). | Made for this repository. |
