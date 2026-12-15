@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 
 const CRF = { 'very-low': 32, low: 28, medium: 23, high: 18, 'very-high': 14 };
 // --hardware prefer-hardware: VideoToolbox's constant quality (-q:v), each word the value whose SSIM matched the x264 CRF above on motion
-// graphics and on camera footage (2026-12-16). Rendered pages came out 3-64 % larger than with libx264 at the same word (a re-encode of an
+// graphics and on a synthetic test clip of colour bars and moving lines (2026-12-16; no camera footage was measured). Rendered pages came out 3-64 % larger than with libx264 at the same word (a re-encode of an
 // already smooth clip, the calibration's, up to three times: the hardware encoder spends more bits). -q:v needs Apple silicon.
 const VT_QUALITY = { 'very-low': 47, low: 57, medium: 67, high: 77, 'very-high': 82 };
 export const HARDWARE_ENCODER = 'h264_videotoolbox';
