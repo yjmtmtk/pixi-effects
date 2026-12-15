@@ -110,3 +110,22 @@ Each phase is its own plan and its own minor release (1.10.0, then 1.11.0), mark
 - The exact Node adapter for PixiJS (the spike's, or PixiJS's own if one fits).
 - Read-back method (copyTextureToBuffer vs `renderer.extract`): the faster one that is exact.
 - Tolerance numbers for the native-vs-Chrome comparison, set from the first measurements and written into COVERAGE.md.
+
+## Phase 2: video layers (1.11.0)
+
+The owner's call after 1.10.0: native rendering without `video` layers is not usable. Phase 2 makes them draw.
+
+**Approach: a stand-in for the `mediabunny` module, the library unchanged.** The library loads a video asset only through mediabunny (`src/core/AssetLoader.ts`: `Input`, `BlobSource`, `ALL_FORMATS`, the primary video and audio tracks, `Conversion` to a WAV for the sound, `VideoSampleSink`) and draws a frame with `drawImage(frame, 0, 0)` on a 2D canvas (`src/sequences/Video.ts`, frames held by `src/core/FrameCache.ts`). Under `--native` the module hooks answer the bare name `mediabunny`, from any importer (the library's own `import('mediabunny')` included), with `ai/tools/native/mediabunny.mjs`, which does those same few things with ffmpeg and ffprobe. FrameCache, time remap, loop, reverse play, masks and the video's sound are the library's code, as in Chrome. (Rejected: a native code path inside the library, which would split the one player into two; decoding to the output frame rate as cut-studio does, which picks other frames than Chrome.)
+
+What the stand-in keeps from Chrome's behaviour, measured on 2026-12-15 with probe files:
+- **Frame times are the file's own**: the frames' presentation times (ffprobe's packet pts of the video stream, sorted), not shifted to start at 0; a frame covers until the next one starts. A layer at time t draws the last frame that starts at or before t; before the first frame nothing new is drawn (the canvas keeps what it had).
+- **The coded picture, not rotated**: Chrome draws a phone video's frames without its rotation (a 90° file shows sideways), so ffmpeg decodes with `-noautorotate`. Non-square pixels are scaled to the display size, as a `VideoFrame`'s `displayWidth` is.
+- A frame is a napi canvas with `displayWidth`, `displayHeight`, `allocationSize()` and `close()`; ffmpeg writes RGBA.
+
+Decoding: `samples(start)` is one ffmpeg process from the frame that covers `start` (`-ss` just before its time, `-noautorotate`, `-an`, `-fps_mode passthrough`, raw RGBA on a pipe), read frame by frame, its times from the probed list; closing the generator ends the process. `getSample(t)` is a process that gives that one frame. Every process is tracked and ended when the run ends (done, failed, or Ctrl-C). The video's sound is ffmpeg to a float WAV, which the native `decodeAudioData` reads. A video given as a Blob that is a local file is read from the file; any other Blob is written once to the run's temporary folder.
+
+`mediabunny`'s `Output` exists (the library checks for it) and says, if used, that native rendering writes the file with ffmpeg.
+
+What still stops: `glsl` shaders only. A video whose track ffprobe finds no video stream in stops with the library's own sentence ("video track cannot be decoded").
+
+Tests: unit tests of the stand-in against ffmpeg's own decode of generated files (a start in the middle gives the same bytes as reading from the start; times, before-the-first-frame, rotation kept, the process ends when the generator is closed); a native film with video layers (24 fps file in a 30 fps movie; loop; `speed`; reverse by `time` keyframes; a video as a mask; the video's sound) compared with Chrome's export within the films' bounds, with the frame-timing check, twice the same.
