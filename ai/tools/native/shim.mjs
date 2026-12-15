@@ -31,6 +31,32 @@ const fromDisk = (file) => {
   return new Response(fs.readFileSync(file), { status: 200, headers: { 'content-type': MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream' } });
 };
 
+/**
+ * The RGBA bytes of the w × h region at the top left of a canvas, premultiplied or straight as the texture wants them. A premultiplied
+ * texture takes the canvas's own pixels, which Skia keeps premultiplied (as Chrome uploads a canvas): no loop, no round trip through
+ * straight values. That is only when they are 4 bytes a pixel, row after row, and the canvas is as big as the region; otherwise (and for
+ * a straight texture) getImageData's straight pixels, premultiplied here when the texture wants it.
+ */
+export function canvasPixels(canvas, w, h, premultiplied) {
+  if (premultiplied && typeof canvas.data === 'function' && canvas.width >= w && canvas.height >= h) {
+    const raw = canvas.data(), stride = canvas.width * 4;
+    if (raw && raw.length === stride * canvas.height) {
+      if (canvas.width === w) return new Uint8Array(raw.buffer, raw.byteOffset, w * h * 4);
+      const data = new Uint8Array(w * h * 4);
+      for (let y = 0; y < h; y++) data.set(raw.subarray(y * stride, y * stride + w * 4), y * w * 4);
+      return data;
+    }
+  }
+  const straight = canvas.getContext('2d').getImageData(0, 0, w, h).data;
+  if (!premultiplied) return straight;
+  const data = new Uint8Array(straight.length);
+  for (let i = 0; i < straight.length; i += 4) {
+    const a = straight[i + 3];
+    data[i] = Math.round(straight[i] * a / 255); data[i + 1] = Math.round(straight[i + 1] * a / 255); data[i + 2] = Math.round(straight[i + 2] * a / 255); data[i + 3] = a;
+  }
+  return data;
+}
+
 /** RGBA bytes as BGRA (a new array): a word at a time on a little-endian machine (every one Node runs on here), a byte at a time otherwise. */
 const LITTLE = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 export function swapRedBlue(src) {
@@ -145,14 +171,7 @@ export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, 
     // the region w × h at the top left of the source, as copyExternalImageToTexture copies it (PixiJS's text lives in a bigger pooled canvas)
     let canvas = typeof s.getContext === 'function' ? s : null;
     if (!canvas) { canvas = createCanvas(w, h); canvas.getContext('2d').drawImage(s, 0, 0); }
-    // a premultiplied texture takes the canvas's own pixels, which Skia keeps premultiplied (as Chrome uploads a canvas): no loop, no
-    // round trip through unpremultiplied values; a straight one takes getImageData's
-    let data;
-    if (dst.premultipliedAlpha) {
-      const raw = canvas.data(), stride = canvas.width * 4;
-      if (canvas.width === w && canvas.height >= h) data = new Uint8Array(raw.buffer, raw.byteOffset, w * h * 4);
-      else { data = new Uint8Array(w * h * 4); for (let y = 0; y < h; y++) data.set(raw.subarray(y * stride, y * stride + w * 4), y * w * 4); }
-    } else data = canvas.getContext('2d').getImageData(0, 0, w, h).data;
+    let data = canvasPixels(canvas, w, h, !!dst.premultipliedAlpha);
     if (dst.texture.format.startsWith('bgra')) data = swapRedBlue(data);
     this.writeTexture({ texture: dst.texture, origin: dst.origin ?? [0, 0, 0] }, data, { bytesPerRow: w * 4, rowsPerImage: h }, { width: w, height: h });
   };

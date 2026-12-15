@@ -79,3 +79,27 @@ describe('swapRedBlue', () => {
     expect([...swapRedBlue(odd)]).toEqual([3, 2, 1, 4, 0, 128, 250, 255]);
   });
 });
+
+describe('canvasPixels', () => {
+  const load = async () => (await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/shim.mjs')).href)).canvasPixels;
+  /** A canvas whose own pixels are not 4 bytes a pixel, row after row (padded rows): only getImageData is to be trusted. */
+  const odd = (width: number, height: number, straight: number[]) => ({
+    width, height,
+    data: () => new Uint8Array((width * 4 + 16) * height).fill(7),
+    getContext: () => ({ getImageData: (_x: number, _y: number, w: number, h: number) => ({ data: Uint8ClampedArray.from({ length: w * h * 4 }, (_, i) => straight[i % 4]) }) }),
+  });
+  it("a premultiplied texture takes a napi canvas's own pixels (premultiplied, as Chrome uploads a canvas), the top-left region of a bigger one", async () => {
+    const canvasPixels = await load();
+    const { createCanvas } = await import('@napi-rs/canvas');
+    const c = createCanvas(8, 4); const g = c.getContext('2d'); g.fillStyle = 'rgba(255, 0, 0, 0.5)'; g.fillRect(0, 0, 8, 4);
+    expect([...canvasPixels(c, 8, 4, true).subarray(0, 4)]).toEqual([128, 0, 0, 128]);
+    expect(canvasPixels(c, 3, 2, true).length).toBe(3 * 2 * 4);
+    expect([...canvasPixels(c, 8, 4, false).subarray(0, 4)]).toEqual([255, 0, 0, 128]);
+  });
+  it('a canvas whose pixels are not 4 bytes a pixel, or narrower than the copy: its straight pixels, premultiplied here', async () => {
+    const canvasPixels = await load();
+    expect([...canvasPixels(odd(4, 2, [255, 0, 0, 128]), 4, 2, true).subarray(0, 8)]).toEqual([128, 0, 0, 128, 128, 0, 0, 128]);
+    const narrow = { ...odd(2, 2, [200, 100, 50, 255]), data: () => new Uint8Array(2 * 2 * 4).fill(9) };
+    expect([...canvasPixels(narrow, 4, 2, true).subarray(0, 4)]).toEqual([200, 100, 50, 255]);
+  });
+});
