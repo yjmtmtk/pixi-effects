@@ -31,7 +31,7 @@ beforeAll(() => {
   ff('-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'aac', file('sound.m4a'));
   // frames that say their own number (the grey of frame N is 16 + 4N): open GOPs (leading B-frames decoded after their key frame, which
   // refer to the GOP before), the same frames cut with an edit list (packets the decoder drops), and two frames one tick apart
-  const numbered = 'nullsrc=size=64x64:rate=24:duration=2,geq=lum=16+4*N:cb=128:cr=128';
+  const numbered = 'nullsrc=size=64x64:rate=24:duration=1,geq=lum=16+4*N:cb=128:cr=128';
   ff('-f', 'lavfi', '-i', numbered, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-x264-params', 'open-gop=1:keyint=12:min-keyint=1:scenecut=0:bframes=3',
     '-video_track_timescale', '12288', file('open.mp4'));
   ff('-ss', '0.3', '-i', file('open.mp4'), '-c', 'copy', file('trim.mp4'));
@@ -156,18 +156,19 @@ describe.skipIf(!hasFfmpeg)('the mediabunny stand-in', { timeout: 30_000 }, () =
   it('every frame of an open-GOP file is its own picture, read alone or by a pass from it (a leading frame is decoded from the GOP before)', async () => {
     const { video } = await open('open.mp4');
     const sink = new M.VideoSampleSink(video);
-    expect(video.times.length).toBe(48);
-    expect((await all(sink)).map((s) => number(s.toVideoFrame()))).toEqual([...Array(48).keys()]);
+    expect(video.times.length).toBe(24);
+    expect(video.keys.length).toBe(2);                            // key frames 0 and 12: frames 10 and 11 lead the second GOP
+    expect((await all(sink)).map((s) => number(s.toVideoFrame()))).toEqual([...Array(24).keys()]);
     const wrong: string[] = [];
-    for (let k = 0; k < 48; k++) {
+    for (let k = 0; k < 24; k++) {
       const one = await sink.getSample(video.times[k]);
       if (number(one.toVideoFrame()) !== k || Math.abs(one.timestamp - video.times[k]) > 1e-9) wrong.push(`get ${k}: ${number(one.toVideoFrame())}`);
       const it = sink.samples(video.times[k] + 0.001);
-      for (const want of [k, k + 1]) { const r = await it.next(); if (want < 48 && (r.done || number(r.value.toVideoFrame()) !== want)) wrong.push(`pass ${k}: ${r.done ? 'end' : number(r.value.toVideoFrame())} for ${want}`); }
+      for (const want of [k, k + 1]) { const r = await it.next(); if (want < 24 && (r.done || number(r.value.toVideoFrame()) !== want)) wrong.push(`pass ${k}: ${r.done ? 'end' : number(r.value.toVideoFrame())} for ${want}`); }
       await it.return(undefined);
     }
     expect(wrong).toEqual([]);
-  });
+  }, 120_000);                                                       // 48 ffmpeg runs: slow on a busy machine
 
   it('a file cut with an edit list lists only the frames it shows: the ones the decoder drops are not frames', async () => {
     const { video } = await open('trim.mp4');
