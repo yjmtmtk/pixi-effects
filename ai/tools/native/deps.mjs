@@ -1,0 +1,38 @@
+/**
+ * What native rendering (`pixi-effects render --native`) needs besides pixi-effects itself: Dawn (the `webgpu` package) for WebGPU, the
+ * napi canvas (`@napi-rs/canvas`) for 2D drawing, images and fonts, and an `ffmpeg` on the PATH to encode. None of them is a dependency
+ * of pixi-effects: a page that renders natively installs them beside it. When one is missing this says the single line that installs it.
+ */
+import { spawnSync } from 'node:child_process';
+
+const PACKAGES = ['webgpu', '@napi-rs/canvas'];
+
+/** `ffmpeg -version`'s first line, or null when there is no ffmpeg to run. */
+export function ffmpegVersion() {
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-version'], { encoding: 'utf8' });
+  if (r.error || r.status !== 0) return null;
+  return r.stdout.split('\n')[0] ?? 'ffmpeg';
+}
+
+const isNotFound = (e) => e && (e.code === 'ERR_MODULE_NOT_FOUND' || e.code === 'MODULE_NOT_FOUND');
+
+/**
+ * Find the packages and ffmpeg. `extra`: more packages the page imports (a pixi-filters filter, PixiJS 3D) that must be installed too.
+ * Returns `{ ok, problems, webgpu, canvas }`: the loaded modules when they load, and one sentence per kind of problem.
+ */
+export async function findNativeDeps({ importer = (spec) => import(spec), ffmpegVersion: version = ffmpegVersion, extra = [] } = {}) {
+  const problems = [];
+  const missing = [];
+  const loaded = {};
+  for (const spec of PACKAGES) {
+    try { loaded[spec] = await importer(spec); }
+    catch (e) {
+      if (isNotFound(e)) missing.push(spec);
+      else problems.push(`native rendering could not load ${spec}: ${e && e.message ? e.message : e}`);
+    }
+  }
+  for (const spec of extra) if (!missing.includes(spec)) missing.push(spec);
+  if (missing.length) problems.unshift(`native rendering needs ${missing.join(', ')} installed beside pixi-effects: npm i -D ${missing.join(' ')}`);
+  if (!version()) problems.push('native rendering needs ffmpeg on the PATH (macOS: brew install ffmpeg; Debian/Ubuntu: apt install ffmpeg)');
+  return { ok: problems.length === 0, problems, webgpu: loaded.webgpu, canvas: loaded['@napi-rs/canvas'] };
+}
