@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.12.0
 
 - **`pixi-effects render --hardware H`** (`prefer-hardware`, `prefer-software`, `no-preference`): where the picture is encoded, the words `movie.render({ video: { hardware } })` takes, now from a script too. With `--native`, `prefer-hardware` encodes with ffmpeg's `h264_videotoolbox` (macOS) instead of libx264: on an M1 Pro 30–50 % less CPU time and 35–50 % less memory, as fast or slightly faster, files 3–64 % larger at the same quality (each `--quality` is the VideoToolbox constant quality whose SSIM matched libx264's). Before drawing, one frame is encoded to see that VideoToolbox works here (an Intel Mac has no constant quality: it takes `--video-bitrate`); when it does not, the command stops and says what to do.
 - **Fixed in `render --native`:** `--video-bitrate 8m` (lower case) was given to ffmpeg as 8 millibits a second, a tiny file with no error; a bitrate now reaches ffmpeg in whole bits a second, as the library reads it. A movie with an odd side (321 × 181) crashed libx264 with ffmpeg's own message; it now stops before the first frame with a sentence that names the even `--size` (Chrome's export writes such a picture as VP9).
