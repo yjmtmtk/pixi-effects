@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Chrome's export starts sooner.** At a quality word an mp4 or mov is encoded in H.264 at a constant quality, and Chrome's hardware encoder took about 4 s to start that mode, once per browser, before the first frame. `render()` now starts it at its first line with one 16 × 16 frame, while mediabunny loads, and `pixi-effects render` starts it as the page opens: the same file, sooner (on an M1 Pro a 15 s 720p page went from 10.7 s to 8.3 s with `pixi-effects render`; a `render()` in the page begins about 0.8 s sooner). A webm or mkv, a bitrate in bits a second and `hardware: 'prefer-software'` do not use that mode and are left as they were. The docs now say what a bitrate in bits a second trades: it starts at once and encodes faster, but the file is as large as the bitrate, whatever the picture holds.
+- **Chrome's export starts sooner.** At a quality word an mp4 or mov is encoded in H.264 at a constant quality, and on a Mac Chrome's hardware encoder took about 4 s to start that mode, once per browser, before the first frame. `render()` now starts it at its first line with one 16 × 16 frame, while mediabunny loads, and `pixi-effects render` starts it as the page opens; the export's own encoder begins once that one is closed, so the two never run side by side. The same file, sooner (on an M1 Pro a 15 s 720p page went from 10.7 s to 8.3 s with `pixi-effects render`; a `render()` in the page begins about 0.7 s sooner). Only H.264 at a quality word is warmed: a webm or mkv (VP9), a bitrate in bits a second and `hardware: 'prefer-software'` are left as they were. The docs now say what a bitrate in bits a second trades: it starts at once and encodes faster (the same page in 3.4 s), but the number is a target, not a quality.
 
 ## 1.12.0
 

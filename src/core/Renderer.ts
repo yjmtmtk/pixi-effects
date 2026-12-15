@@ -6,7 +6,7 @@ import type { MotionBlurSpec, ResolvedMotionBlur } from './motionBlur';
 import { resolveRange, resolveRenderOptions, sliceChannels } from './renderRange';
 import { parseBitrate, chooseVideoCodec, isAudioFormat, type AudioFormat } from './renderOptions';
 import { warnUnknownOptions } from './options';
-import { warmH264Encoder, warmsEncoder } from './encoderWarmup';
+import { warmH264Encoder, warmsEncoder, encoderWarm } from './encoderWarmup';
 
 /** Audio codecs to try for each container, best first (the first one the browser can encode wins). */
 const AUDIO_PREFERENCE = {
@@ -209,6 +209,7 @@ export async function exportFrames(movie: Movie, options: RenderOptions = {}): P
     await output.start();
   }
 
+  await encoderWarm();   // the warm-up encoder closed: the export's own one never runs beside it
   movie.app!.ticker.stop();
   // Force a keyframe every `keyFrameInterval` seconds, 2 by default (and at frame 0). Improves seek
   // responsiveness in players without inflating bitrate appreciably.

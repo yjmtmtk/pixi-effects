@@ -192,12 +192,13 @@ const renderScript = (format, quality, videoCodec, audioCodec, motionBlur, shutt
 /** The script the Chrome render runs in the page, from the parsed command (what the tests read: every option reaches movie.render). */
 // Chrome's H.264 encoder takes about 4 s to start its constant-quality mode, once per browser (src/core/encoderWarmup.ts):
 // one 16 × 16 frame at the page's first line starts it while the page loads. The same as the library's warmH264Encoder, which then does nothing.
-const WARM_ENCODER = `(() => { try { if (typeof VideoEncoder === 'undefined' || globalThis.__pixiEffectsEncoderWarm) return; globalThis.__pixiEffectsEncoderWarm = true;
-  const c = new OffscreenCanvas(16, 16); c.getContext('2d').fillRect(0, 0, 16, 16);
-  const enc = new VideoEncoder({ output: () => {}, error: () => {} });
-  enc.configure({ codec: 'avc1.42001f', width: 16, height: 16, framerate: 30, bitrateMode: 'quantizer' });
-  const f = new VideoFrame(c, { timestamp: 0 }); try { enc.encode(f, { keyFrame: true, avc: { quantizer: 30 } }); } finally { f.close(); }
-  enc.flush().then(() => enc.close(), () => {}); } catch (e) {} })();`;
+const WARM_ENCODER = `(() => { if (typeof VideoEncoder === 'undefined' || window !== window.top || globalThis.__pixiEffectsEncoderWarm) return;
+  globalThis.__pixiEffectsEncoderWarm = new Promise((done) => { let enc = null; const close = () => { try { enc && enc.close(); } catch (e) {} done(); };
+    try { const c = new OffscreenCanvas(16, 16); const g = c.getContext('2d'); if (g) g.fillRect(0, 0, 16, 16);
+      enc = new VideoEncoder({ output: () => {}, error: () => {} });
+      enc.configure({ codec: 'avc1.42001f', width: 16, height: 16, framerate: 30, bitrateMode: 'quantizer' });
+      const f = new VideoFrame(c, { timestamp: 0 }); try { enc.encode(f, { keyFrame: true, avc: { quantizer: 30 } }); } finally { f.close(); }
+      enc.flush().then(close, close); } catch (e) { close(); } }); })();`;
 /** The warm-up script for a Chrome render that will use that mode (H.264 at a quality word, not the software encoder), else null. */
 export const warmScript = (opts) => {
   if (opts.native || !['mp4', 'mov'].includes(opts.format)) return null;

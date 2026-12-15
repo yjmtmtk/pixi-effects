@@ -98,7 +98,27 @@ describe('render.mjs — pure helpers', () => {
       expect(warm(...args), args.join(' ')).toBe(null);
     }
     expect(warm('--video-bitrate', 'medium')).toBe(script);   // a quality word is still the constant-quality mode
+    expect(warm('--draft')).toBe(script);                       // a draft is quality 'low'
+    for (const args of [['--video-bitrate', '3000000'], ['--video-codec', 'AVC'], ['-o', 'x.mov', '--video-codec', 'hevc']]) expect(warm(...args), args.join(' ')).toBe(null);
+    expect(script).toContain('window !== window.top');          // the page itself, not each iframe in it
   });
+
+  it('the Chrome render starts the encoder as the page opens: before the page\'s own first script for an mp4, never for a webm', async () => {
+    // a copy of the film that never becomes ready when the encoder was (or was not) started before its first script runs
+    const lock = (when: string) => `<head>\n  <script>if (${when}) Object.defineProperty(window, '__ready', { value: false, writable: false });</script>`;
+    const film = readFileSync(join(root, 'tests/films/export-range.html'), 'utf8');
+    const pages = { mp4: join(root, 'tests/films/.warm-check-mp4.html'), webm: join(root, 'tests/films/.warm-check-webm.html') };
+    writeFileSync(pages.mp4, film.replace('<head>', lock('!globalThis.__pixiEffectsEncoderWarm')));
+    writeFileSync(pages.webm, film.replace('<head>', lock('globalThis.__pixiEffectsEncoderWarm')));
+    const dir = mkdtempSync(join(tmpdir(), 'render-warm-'));
+    try {
+      for (const [fmt, page] of Object.entries(pages)) {
+        const r = await promisify(execFile)('node', [join(root, 'ai/tools/render.mjs'), page, '-o', join(dir, `x.${fmt}`), '--range', '0:0.2', '--quiet', '--timeout', '40'], { timeout: 80_000 })
+          .then((x) => ({ ...x, code: 0 }), (e: { stdout: string; stderr: string; code: number }) => e);
+        expect(r.code, `${fmt}: ${r.stdout}${r.stderr}`).toBe(0);
+      }
+    } finally { rmSync(pages.mp4, { force: true }); rmSync(pages.webm, { force: true }); rmSync(dir, { recursive: true, force: true }); }
+  }, 200_000);
 
   it('--native: mp4, wav and ogg with the options that apply; what is Chrome\'s is refused with a sentence', () => {
     expect(tool.parseRenderArgs(['p.html', '--native']).native).toBe(true);
