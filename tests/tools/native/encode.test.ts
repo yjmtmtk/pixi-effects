@@ -15,6 +15,11 @@ const base = { format: 'mp4', width: 1280, height: 720, frameRate: 30, pixFmt: '
 const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
 
 describe('ffmpegArgs', () => {
+  it("--x264-preset: libx264's speed; medium when it is not given", () => {
+    expect(after(E.ffmpegArgs({ ...base, x264Preset: 'veryfast' }), '-preset')).toBe('veryfast');
+    expect(E.ffmpegArgs({ ...base, x264Preset: 'veryfast' })).not.toContain('medium');
+    expect(after(E.ffmpegArgs(base), '-preset')).toBe('medium');
+  });
   it('mp4 at high quality: CRF 18, a key frame every 2 s, the exact frame count, raw frames from stdin', () => {
     const a = E.ffmpegArgs(base);
     expect(after(a, '-crf')).toBe('18'); expect(after(a, '-g')).toBe('60'); expect(after(a, '-frames:v')).toBe('90');

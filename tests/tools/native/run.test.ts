@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pictureFrames } from '../../films/support/withFilm';
-import { framemd5, frameCount } from '../../films/support/native';
+import { framemd5, frameCount, frameAt } from '../../films/support/native';
 import { serveFolder } from './support/serveFolder';
 import { mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -279,6 +279,28 @@ describe('installedVersion', () => {
   });
 });
 
+
+describe.skipIf(!enabled)('render --native, the speed settings', () => {
+  /** How many values of a frame sit between dark and light: the antialiased edges of a rotated white square on black. */
+  const soft = (rgb: Buffer) => { let n = 0; for (let i = 0; i < rgb.length; i += 3) if (rgb[i]! > 30 && rgb[i]! < 225) n++; return n; };
+  const square = () => page(movieScript("{ layers: [{ type: 'shape', shape: 'rect', width: 120, height: 120, initial: { x: 160, y: 90, rotation: 0.3, fill: '#ffffff' } }] }", "background: '#000000',"));
+  it('--no-antialias draws hard edges', async () => {
+    const p = square();
+    const a = out('aa-on.mp4'), b = out('aa-off.mp4');
+    expect((await render([p, '-o', a, '--quality', 'very-high'])).code).toBe(0);
+    const r = await render([p, '-o', b, '--quality', 'very-high', '--no-antialias']);
+    expect(r.code, r.stderr).toBe(0);
+    const on = soft(await frameAt(a, 0)), off = soft(await frameAt(b, 0));
+    expect(off, `soft values: ${off} without antialiasing, ${on} with`).toBeLessThan(on / 2);
+  }, 120_000);
+  it('defaults are unchanged: no option is --x264-preset medium, the same frames', async () => {
+    const p = square();
+    const a = out('preset-default.mp4'), b = out('preset-medium.mp4');
+    expect((await render([p, '-o', a])).code).toBe(0);
+    expect((await render([p, '-o', b, '--x264-preset', 'medium'])).code).toBe(0);
+    expect(await framemd5(a)).toBe(await framemd5(b));
+  }, 120_000);
+});
 
 // ── a page given by its URL: its site served over HTTP (a child process, see support/serveFolder.ts)
 describe.skipIf(!enabled)('render <URL> --native', () => {

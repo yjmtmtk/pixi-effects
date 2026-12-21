@@ -49,7 +49,7 @@ export function oddSides(width, height, scale = 1) {
 }
 
 /** The ffmpeg arguments for one native render (pure: the tests read them). */
-export function ffmpegArgs({ format, width, height, frameRate, pixFmt = 'rgba', scale = 1, quality = 'high', videoBitrate = null, audioFile = null, sampleRate = 48000, frames, out, hardware = false }) {
+export function ffmpegArgs({ format, width, height, frameRate, pixFmt = 'rgba', scale = 1, quality = 'high', videoBitrate = null, audioFile = null, sampleRate = 48000, frames, out, hardware = false, x264Preset = null }) {
   const head = ['-hide_banner', '-loglevel', 'error', '-y'];
   const audioIn = audioFile ? ['-f', 'f32le', '-ar', String(sampleRate), '-ac', '2', '-i', audioFile] : [];
   if (format === 'wav') return [...head, ...audioIn, '-c:a', 'pcm_s16le', out];
@@ -60,7 +60,7 @@ export function ffmpegArgs({ format, width, height, frameRate, pixFmt = 'rgba', 
   const bits = videoBitrate ? bitsPerSecond(videoBitrate) : null;
   const video = hardware
     ? ['-c:v', HARDWARE_ENCODER, ...(bits ? ['-b:v', String(bits)] : ['-q:v', String(VT_QUALITY[quality] ?? VT_QUALITY.high)])]
-    : ['-c:v', 'libx264', '-preset', 'medium', ...(bits ? ['-b:v', String(bits), '-maxrate', String(bits), '-bufsize', String(2 * bits)] : ['-crf', String(CRF[quality] ?? CRF.high)])];
+    : ['-c:v', 'libx264', '-preset', x264Preset ?? 'medium', ...(bits ? ['-b:v', String(bits), '-maxrate', String(bits), '-bufsize', String(2 * bits)] : ['-crf', String(CRF[quality] ?? CRF.high)])];
   return [
     ...head,
     '-f', 'rawvideo', '-pix_fmt', pixFmt, '-s', `${width}x${height}`, '-r', String(frameRate), '-i', 'pipe:0',

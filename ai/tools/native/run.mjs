@@ -101,13 +101,17 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
   try { api = await installShim({ webgpu: deps.webgpu, canvas: deps.canvas, pixi, pageFile: pagePath, root, query, canvases: page.canvases, remote: remotePage?.remote ?? null }); }
   catch (e) { remotePage?.close(); if (/^native rendering/.test(e?.message)) { result.problems.push(e.message); return result; } throw e; }
   globalThis.document.title = page.title;
-  result.adapter = api.adapterLabel + (hardware ? `; ${HARDWARE_ENCODER}` : '');
+  result.adapter = api.adapterLabel + (hardware ? `; ${HARDWARE_ENCODER}` : '') + (opts.antialias === false ? '; no antialiasing' : '') + (opts.x264Preset ? `; x264 ${opts.x264Preset}` : '');
   result.notes.push(...await registerPageFonts(page.stylesheets, page.inlineStyles, api));
 
   // every module of the page gets its address on the page origin and goes through the import map (hooks.mjs)
   const pageUrl = api.pageUrl.split('#')[0];
   const modules = page.moduleScripts.map((m, i) => (m.code !== undefined ? { url: `${pageUrl}#pe-module-${i}`, code: m.code } : { url: new URL(m.src, pageUrl).href }));
   const removeHooks = installHooks({ root, pageUrl, importMap: page.importMap, inline: modules.filter((m) => m.code !== undefined).map((m) => [m.url, m.code]), remote: remotePage?.remote ?? null, deadline });
+
+  // --no-antialias: the movie's renderer is made without it (the one pixi.js the library uses; put back at the end)
+  const appInit = pixi.Application.prototype.init;
+  if (opts.antialias === false) pixi.Application.prototype.init = function (options = {}) { return appInit.call(this, { ...options, antialias: false }); };
 
   // what native cannot draw stops init (and a rebuild) with its sentence, before anything is drawn
   const { Movie } = await import(peUrl);
@@ -225,7 +229,7 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
       if (odd) { result.problems.push(odd); return result; }
       await drawFrames(m, plan, async (pixels, format) => {
         left();
-        encoder ??= spawnEncoder(ffmpegArgs({ format: 'mp4', width: renderer.canvas.width, height: renderer.canvas.height, frameRate: m.frameRate, pixFmt: format, scale: plan.scale, quality, videoBitrate: choice.videoBitrate, audioFile: plan.audio ? audioFile : null, sampleRate, frames, out: partial, hardware }));
+        encoder ??= spawnEncoder(ffmpegArgs({ format: 'mp4', width: renderer.canvas.width, height: renderer.canvas.height, frameRate: m.frameRate, pixFmt: format, scale: plan.scale, quality, videoBitrate: choice.videoBitrate, audioFile: plan.audio ? audioFile : null, sampleRate, frames, out: partial, hardware, x264Preset: opts.x264Preset ?? null }));
         await encoder.write(pixels);
       }, (done, total) => progress((done / total) * 100));
       await encoder.finish();
@@ -250,5 +254,6 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
     process.off('unhandledRejection', onRejection);
     process.off('uncaughtException', onException);
     removeHooks();
+    pixi.Application.prototype.init = appInit;
   }
 }

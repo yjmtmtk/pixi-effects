@@ -132,6 +132,17 @@ describe('render.mjs — pure helpers', () => {
     expect(tool.USAGE).toContain('--native');
   });
 
+  it('--no-antialias and --x264-preset: --native only; a preset is a word of libx264, not with VideoToolbox', () => {
+    expect(tool.parseRenderArgs(['p.html', '--native', '--no-antialias', '--x264-preset', 'veryfast'])).toMatchObject({ antialias: false, x264Preset: 'veryfast' });
+    expect(tool.parseRenderArgs(['p.html', '--native'])).toMatchObject({ antialias: true, x264Preset: null });
+    expect(() => tool.parseRenderArgs(['p.html', '--no-antialias'])).toThrow("--no-antialias is for --native (Chrome's export draws as the browser does)");
+    expect(() => tool.parseRenderArgs(['p.html', '--x264-preset', 'fast'])).toThrow("--x264-preset is for --native (Chrome's export has its own encoder)");
+    expect(() => tool.parseRenderArgs(['p.html', '--native', '--x264-preset', 'fast', '--hardware', 'prefer-hardware'])).toThrow('--x264-preset is for libx264; --hardware prefer-hardware encodes with VideoToolbox');
+    expect(() => tool.parseRenderArgs(['p.html', '--native', '--x264-preset', 'veryfst'])).toThrow('--x264-preset veryfst: one of ultrafast superfast veryfast faster fast medium slow slower veryslow (did you mean veryfast?)');
+    expect(() => tool.parseRenderArgs(['p.html', '--native', '--x264-preset', 'zzz'])).toThrow(/--x264-preset zzz: one of ultrafast .* veryslow$/);
+    expect(tool.USAGE).toContain('--no-antialias'); expect(tool.USAGE).toContain('--x264-preset');
+  });
+
   it('a page given by its URL: --native only, no --root; check and view take a page on disk', async () => {
     const view: any = await import(/* @vite-ignore */ pathToFileURL(join(root, 'ai/tools/view.mjs')).href);
     const url = 'https://example.com/dir/index.html';

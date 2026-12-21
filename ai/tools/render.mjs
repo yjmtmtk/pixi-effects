@@ -19,7 +19,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { findChrome, findRoot, serve, launchChrome, shown, sleep, LOAD_PRESENT, FORCE_WEBGL, wantsWebgl } from './check.mjs';
 import { parseVar, parseSizes, applyToPage } from './varArgs.mjs';
-import { readArgs, helpText, missing, exitWith, UsageError } from './args.mjs';
+import { readArgs, helpText, missing, exitWith, UsageError, nearest } from './args.mjs';
 
 const FORMATS = ['mp4', 'webm', 'mov', 'mkv', 'wav', 'ogg', 'pdf'];
 const SOUND_ONLY = ['wav', 'ogg'];
@@ -64,6 +64,8 @@ export const SPEC = {
     { flag: '--video-bitrate', value: 'B', help: 'a quality (very-low … very-high) or bits a second (8M, 800k)' },
     { flag: '--audio-codec', value: 'C', help: 'the audio codec (aac, opus, …)' },
     { flag: '--hardware', value: 'H', help: "prefer-hardware prefer-software no-preference: where the picture is encoded (with --native, prefer-hardware is ffmpeg's h264_videotoolbox on a Mac, a --quality on Apple silicon: less CPU, larger files; default libx264)" },
+    { flag: '--no-antialias', help: 'with --native: draw without antialiasing (faster on a machine without a GPU; edges are harder)' },
+    { flag: '--x264-preset', value: 'WORD', help: "with --native: libx264's speed (ultrafast … veryslow; default medium; veryfast is about as small and much faster on a few CPUs)" },
     { flag: '--all-stops', help: 'with a PDF: a page for every stop, not only the last of each page' },
     { flag: '--query', value: '"a=1&b=2"', help: 'added to the page address' },
     { flag: '--var', value: 'NAME=VALUE', help: 'a variable of the movie (repeatable)' },
@@ -80,8 +82,11 @@ export const SPEC = {
 };
 export const USAGE = helpText(SPEC);
 
+/** libx264's presets, fastest first (`--x264-preset`). */
+export const X264_PRESETS = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'];
+
 export function parseRenderArgs(argv) {
-  const o = { native: false, range: null, scene: null, scale: null, draft: false, qualityGiven: false, page: null, out: null, format: null, quality: 'high', videoCodec: null, videoBitrate: null, audioCodec: null, hardware: null, allStops: false, motionBlur: null, shutter: null, query: null, vars: [], size: null, strict: false, quiet: false, timeout: 900, root: null, chrome: null };
+  const o = { native: false, antialias: true, x264Preset: null, range: null, scene: null, scale: null, draft: false, qualityGiven: false, page: null, out: null, format: null, quality: 'high', videoCodec: null, videoBitrate: null, audioCodec: null, hardware: null, allStops: false, motionBlur: null, shutter: null, query: null, vars: [], size: null, strict: false, quiet: false, timeout: 900, root: null, chrome: null };
   const r = readArgs(argv, SPEC);
   if (r.help) return { ...o, help: true };
   const bad = (m) => { throw new UsageError(`render: ${m}`); };
@@ -134,6 +139,11 @@ export function parseRenderArgs(argv) {
     else if (a === '--root') o.root = v;
     else if (a === '--chrome') o.chrome = v;
     else if (a === '--native') o.native = true;
+    else if (a === '--no-antialias') o.antialias = false;
+    else if (a === '--x264-preset') {
+      if (!X264_PRESETS.includes(v)) { const n = nearest(v, X264_PRESETS); bad(`--x264-preset ${v}: one of ${X264_PRESETS.join(' ')}${n ? ` (did you mean ${n}?)` : ''}`); }
+      o.x264Preset = v;
+    }
   }
   if (r.positional.length > 1) bad(`unexpected argument ${r.positional[1]} (one page at a time; a path with spaces needs quotes)`);
   o.page = r.positional[0] ?? null;
@@ -149,6 +159,12 @@ export function parseRenderArgs(argv) {
   if (o.range && o.scene !== null) bad('--range and --scene cannot be used together: a scene is a range');
   if (SOUND_ONLY.includes(o.format) && (o.scale !== null || o.draft || o.motionBlur !== null || o.videoCodec || o.videoBitrate || o.hardware)) bad(`--scale, --draft, --motion-blur, --video-codec, --video-bitrate and --hardware are for a picture: ${o.format} writes only the sound`);
   if (o.format === 'pdf' && (o.range || o.scene !== null || o.scale !== null || o.draft || o.hardware)) bad('--range, --scene, --scale, --draft and --hardware are not for a PDF (a PDF is the pages of a deck)');
+  if (!o.native) {
+    if (!o.antialias) bad("--no-antialias is for --native (Chrome's export draws as the browser does)");
+    if (o.x264Preset) bad("--x264-preset is for --native (Chrome's export has its own encoder)");
+  }
+  if (SOUND_ONLY.includes(o.format) && (!o.antialias || o.x264Preset)) bad('--no-antialias and --x264-preset are for a picture (a wav or ogg is only the sound)');
+  if (o.x264Preset && o.hardware === 'prefer-hardware') bad('--x264-preset is for libx264; --hardware prefer-hardware encodes with VideoToolbox');
   if (o.native) {
     const chrome = (what) => bad(`${what} is for the Chrome render (without --native): native rendering writes mp4, wav and ogg`);
     if (!['mp4', 'wav', 'ogg'].includes(o.format)) chrome(`${o.format}`);
