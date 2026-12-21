@@ -15,8 +15,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { NodeAudioBuffer, NodeAudioContext, NodeOfflineAudioContext } from './audio.mjs';
 
 import { ORIGIN } from './page.mjs';
-import { inside } from './hooks.mjs';
-import { ensureFile } from './remote.mjs';
+import { inside, isLibraryFile } from './hooks.mjs';
+import { ensureFile, decodedPath } from './remote.mjs';
 export { ORIGIN };
 let installed = null;
 
@@ -76,23 +76,39 @@ export function swapRedBlue(src) {
  * A `fetch` for the page: its own origin read from `root`, a file: URL from disk, everything else handed to Node's fetch. `remote` (a page
  * given by its URL, see remote.mjs): a file of the page's origin not in the mirror yet is downloaded from the site first.
  */
-export function makeFetch(root, nodeFetch = globalThis.fetch.bind(globalThis), base = () => globalThis.location?.href ?? `${ORIGIN}/`, remote = null) {
+export function makeFetch(root, nodeFetch = globalThis.fetch.bind(globalThis), base = () => globalThis.location?.href ?? `${ORIGIN}/`, remote = null, deadline = null) {
   return async function fetch(input, init) {
+    // a render's deadline (--timeout) bounds every download of the page as well as the render: a file that never comes ends with it
+    if (deadline !== null) {
+      const timeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+      init = { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout };
+    }
     const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    const url = new URL(raw, base());
+    let url = new URL(raw, base());
+    // a URL page's real address for a file of its own site is the mirror's, as a relative address is
+    if (remote && url.origin === new URL(remote.base).origin) url = new URL(url.pathname + url.search, `${ORIGIN}/`);
     if (url.origin === ORIGIN) {
-      const file = path.join(root, decodeURIComponent(url.pathname));
-      if (!inside(root, file)) return notFound();
-      if (remote && !fs.existsSync(file)) {
-        const got = await ensureFile(remote, url.pathname, { fetch: nodeFetch, signal: init?.signal });
-        // the site's own answer, as the browser would see it: its status, or a network error (fetch rejects with a TypeError)
-        if (!got.ok && typeof got.status === 'number') return new Response(String(got.status), { status: got.status });
-        if (!got.ok && got.status !== 'outside') throw new TypeError(`Failed to fetch ${url.href}: ${got.status}`);
+      if (remote) {
+        // the site's own answer, as the browser would see it: the file (its query asked of the site too), its status, or a network error
+        const got = await ensureFile(remote, url.pathname + url.search, { fetch: nodeFetch, signal: init?.signal });
+        if (got.ok) return fromDisk(got.file);
+        if (typeof got.status === 'number') return new Response(String(got.status), { status: got.status });
+        if (got.status === 'outside') return notFound();
+        throw new TypeError(`Failed to fetch ${url.href}: ${got.status}`);
       }
+      const p = decodedPath(url.pathname);
+      if (p === null) return notFound();
+      const file = path.join(root, p.endsWith('/') ? `${p}index.html` : p);
+      if (!inside(root, file)) return notFound();
       return fromDisk(file);
     }
     // a file: URL is what `new URL('a.png', import.meta.url)` gives in an installed package's module: read from disk, as its server would
-    if (url.protocol === 'file:') return fromDisk(fileURLToPath(url));
+    if (url.protocol === 'file:') {
+      // only the library's and the packages' own files (an installed package's new URL(…, import.meta.url)): the page reads its own site
+      const file = fileURLToPath(url);
+      if (!isLibraryFile(file)) throw new TypeError(`Failed to fetch ${url.href}: a page reads files only from its own site`);
+      return fromDisk(file);
+    }
     if (url.protocol === 'blob:') {
       const blob = resolveObjectURL(url.href);
       if (!blob) throw new TypeError(`Failed to fetch ${url.href}: the object URL was revoked`);
@@ -106,7 +122,7 @@ export function makeFetch(root, nodeFetch = globalThis.fetch.bind(globalThis), b
  * Install the globals once for this process. `pageFile`: the page; `root`: the folder its root-relative URLs are read from (Chrome's server
  * root); `query`: the page address's query; `canvases`: the page's `<canvas id width height>` elements.
  */
-export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, query = '', canvases = [], remote = null }) {
+export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, query = '', canvases = [], remote = null, deadline = null }) {
   if (installed) {
     if (installed.pageFile !== pageFile) throw new Error('native shim already installed');
     return installed.api;
@@ -316,7 +332,7 @@ export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, 
   g.ImageData = ImageData;
   g.Path2D = Path2D;
   g.FontFace = NodeFontFace;
-  g.fetch = makeFetch(root, undefined, undefined, remote);
+  g.fetch = makeFetch(root, undefined, undefined, remote, deadline);
   g.AudioContext = NodeAudioContext; g.webkitAudioContext = NodeAudioContext;
   g.OfflineAudioContext = NodeOfflineAudioContext; g.webkitOfflineAudioContext = NodeOfflineAudioContext;
   g.AudioBuffer = NodeAudioBuffer;

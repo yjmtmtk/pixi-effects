@@ -15,7 +15,7 @@ import { findNativeDeps, installLine } from './deps.mjs';
 import { readPage, pinnedVersions, resolveInstalled, ORIGIN } from './page.mjs';
 import { installShim, registerPageFonts } from './shim.mjs';
 import { installHooks, inside } from './hooks.mjs';
-import { openRemotePage, ensureFile } from './remote.mjs';
+import { openRemotePage, decodedPath } from './remote.mjs';
 import { refusals, refusalsInTree } from './refuse.mjs';
 import { endAll as endVideos } from './mediabunny.mjs';
 import { drawFrames } from './frames.mjs';
@@ -48,6 +48,13 @@ export function installedVersion(distUrl) {
 /** A package the library imports only when a page needs it (pixi-filters, the recorded-sound player …) and that is not installed: its name. */
 const missingPackage = (text) => String(text).match(/Cannot find package '([^']+)'/)?.[1] ?? null;
 
+/** Whether the page names pixi-effects anywhere it could load it from: an import-map line, a script's src, a module's code. */
+const namesLibrary = (page) => [
+  ...Object.entries(page.importMap ?? {}).flat(),
+  ...page.moduleScripts.map((m) => m.code ?? m.src),
+  ...page.classicScripts.map((c) => (typeof c === 'string' ? c : c.src)),
+].some((t) => /pixi-effects/.test(String(t ?? '')));
+
 const CONSOLE = ['log', 'info', 'debug', 'warn', 'error', 'trace', 'dir', 'table'];
 
 export async function runNativeRender(opts, log = console.log, progress = () => {}) {
@@ -76,87 +83,89 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
       result.problems.push(String(e?.message ?? e)); return result;
     }
     ({ pagePath, root } = remotePage);
-    process.once('exit', remotePage.close);       // whatever way the process ends, the mirror goes with it (close is idempotent)
   }
   const notMovie = isUrl ? " (a URL must answer with the page's own HTML, not a share or preview page)" : '';
   const out = path.resolve(opts.out ?? path.basename(pagePath).replace(/\.[^.]+$/, '') + '.' + opts.format);
   const query = [remotePage?.query, opts.query].filter(Boolean).join('&');
-
-  const page = readPage(fs.readFileSync(pagePath, 'utf8'));
-  if (!page.moduleScripts.length && !page.classicScripts.length) {
-    remotePage?.close();
-    result.problems.push(`the page has no scripts, so no movie${notMovie}`);
-    return result;
-  }
-
-  const peUrl = resolveInstalled('pixi-effects');
-  const pixi = await import(resolveInstalled('pixi.js'));
-  const pinned = pinnedVersions(page.importMap);
-  const drawnWith = { 'pixi-effects': installedVersion(peUrl), 'pixi.js': pixi.VERSION };
-  for (const name of ['pixi-effects', 'pixi.js']) {
-    if (pinned[name] && drawnWith[name] && pinned[name] !== drawnWith[name]) result.notes.push(`this page pins ${name} ${pinned[name]}; it is drawn with ${drawnWith[name]} (native rendering uses the installed packages)`);
-  }
-
-  let api;
-  try { api = await installShim({ webgpu: deps.webgpu, canvas: deps.canvas, pixi, pageFile: pagePath, root, query, canvases: page.canvases, remote: remotePage?.remote ?? null }); }
-  catch (e) { remotePage?.close(); if (/^native rendering/.test(e?.message)) { result.problems.push(e.message); return result; } throw e; }
-  globalThis.document.title = page.title;
-  result.adapter = api.adapterLabel + (hardware ? `; ${HARDWARE_ENCODER}` : '') + (opts.antialias === false ? '; no antialiasing' : '') + (opts.x264Preset ? `; x264 ${opts.x264Preset}` : '');
-  result.notes.push(...await registerPageFonts(page.stylesheets, page.inlineStyles, api));
-
-  // every module of the page gets its address on the page origin and goes through the import map (hooks.mjs)
-  const pageUrl = api.pageUrl.split('#')[0];
-  const modules = page.moduleScripts.map((m, i) => (m.code !== undefined ? { url: `${pageUrl}#pe-module-${i}`, code: m.code } : { url: new URL(m.src, pageUrl).href }));
-  const removeHooks = installHooks({ root, pageUrl, importMap: page.importMap, inline: modules.filter((m) => m.code !== undefined).map((m) => [m.url, m.code]), remote: remotePage?.remote ?? null, deadline });
-
-  // --no-antialias: the movie's renderer is made without it (the one pixi.js the library uses; put back at the end)
-  const appInit = pixi.Application.prototype.init;
-  if (opts.antialias === false) pixi.Application.prototype.init = function (options = {}) { return appInit.call(this, { ...options, antialias: false }); };
-
-  // what native cannot draw stops init (and a rebuild) with its sentence, before anything is drawn
-  const { Movie } = await import(peUrl);
-  const init = Movie.prototype.init, rebuild = Movie.prototype.rebuild;
-  const refuse = (found) => { if (found.length) throw new Error(found.join('; ')); };
-  Movie.prototype.init = async function (options = {}) { refuse(refusals(options.composition)); await init.call(this, options); refuse(refusalsInTree(this._rootSequence)); };
-  Movie.prototype.rebuild = async function (...args) { const r = await rebuild.apply(this, args); refuse(refusalsInTree(this._rootSequence)); return r; };
-
-  // the page's failures reach its own listeners, as in a browser (the template's harness logs them); its console says nothing here: what
-  // it warns reaches the harness and is printed as its own lines
-  const fire = (type, init) => { const e = { type, ...init, preventDefault() {}, stopPropagation() {} }; globalThis.dispatchEvent(e); };
-  const onRejection = (reason) => fire('unhandledrejection', { reason });
-  const onException = (error) => fire('error', { message: error?.message ?? String(error), error });
-  process.on('unhandledRejection', onRejection);
-  process.on('uncaughtException', onException);
-  const realConsole = Object.fromEntries(CONSOLE.map((k) => [k, console[k]]));
-  for (const k of CONSOLE) console[k] = () => {};
-  const consoleLines = [];
-  const nativeProblems = [];
-  fs.mkdirSync(path.dirname(out), { recursive: true });
   const audioFile = path.join(path.dirname(out), `.${path.basename(out)}.native-${process.pid}.f32`);
   const partial = path.join(path.dirname(out), `.${path.basename(out, path.extname(out))}.native-${process.pid}${path.extname(out)}`);
-  let encoder = null;
+
+  // from here every way out goes through the finally below: the mirror, ffmpeg and the temporary files go, and what was put in place is put back
+  let encoder = null, api = null, pixi = null, appInit = null, Movie = null, movieInit = null, movieRebuild = null, removeHooks = () => {};
   const cleanUp = () => {
     encoder?.kill();
     endVideos();                                   // the ffmpeg processes reading video layers, and their temporary copies
     remotePage?.close();                           // a URL page's mirror
     for (const f of [audioFile, partial]) { try { fs.rmSync(f, { force: true }); } catch { /* gone */ } }
   };
-  // Ctrl-C or a kill: ffmpeg stopped and the temporary files removed, as at any other end
+  // Ctrl-C or a kill, at any step (a download that never comes included): ffmpeg stopped and the temporary files removed, as at any other end
   const onSignal = (sig) => { cleanUp(); process.exit(sig === 'SIGINT' ? 130 : 143); };
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
+  const closeMirror = () => remotePage?.close();
+  process.once('exit', closeMirror);               // whatever way the process ends, the mirror goes with it (close is idempotent)
+  // the page's failures reach its own listeners, as in a browser (the template's harness logs them); its console says nothing here: what
+  // it warns reaches the harness and is printed as its own lines
+  const fire = (type, init) => { const e = { type, ...init, preventDefault() {}, stopPropagation() {} }; globalThis.dispatchEvent(e); };
+  const onRejection = (reason) => fire('unhandledrejection', { reason });
+  const onException = (error) => fire('error', { message: error?.message ?? String(error), error });
+  const realConsole = Object.fromEntries(CONSOLE.map((k) => [k, console[k]]));
   try {
+    const page = readPage(fs.readFileSync(pagePath, 'utf8'));
+    if (!page.moduleScripts.length && !page.classicScripts.length) { result.problems.push(`the page has no scripts, so no movie${notMovie}`); return result; }
+    // a URL that is not a pixi-effects page (a share or preview page that wraps one) is said at once, not when the time runs out
+    if (isUrl && !namesLibrary(page)) { result.problems.push(`the page does not load pixi-effects (no import-map line or script names it), so no movie${notMovie}`); return result; }
+
+    const peUrl = resolveInstalled('pixi-effects');
+    pixi = await import(resolveInstalled('pixi.js'));
+    const pinned = pinnedVersions(page.importMap);
+    const drawnWith = { 'pixi-effects': installedVersion(peUrl), 'pixi.js': pixi.VERSION };
+    for (const name of ['pixi-effects', 'pixi.js']) {
+      if (pinned[name] && drawnWith[name] && pinned[name] !== drawnWith[name]) result.notes.push(`this page pins ${name} ${pinned[name]}; it is drawn with ${drawnWith[name]} (native rendering uses the installed packages)`);
+    }
+
+    try { api = await installShim({ webgpu: deps.webgpu, canvas: deps.canvas, pixi, pageFile: pagePath, root, query, canvases: page.canvases, remote: remotePage?.remote ?? null, deadline }); }
+    catch (e) { if (/^native rendering/.test(e?.message)) { result.problems.push(e.message); return result; } throw e; }
+    globalThis.document.title = page.title;
+    result.adapter = api.adapterLabel + (hardware ? `; ${HARDWARE_ENCODER}` : '') + (opts.antialias === false ? '; no antialiasing' : '') + (opts.x264Preset ? `; x264 ${opts.x264Preset}` : '');
+    result.notes.push(...await registerPageFonts(page.stylesheets, page.inlineStyles, api));
+    left();
+
+    // every module of the page gets its address on the page origin and goes through the import map (hooks.mjs)
+    const pageUrl = api.pageUrl.split('#')[0];
+    const modules = page.moduleScripts.map((m, i) => (m.code !== undefined ? { url: `${pageUrl}#pe-module-${i}`, code: m.code } : { url: new URL(m.src, pageUrl).href }));
+    removeHooks = installHooks({ root, pageUrl, importMap: page.importMap, inline: modules.filter((m) => m.code !== undefined).map((m) => [m.url, m.code]), remote: remotePage?.remote ?? null, deadline });
+
+    // --no-antialias: the movie's renderer is made without it (the one pixi.js the library uses; put back at the end)
+    appInit = pixi.Application.prototype.init;
+    if (opts.antialias === false) pixi.Application.prototype.init = function (options = {}) { return appInit.call(this, { ...options, antialias: false }); };
+
+    // what native cannot draw stops init (and a rebuild) with its sentence, before anything is drawn
+    ({ Movie } = await import(peUrl));
+    const init = movieInit = Movie.prototype.init, rebuild = movieRebuild = Movie.prototype.rebuild;
+    const refuse = (found) => { if (found.length) throw new Error(found.join('; ')); };
+    Movie.prototype.init = async function (options = {}) { refuse(refusals(options.composition)); await init.call(this, options); refuse(refusalsInTree(this._rootSequence)); };
+    Movie.prototype.rebuild = async function (...args) { const r = await rebuild.apply(this, args); refuse(refusalsInTree(this._rootSequence)); return r; };
+
+    process.on('unhandledRejection', onRejection);
+    process.on('uncaughtException', onException);
+    for (const k of CONSOLE) console[k] = () => {};
+    const consoleLines = [];
+    const nativeProblems = [];
+    const lateModules = [];                        // a module of a URL page that did not come in time (the loader's 'timed out: …')
+    fs.mkdirSync(path.dirname(out), { recursive: true });
     for (const s of page.classicScripts) {
       let code = s, filename = pagePath;
       if (typeof s !== 'string') {
         const url = new URL(s.src, pageUrl);
-        if (url.origin === ORIGIN) {
-          filename = path.join(root, decodeURIComponent(url.pathname));
-          if (remotePage && inside(root, filename)) await ensureFile(remotePage.remote, url.pathname);
+        if (url.origin === ORIGIN && !remotePage) {
+          filename = path.join(root, decodedPath(url.pathname) ?? url.pathname);
           if (!inside(root, filename) || !fs.existsSync(filename)) { result.notes.push(`the page's script ${s.src} was not found (looked for ${filename}): a browser goes on without it too`); continue; }
           code = fs.readFileSync(filename, 'utf8');
         } else {
+          // another site's script, or a URL page's own (its site through the mirror): the page's fetch, within the deadline
           const res = await globalThis.fetch(url.href).catch((e) => ({ ok: false, status: e.message }));
+          left();
           if (!res.ok) { result.notes.push(`the page's script ${url.href} could not be loaded (${res.status}): a browser goes on without it too`); continue; }
           code = await res.text(); filename = url.href;
         }
@@ -167,7 +176,9 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
     for (const m of modules) {
       import(m.url).catch((e) => {
         const message = e?.message ?? String(e);
-        if (/^native rendering/.test(message)) { nativeProblems.push(message); return; }
+        if (/^timed out: /.test(message)) { lateModules.push(message.replace(/^timed out: /, '')); return; }
+        // a module from the network: on a URL that is not the page's own (a share page loads its viewer so), that is the likelier reason
+        if (/^native rendering/.test(message)) { nativeProblems.push(message + (/from the network/.test(message) ? notMovie : '')); return; }
         onException(e); consoleLines.push(`uncaught: ${message}`);
       });
     }
@@ -176,6 +187,11 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
       left();
       await sleep(100);
       const logs = globalThis.__logs ?? [];
+      if (lateModules.length) {
+        // at the deadline it is the render's timeout; before it, the module's own minute ran out
+        if (Date.now() >= deadline - 2000) throw new Error(`timed out after ${opts.timeout} s`);
+        nativeProblems.push(`${lateModules[0]} within a minute`);
+      }
       if (globalThis.__ready === true || logs.some((l) => /^(init|uncaught)/.test(l)) || consoleLines.length || nativeProblems.length) break;
       if (Date.now() - started > 60000) break;
     }
@@ -247,13 +263,15 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
     return result;
   } finally {
     cleanUp();
-    await api.releaseGpu();
+    await api?.releaseGpu();
     for (const k of CONSOLE) console[k] = realConsole[k];
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
+    process.off('exit', closeMirror);
     process.off('unhandledRejection', onRejection);
     process.off('uncaughtException', onException);
     removeHooks();
-    pixi.Application.prototype.init = appInit;
+    if (appInit) pixi.Application.prototype.init = appInit;
+    if (movieInit) Object.assign(Movie.prototype, { init: movieInit, rebuild: movieRebuild });
   }
 }

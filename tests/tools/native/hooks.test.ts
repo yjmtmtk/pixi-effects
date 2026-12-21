@@ -101,11 +101,18 @@ describe('makeResolver', () => {
     expect(() => hookResolve('pixi.js', { parentURL: `${page}#pe-module-0` }, () => { throw missing(); })).toThrow(/native rendering needs pixi.js installed beside pixi-effects/);
     await expect(hookResolve('pixi.js', { parentURL: `${page}#pe-module-0` }, async () => { throw missing(); })).rejects.toThrow(/native rendering needs pixi.js installed/);
   });
-  it("what the page does not decide is left to Node: a name its map does not list, imported by a package; relative imports of a package's files; node: URLs", () => {
+  it("what the page does not decide is left to Node: a name its map does not list, imported by a package; relative imports of a package's files; a package's node: imports", () => {
     const r = resolver({ 'pixi.js': 'https://esm.sh/pixi.js' });
     expect(r('earcut', pathToFileURL(join(root, 'node_modules/pixi.js/lib/index.mjs')).href)).toBeNull();
     expect(r('./x.js', 'file:///installed/pixi-effects/index.js')).toBeNull();
-    expect(r('node:fs', `${page}#pe-module-0`)).toBe('node:fs');
+    expect(r('node:fs', 'file:///installed/pixi-effects/index.js')).toBeNull();
+  });
+  it("the page's own modules get only what a browser gives them: no node: module, no file: URL, not through the import map either", () => {
+    const r = resolver({ fs: 'node:fs', secret: 'file:///etc/hosts' });
+    for (const [spec, shown] of [['node:fs', 'node:fs'], ['node:child_process', 'node:child_process'], ['file:///etc/hosts', 'file:///etc/hosts'], ['fs', 'node:fs'], ['secret', 'file:///etc/hosts']]) {
+      expect(() => r(spec, `${page}#pe-module-0`), spec).toThrow(`the page's module /site/index.html imports ${shown}, which a browser cannot load: a page has only what a browser gives it`);
+    }
+    expect(r('data:text/javascript,export default 1', `${page}#pe-module-0`)).toBe('data:text/javascript,export default 1');
   });
   it('a CDN line whose package is not installed: the install line, naming the package', () => {
     expect(() => resolver({ 'pixi-filters': 'https://esm.sh/pixi-filters@6.1.5' })('pixi-filters', `${page}#pe-module-0`))
@@ -116,6 +123,11 @@ describe('makeResolver', () => {
   });
   it('a module from another origin, not through the import map: what to do instead', () => {
     expect(() => resolver()('https://esm.sh/gsap', `${page}#pe-module-0`)).toThrow('native rendering cannot load the module https://esm.sh/gsap from the network: list it in the page\'s import map under its package name and install that package');
+  });
+  it("a URL page's real address for its own files (an import, an import-map line) is the page origin's", () => {
+    const r = makeResolver({ root: join(root), pageUrl: page, importMap: { helpers: 'https://site.example/site/helpers.js' }, resolve: installed, libDir: join(root, 'lib'), siteOrigin: 'https://site.example' });
+    expect(r('https://site.example/site/js/main.js?v=1', `${page}#pe-module-0`)).toBe('http://pixi-effects.local/site/js/main.js?v=1');
+    expect(r('helpers', `${page}#pe-module-0`)).toBe('http://pixi-effects.local/site/helpers.js');
   });
   it('a path that leaves the root (even with an encoded slash): refused, like a sibling folder whose name starts the same', () => {
     expect(() => resolver()('/site/..%2F..%2Fsecret.js', `${page}#pe-module-0`)).toThrow(/outside the root/);
@@ -133,6 +145,9 @@ describe('makeLoader', () => {
     expect(() => load()('http://pixi-effects.local/site/js/nope.js')).toThrow(/the page's module \/site\/js\/nope\.js was not found \(looked for .*nope\.js\)/);
   });
   it('anything else is left to Node', () => { expect(load()('file:///x.mjs')).toBeNull(); });
+  it('a malformed escape in a module address: not found, not a URIError', () => {
+    expect(() => load()('http://pixi-effects.local/site/%E0%A4%A.js')).toThrow("the page's module /site/%E0%A4%A.js was not found");
+  });
 });
 
 describe('makeLoader with a remote (a page given by its URL)', () => {
@@ -147,6 +162,8 @@ describe('makeLoader with a remote (a page given by its URL)', () => {
       const load = makeLoader({ root: page.root, remote: page.remote });
       expect(load(`${ORIGIN}/p/m.js`)).toEqual({ format: 'module', source: 'export const m = 1;' });
       expect(() => load(`${ORIGIN}/x.js`)).toThrow(`the page's module /x.js was not found (${s.origin}/x.js answered 404)`);
+      expect(load(`${ORIGIN}/p/m.js?v=2`), 'a query: asked of the site').toEqual({ format: 'module', source: 'export const m = 1;' });
+      expect(await s.hits('/p/m.js')).toBe(2);
     } finally { page.close(); await s.close(); rmSync(site, { recursive: true, force: true }); }
   }, 30_000);                                                          // two child processes: slow on a busy machine
 });

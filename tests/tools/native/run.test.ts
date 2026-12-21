@@ -37,10 +37,11 @@ try { await movie.init({ canvas: document.getElementById('stage'), width: 320, h
 catch (e) { window.__logs.push('init failed: ' + (e && e.message || e)); }`;
 
 /** The command, with a wall-clock bound: { code, stdout, stderr, ms }. */
-function render(args: string[], limitMs = 120_000, env: Record<string, string> = {}, onStderr?: (chunk: string, kill: (sig: NodeJS.Signals) => void) => void): Promise<{ code: number | null; stdout: string; stderr: string; ms: number }> {
+function render(args: string[], limitMs = 120_000, env: Record<string, string> = {}, onStderr?: (chunk: string, kill: (sig: NodeJS.Signals) => void) => void, onSpawn?: (kill: (sig: NodeJS.Signals) => void) => void): Promise<{ code: number | null; stdout: string; stderr: string; ms: number }> {
   return new Promise((done) => {
     const t0 = Date.now();
     const p = spawn(process.execPath, [join(root, 'ai/tools/render.mjs'), '--native', ...args], { cwd: root, env: { ...process.env, ...env } });
+    onSpawn?.((sig) => p.kill(sig));
     let stdout = '', stderr = '';
     p.stdout.on('data', (d) => { stdout += d; }); p.stderr.on('data', (d) => { stderr += d; onStderr?.(String(d), (sig) => p.kill(sig)); });
     const t = setTimeout(() => p.kill('SIGKILL'), limitMs);
@@ -310,7 +311,7 @@ describe.skipIf(!enabled)('render <URL> --native', () => {
   let s: Awaited<ReturnType<typeof serveFolder>>;
   let tmp: string;   // the commands' TMPDIR: the mirror (pe-native-url-*) must be gone from it when a command ends
   const mirrors = () => readdirSync(tmp).filter((f) => f.startsWith('pe-native-url-'));
-  const urlRender = (args: string[], limitMs = 120_000, onStderr?: Parameters<typeof render>[3]) => render(args, limitMs, { TMPDIR: tmp }, onStderr);
+  const urlRender = (args: string[], limitMs = 120_000, onStderr?: Parameters<typeof render>[3], onSpawn?: Parameters<typeof render>[4]) => render(args, limitMs, { TMPDIR: tmp }, onStderr, onSpawn);
 
   beforeAll(async () => {
     site = mkdtempSync(join(tmpdir(), 'native-url-site-'));
@@ -328,7 +329,11 @@ ${movieScript("{ layers: [...layers, { type: 'text', text: data.word, style: { f
     writeFileSync(join(site, 'dir/hang.html'), sitePage(`import './hang.js';\n${movieScript("{ layers: [] }")}`));
     writeFileSync(join(site, 'dir/long.html'), sitePage(movieScript("{ layers: [{ type: 'shape', shape: 'rect', width: 100, height: 100, keyframes: [{ at: 0, duration: 20, to: { x: 300 } }] }] }").replace('duration: 1, frameRate: 30', 'duration: 20, frameRate: 60')));
     writeFileSync(join(site, 'dir/plain.html'), '<!DOCTYPE html><html><head><title>a share page</title></head><body><p>hello</p></body></html>');
-    s = await serveFolder(site, { redirects: { '/old': '/dir/' }, hang: ['/dir/hang.js'] });
+    writeFileSync(join(site, 'dir/wrapper.html'), '<!DOCTYPE html><html><head><title>a preview page</title></head><body><script>document.title = "wrapped";</script><script type="module">window.x = 1;</script></body></html>');
+    writeFileSync(join(site, 'dir/netmod.html'), sitePage(`import 'https://cdn.example.com/viewer.js';\n${movieScript("{ layers: [] }")}`));
+    writeFileSync(join(site, 'dir/hang-css.html'), sitePage(movieScript("{ layers: [] }")).replace('<title>t</title>', '<title>t</title><link rel="stylesheet" href="hang.css">'));
+    writeFileSync(join(site, 'dir/hang-classic.html'), sitePage(movieScript("{ layers: [] }")).replace('<canvas', '<script src="hang-classic.js"></script><canvas'));
+    s = await serveFolder(site, { redirects: { '/old': '/dir/' }, hang: ['/dir/hang.js', '/dir/hang.css', '/dir/hang-classic.js'] });
   });
   afterAll(async () => { await s?.close(); rmSync(site, { recursive: true, force: true }); rmSync(tmp, { recursive: true, force: true }); });
 
@@ -356,6 +361,14 @@ ${movieScript("{ layers: [...layers, { type: 'text', text: data.word, style: { f
     const plain = await urlRender([`${s.origin}/dir/plain.html`, '-o', out('url-plain.mp4')], 30_000);
     expect(plain.code).toBe(1);
     expect(plain.stderr).toContain('(a URL must answer with the page\'s own HTML, not a share or preview page)');
+    const wrapper = await urlRender([`${s.origin}/dir/wrapper.html`, '-o', out('url-wrapper.mp4')], 30_000);
+    expect(wrapper.code).toBe(1);
+    expect(wrapper.stderr).toContain("the page does not load pixi-effects (no import-map line or script names it), so no movie (a URL must answer with the page's own HTML, not a share or preview page)");
+    expect(wrapper.ms, 'said at once, not when the time runs out').toBeLessThan(20_000);
+    const netmod = await urlRender([`${s.origin}/dir/netmod.html`, '-o', out('url-netmod.mp4')], 60_000);
+    expect(netmod.code).toBe(1);
+    expect(netmod.stderr).toContain("cannot load the module https://cdn.example.com/viewer.js from the network");
+    expect(netmod.stderr).toContain("(a URL must answer with the page's own HTML, not a share or preview page)");
     expect(mirrors()).toEqual([]);
   }, 120_000);
   it('a module that 404s names its URL', async () => {
@@ -366,8 +379,25 @@ ${movieScript("{ layers: [...layers, { type: 'text', text: data.word, style: { f
   it('a file that never comes is bounded by --timeout, and leaves no mirror', async () => {
     const r = await urlRender([`${s.origin}/dir/hang.html`, '-o', out('url-hang.mp4'), '--timeout', '10'], 40_000);
     expect(r.code).toBe(1);
-    expect(r.stderr).toMatch(/timed out/);
+    expect(r.stderr).toContain('timed out after 10 s');
     expect(r.ms).toBeLessThan(30_000);
+    expect(mirrors()).toEqual([]);
+  }, 60_000);
+  it('a stylesheet or a classic script that never comes is bounded by --timeout too, and leaves no mirror', async () => {
+    for (const name of ['hang-css', 'hang-classic']) {
+      const r = await urlRender([`${s.origin}/dir/${name}.html`, '-o', out(`url-${name}.mp4`), '--timeout', '10'], 40_000);
+      expect(r.code, `${name}: ${r.stderr}`).toBe(1);
+      expect(r.stderr).toContain('timed out after 10 s');
+      expect(r.ms).toBeLessThan(25_000);
+      expect(mirrors()).toEqual([]);
+    }
+  }, 90_000);
+  it('a kill while a stylesheet is still coming leaves no mirror', async () => {
+    const before = await s.hits('/dir/hang.css');
+    const r = await urlRender([`${s.origin}/dir/hang-css.html`, '-o', out('url-hang-kill.mp4'), '--timeout', '60'], 40_000, undefined, (kill) => {
+      const poll = setInterval(async () => { if (await s.hits('/dir/hang.css') > before) { clearInterval(poll); setTimeout(() => kill('SIGTERM'), 200); } }, 100);
+    });
+    expect(r.code).toBe(143);
     expect(mirrors()).toEqual([]);
   }, 60_000);
   it('the mirror is removed after Ctrl-C', async () => {

@@ -73,7 +73,7 @@ await step('fontFaceUnloaded', async () => {
   process.off('unhandledRejection', count);
   return { before, failed: failed.startsWith('NetworkError'), unhandled };
 });
-await step('fetchFileUrl', async () => (await (await fetch(new URL('../../tests/films/assets/LICENSES.md', 'file://' + path.join(root, 'ai/tools/x.mjs')).href)).text()).startsWith('# Assets'));
+await step('fetchFileUrl', async () => JSON.parse(await (await fetch(new URL('../package.json', 'file://' + path.join(root, 'node_modules/pixi.js/lib/index.mjs')).href)).text()).name === 'pixi.js');
 await step('offline', async () => (await new OfflineAudioContext(2, 48000, 48000).startRendering()).length);
 await step('again', async () => { try { await installShim({ webgpu: await import('webgpu'), canvas: await import('@napi-rs/canvas'), pixi, pageFile: path.join(root, 'tests/films/y.html'), root }); return 'no error'; } catch (e) { return e.message; } });
 out.adapter = api.adapterLabel;

@@ -11,7 +11,7 @@
  * package-lock.json changed, so the Mac's darwin binaries are never used there.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -28,7 +28,14 @@ if (unknown.length) fail(`unknown argument ${unknown[0]} (--references, --shell,
 if (!existsSync(path.join(root, 'dist/index.js'))) fail('dist/ is not built: npm run build');
 
 if (args.includes('--references')) {
-  process.exit(run('npx', ['vitest', 'run', 'tests/films/native-references.test.ts'], { env: { ...process.env, PE_NATIVE_MAKE_REFERENCES: refs } }));
+  const started = Date.now();
+  const code = run('npx', ['vitest', 'run', 'tests/films/native-references.test.ts'], { env: { ...process.env, PE_NATIVE_MAKE_REFERENCES: refs } });
+  if (code) process.exit(code);
+  // a skipped test passes: every reference must be a new file, or an old one would stand in for a drawing that changed
+  const notMade = FILMS.filter((f) => { const file = path.join(refs, `${f}.mp4`); return !existsSync(file) || statSync(file).mtimeMs < started - 1000; });
+  if (notMade.length) fail(`Chrome's exports were not made for ${notMade.join(', ')} (the test was skipped: it needs Chrome, ffmpeg and dist/)`);
+  console.log(`Chrome's exports of ${FILMS.join(', ')} → ${path.relative(root, refs)}`);
+  process.exit(0);
 }
 
 if (spawnSync('docker', ['info'], { stdio: 'ignore' }).status !== 0) fail('Docker is not running: start Docker Desktop');

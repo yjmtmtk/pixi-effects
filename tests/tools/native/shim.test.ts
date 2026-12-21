@@ -56,6 +56,14 @@ describe('makeFetch', () => {
       expect((await f('http://pixi-effects.local/..%2Fbc/x.txt')).status).toBe(404);
     } finally { rmSync(base, { recursive: true, force: true }); }
   });
+  it("a file: URL is read only inside the library's dist/ and a node_modules folder (a package's own files); anything else fails as a browser's fetch does", async () => {
+    const { makeFetch } = await import(pathToFileURL(resolve(root, 'ai/tools/native/shim.mjs')).href);
+    const f = makeFetch(root, undefined, () => 'http://pixi-effects.local/');
+    expect(JSON.parse(await (await f(pathToFileURL(join(root, 'node_modules/pixi.js/package.json')).href)).text()).name).toBe('pixi.js');
+    for (const u of [pathToFileURL(join(root, 'package.json')).href, 'file:///etc/hosts']) {
+      await expect(f(u), u).rejects.toThrow(new TypeError(`Failed to fetch ${u}: a page reads files only from its own site`));
+    }
+  });
 });
 
 describe('makeFetch with a remote (a page given by its URL)', () => {
@@ -65,7 +73,8 @@ describe('makeFetch with a remote (a page given by its URL)', () => {
     const { serveFolder } = await import('./support/serveFolder');
     const site = mkdtempSync(join(tmpdir(), 'native-fetch-site-'));
     writeFileSync(join(site, 'index.html'), '<!DOCTYPE html>'); writeFileSync(join(site, 'data.json'), '{"n":2}');
-    const s = await serveFolder(site, { status: { '/broken.json': 500 }, reset: ['/dropped.json'] });
+    mkdirSync(join(site, 'sub')); writeFileSync(join(site, 'sub/index.html'), 'sub index');
+    const s = await serveFolder(site, { status: { '/broken.json': 500 }, reset: ['/dropped.json'], echo: ['/echo.json'] });
     const page = await openRemotePage(`${s.origin}/`);
     try {
       const f = makeFetch(page.root, undefined, () => 'http://pixi-effects.local/index.html', page.remote);
@@ -74,6 +83,11 @@ describe('makeFetch with a remote (a page given by its URL)', () => {
       expect((await f('http://pixi-effects.local/missing.json')).status).toBe(404);
       expect((await f('http://pixi-effects.local/broken.json')).status, "the site's own status").toBe(500);
       await expect(f('http://pixi-effects.local/dropped.json'), 'a network error, as a browser says it').rejects.toThrow(/^Failed to fetch http:\/\/pixi-effects\.local\/dropped\.json/);
+      expect(await (await f('echo.json?x=1')).json(), 'the query reaches the site').toEqual({ q: '?x=1' });
+      expect(await (await f('echo.json?x=2')).json()).toEqual({ q: '?x=2' });
+      expect(await (await f('sub/')).text(), 'a folder: its index.html').toBe('sub index');
+      expect((await f('http://pixi-effects.local/%E0%A4%A')).status, 'a malformed escape').toBe(404);
+      expect(await (await f(`${s.origin}/data.json`)).json(), "the page's real address for its own file: the mirror's").toEqual({ n: 2 });
     } finally { page.close(); await s.close(); rmSync(site, { recursive: true, force: true }); }
   });
 });

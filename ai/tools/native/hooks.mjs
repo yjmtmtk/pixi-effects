@@ -23,7 +23,7 @@ import module from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONTROLLER_STUB, ORIGIN, packageOf } from './page.mjs';
 import { installLine } from './deps.mjs';
-import { ensureFileSync } from './remote.mjs';
+import { ensureFileSync, decodedPath } from './remote.mjs';
 
 export { ORIGIN };
 
@@ -50,7 +50,9 @@ const onPage = (url) => typeof url === 'string' && url.startsWith(`${ORIGIN}/`);
 
 /** The file under `root` that an address on the page origin names (its query and hash left out); a path out of the root is refused. */
 function fileAt(root, url) {
-  const file = path.join(root, decodeURIComponent(new URL(url).pathname));
+  const p = decodedPath(new URL(url).pathname);
+  if (p === null) throw new Error(`the page's module ${new URL(url).pathname} was not found (its address has a malformed escape)`);
+  const file = path.join(root, p);
   if (!inside(root, file)) throw new Error(`the page's module ${new URL(url).pathname} is outside the root (${root}): give --root`);
   return file;
 }
@@ -61,14 +63,25 @@ function fileAt(root, url) {
  * `importMap`: the page's `imports`; `pageUrl`: its address; `libDir`: pixi-effects' folder; `resolve`: how a CDN line's package is found
  * (a URL, or null when it is not installed; by default the `{ installed }` the hook resolves).
  */
-export function makeResolver({ root, pageUrl, importMap = {}, resolve: resolvePackage = (name) => ({ installed: name }), libDir = LIB_DIR }) {
+/** A file of the library (its dist/) or of an installed package (in a node_modules folder): what a file: URL may name. */
+export const isLibraryFile = (file, libDir = LIB_DIR) => inside(path.join(libDir, 'dist'), file) || file.split(path.sep).includes('node_modules');
+
+export function makeResolver({ root, pageUrl, importMap = {}, resolve: resolvePackage = (name) => ({ installed: name }), libDir = LIB_DIR, siteOrigin = null }) {
   const keys = Object.keys(importMap);
+  // a URL page's real address for a file of its own site (`siteOrigin`): the page origin's, as a relative address is
+  const own = (u) => (siteOrigin && u.origin === siteOrigin ? new URL(u.pathname + u.search + u.hash, `${ORIGIN}/`) : u);
   const lookup = (spec) => {
     if (importMap[spec] !== undefined) return importMap[spec];
     const prefix = keys.filter((k) => k.endsWith('/') && spec.startsWith(k)).sort((a, b) => b.length - a.length)[0];
     return prefix ? importMap[prefix] + spec.slice(prefix.length) : null;
   };
-  const library = (file) => inside(path.join(libDir, 'dist'), file) || file.split(path.sep).includes('node_modules');
+  const library = (file) => isLibraryFile(file, libDir);
+  // the page's own modules run in Node but get only what a browser gives a page: no node: module, no file: URL (a page given by its URL is
+  // someone's code; a page on disk is held to the same, as a browser holds it)
+  const browserOnly = (target, parentURL) => {
+    if (target.protocol === 'data:') return target.href;
+    throw new Error(`the page's module ${new URL(parentURL).pathname} imports ${target.href}, which a browser cannot load: a page has only what a browser gives it`);
+  };
   const fileOfUrl = (url) => { try { return url?.startsWith('file:') ? fileURLToPath(url) : null; } catch { return null; } };
   /** An address on the page origin: the library's and the packages' files by their real file: URL, the page's own by its address. */
   const pageAddress = (url) => {
@@ -94,18 +107,19 @@ export function makeResolver({ root, pageUrl, importMap = {}, resolve: resolvePa
       if (value === null) {
         throw new Error(`the page's module ${new URL(parentURL).pathname} imports "${specifier}", which the page's import map has no line for (a browser stops there too): add a line for "${specifier}" to the import map`);
       }
-      const target = new URL(value, pageUrl);
+      const target = own(new URL(value, pageUrl));
       if (target.origin === ORIGIN) return pageAddress(target.href);
+      if (target.protocol !== 'http:' && target.protocol !== 'https:') return browserOnly(target, parentURL);
       const installed = resolvePackage(specifier);
       if (!installed) throw new Error(installLine([packageOf(specifier)]));
       return installed;
     }
-    const target = new URL(specifier, parentURL);
+    const target = own(new URL(specifier, parentURL));
     if (target.origin === ORIGIN) return pageAddress(target.href);
     if (target.protocol === 'http:' || target.protocol === 'https:') {
       throw new Error(`native rendering cannot load the module ${target.href} from the network: list it in the page's import map under its package name and install that package (npm i -D <name>), or render without --native`);
     }
-    return target.href;
+    return browserOnly(target, parentURL);
   };
 }
 
@@ -118,13 +132,16 @@ export function makeLoader({ root, inline = new Map(), remote = null, timeoutMs 
   return function load(url) {
     if (!onPage(url)) return null;
     if (inline.has(url)) return { format: 'module', source: inline.get(url) };
-    const file = fileAt(root, url);
-    if (remote && !fs.existsSync(file)) {
-      const { pathname } = new URL(url);
-      const got = ensureFileSync(remote, pathname, { timeoutMs: typeof timeoutMs === 'function' ? timeoutMs() : timeoutMs });
-      const at = `${remote.base}${pathname.replace(/^\/+/, '')}`;
-      if (!got.ok) throw new Error(`the page's module ${decodeURIComponent(pathname)} was not found (${typeof got.status === 'number' ? `${at} answered ${got.status}` : `${at}: ${got.status}`})`);
-    }
+    let file;
+    if (remote) {
+      // the module and its query asked of the site (a query is a module of its own there too), within the time left and at most a minute
+      const { pathname, search } = new URL(url);
+      const got = ensureFileSync(remote, pathname + search, { timeoutMs: Math.min(60000, typeof timeoutMs === 'function' ? timeoutMs() : timeoutMs) });
+      const at = `${remote.base.replace(/\/+$/, '')}/${pathname.replace(/^\/+/, '')}${search}`;
+      if (got.status === 'timed out') throw new Error(`timed out: the page's module ${pathname} did not come from ${at}`);
+      if (!got.ok) throw new Error(`the page's module ${decodedPath(pathname) ?? pathname} was not found (${typeof got.status === 'number' ? `${at} answered ${got.status}` : `${at} could not be loaded: ${got.status}`})`);
+      file = got.file;
+    } else file = fileAt(root, url);
     if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) throw new Error(`the page's module ${new URL(url).pathname} was not found (looked for ${file})`);
     return { format: file.endsWith('.json') ? 'json' : 'module', source: fs.readFileSync(file, 'utf8') };
   };
@@ -136,7 +153,7 @@ let loader = null;
 
 /** `data`: `{ root, pageUrl, importMap, inline: [[url, code], …], remote?: { base, root }, deadline?: epoch ms }`. */
 export function initialize(data) {
-  resolver = makeResolver({ root: data.root, pageUrl: data.pageUrl, importMap: data.importMap });
+  resolver = makeResolver({ root: data.root, pageUrl: data.pageUrl, importMap: data.importMap, siteOrigin: data.remote ? new URL(data.remote.base).origin : null });
   const deadline = data.deadline ?? null;
   loader = makeLoader({ root: data.root, inline: new Map(data.inline), remote: data.remote ?? null, timeoutMs: deadline ? () => Math.max(1000, deadline - Date.now()) : 60000 });
 }
