@@ -1,11 +1,13 @@
 // @vitest-environment node
 // `pixi-effects render --native`, run as a command: a page becomes an mp4 without Chrome, and every way a page fails is said, with exit 1,
 // no file, and a process that ends.
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pictureFrames } from '../../films/support/withFilm';
+import { framemd5, frameCount } from '../../films/support/native';
+import { serveFolder } from './support/serveFolder';
 import { mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -277,3 +279,85 @@ describe('installedVersion', () => {
   });
 });
 
+
+// ── a page given by its URL: its site served over HTTP (a child process, see support/serveFolder.ts)
+describe.skipIf(!enabled)('render <URL> --native', () => {
+  const cdnMap = template.match(/<script type="importmap">([\s\S]*?)<\/script>/)![1];
+  const sitePage = (body: string) => `<!DOCTYPE html><html><head><title>t</title></head><body><canvas id="stage" width="320" height="180"></canvas>\n${harness}\n<script type="importmap">${cdnMap}</script>\n<script type="module">\n${body}\n</script></body></html>`;
+  let site: string;
+  let s: Awaited<ReturnType<typeof serveFolder>>;
+  let tmp: string;   // the commands' TMPDIR: the mirror (pe-native-url-*) must be gone from it when a command ends
+  const mirrors = () => readdirSync(tmp).filter((f) => f.startsWith('pe-native-url-'));
+  const urlRender = (args: string[], limitMs = 120_000, onStderr?: Parameters<typeof render>[3]) => render(args, limitMs, { TMPDIR: tmp }, onStderr);
+
+  beforeAll(async () => {
+    site = mkdtempSync(join(tmpdir(), 'native-url-site-'));
+    tmp = mkdtempSync(join(tmpdir(), 'native-url-tmp-'));
+    mkdirSync(join(site, 'dir'));
+    copyFileSync(join(films, 'assets/native-photo.png'), join(site, 'dir/img.png'));
+    copyFileSync(join(films, 'assets/native-clip.mp4'), join(site, 'dir/clip.mp4'));
+    writeFileSync(join(site, 'dir/data.json'), '{"word":"from json"}');
+    writeFileSync(join(site, 'dir/part.js'), "export const layers = [{ type: 'image', asset: 'img', initial: { x: 80, y: 90, anchorX: 0.5, anchorY: 0.5, scale: 0.3 } }, { type: 'video', asset: 'clip', audio: false, initial: { x: 160, y: 10, scale: 0.3 } }];");
+    writeFileSync(join(site, 'dir/index.html'), sitePage(`import { layers } from './part.js';
+const data = await (await fetch('data.json')).json();
+window.__logs.push('query ' + location.search);
+${movieScript("{ layers: [...layers, { type: 'text', text: data.word, style: { fontSize: 30, fill: '#ffffff' }, initial: { x: 20, y: 140 } }] }", "assets: [{ name: 'img', src: 'img.png' }, { name: 'clip', src: 'clip.mp4' }],")}`));
+    writeFileSync(join(site, 'dir/gone.html'), sitePage(`import './gone.js';\n${movieScript("{ layers: [] }")}`));
+    writeFileSync(join(site, 'dir/hang.html'), sitePage(`import './hang.js';\n${movieScript("{ layers: [] }")}`));
+    writeFileSync(join(site, 'dir/long.html'), sitePage(movieScript("{ layers: [{ type: 'shape', shape: 'rect', width: 100, height: 100, keyframes: [{ at: 0, duration: 20, to: { x: 300 } }] }] }").replace('duration: 1, frameRate: 30', 'duration: 20, frameRate: 60')));
+    writeFileSync(join(site, 'dir/plain.html'), '<!DOCTYPE html><html><head><title>a share page</title></head><body><p>hello</p></body></html>');
+    s = await serveFolder(site, { redirects: { '/old': '/dir/' }, hang: ['/dir/hang.js'] });
+  });
+  afterAll(async () => { await s?.close(); rmSync(site, { recursive: true, force: true }); rmSync(tmp, { recursive: true, force: true }); });
+
+  it('a URL page renders as the same page from disk, and leaves no mirror', async () => {
+    const a = out('url-a.mp4'), b = out('url-b.mp4');
+    const ra = await urlRender([`${s.origin}/dir/`, '-o', a]);
+    expect(ra.code, ra.stderr).toBe(0);
+    expect(mirrors()).toEqual([]);
+    const rb = await render([join(site, 'dir/index.html'), '--root', site, '-o', b]);
+    expect(rb.code, rb.stderr).toBe(0);
+    expect(await frameCount(a)).toBe(30);
+    expect(await framemd5(a)).toBe(await framemd5(b));
+  }, 180_000);
+  it('a redirected URL resolves files from the final address', async () => {
+    const r = await urlRender([`${s.origin}/old`, '-o', out('url-redirect.mp4')]);
+    expect(r.code, r.stderr).toBe(0);
+  }, 120_000);
+  it('a 404 page, a non-HTML answer and a page that is not a movie are said', async () => {
+    const missing = await urlRender([`${s.origin}/missing.html`, '-o', out('url-missing.mp4')]);
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain(`the page ${s.origin}/missing.html could not be loaded (404)`);
+    const json = await urlRender([`${s.origin}/dir/data.json`, '-o', out('url-json.mp4')]);
+    expect(json.code).toBe(1);
+    expect(json.stderr).toContain('not HTML: give the address of the page itself');
+    const plain = await urlRender([`${s.origin}/dir/plain.html`, '-o', out('url-plain.mp4')], 30_000);
+    expect(plain.code).toBe(1);
+    expect(plain.stderr).toContain('(a URL must answer with the page\'s own HTML, not a share or preview page)');
+    expect(mirrors()).toEqual([]);
+  }, 120_000);
+  it('a module that 404s names its URL', async () => {
+    const r = await urlRender([`${s.origin}/dir/gone.html`, '-o', out('url-gone.mp4')]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain(`${s.origin}/dir/gone.js answered 404`);
+  }, 120_000);
+  it('a file that never comes is bounded by --timeout, and leaves no mirror', async () => {
+    const r = await urlRender([`${s.origin}/dir/hang.html`, '-o', out('url-hang.mp4'), '--timeout', '10'], 40_000);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/timed out/);
+    expect(r.ms).toBeLessThan(30_000);
+    expect(mirrors()).toEqual([]);
+  }, 60_000);
+  it('the mirror is removed after Ctrl-C', async () => {
+    let sent = false;
+    const r = await urlRender([`${s.origin}/dir/long.html`, '-o', out('url-long.mp4')], 60_000, (chunk, kill) => { if (!sent && /rendering \d+%/.test(chunk)) { sent = true; setTimeout(() => kill('SIGINT'), 300); } });
+    expect(sent).toBe(true);
+    expect(r.code).toBe(130);
+    expect(mirrors()).toEqual([]);
+  }, 90_000);
+  it("the URL's query and --query reach the page", async () => {
+    const r = await urlRender([`${s.origin}/dir/index.html?a=1`, '--query', 'b=2', '-o', out('url-query.mp4')]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stderr).toContain('page: query ?a=1&b=2');
+  }, 120_000);
+});

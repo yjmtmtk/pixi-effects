@@ -16,6 +16,8 @@ const server = http.createServer((req, res) => {
   hits.set(p, (hits.get(p) ?? 0) + 1);
   if (o.redirects?.[p]) { res.writeHead(301, { location: o.redirects[p] }); res.end(); return; }
   if (o.hang?.includes(p)) return;                                     // accepted, never answered
+  if (o.reset?.includes(p) || (o.resetOnce?.includes(p) && hits.get(p) === 1)) { req.socket.destroy(); return; }   // a dropped connection
+  if (o.status?.[p]) { res.writeHead(o.status[p], { 'content-type': 'text/plain' }); res.end('status'); return; }
   let file = join(dir, p);
   if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
   if (!existsSync(file)) { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found'); return; }

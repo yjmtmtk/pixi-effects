@@ -15,6 +15,7 @@ import { findNativeDeps, installLine } from './deps.mjs';
 import { readPage, pinnedVersions, resolveInstalled, ORIGIN } from './page.mjs';
 import { installShim, registerPageFonts } from './shim.mjs';
 import { installHooks, inside } from './hooks.mjs';
+import { openRemotePage, ensureFile } from './remote.mjs';
 import { refusals, refusalsInTree } from './refuse.mjs';
 import { endAll as endVideos } from './mediabunny.mjs';
 import { drawFrames } from './frames.mjs';
@@ -50,21 +51,43 @@ const missingPackage = (text) => String(text).match(/Cannot find package '([^']+
 const CONSOLE = ['log', 'info', 'debug', 'warn', 'error', 'trace', 'dir', 'table'];
 
 export async function runNativeRender(opts, log = console.log, progress = () => {}) {
-  const pagePath = path.resolve(opts.page);
-  if (!fs.existsSync(pagePath)) throw new Error(`page not found: ${opts.page}`);
-  const out = path.resolve(opts.out ?? path.basename(pagePath).replace(/\.[^.]+$/, '') + '.' + opts.format);
-  const root = path.resolve(opts.root ?? findRoot(path.dirname(pagePath)));
-  if (!inside(root, pagePath)) throw new UsageError(`the page must be inside the root (${root}); use --root`);
+  // a page given by its URL is mirrored into a temporary root as it asks for its files (remote.mjs); a page on disk is read from its folder
+  const isUrl = /^https?:\/\//i.test(opts.page);
+  let pagePath = null, root = null, remotePage = null;
+  if (!isUrl) {
+    pagePath = path.resolve(opts.page);
+    if (!fs.existsSync(pagePath)) throw new Error(`page not found: ${opts.page}`);
+    root = path.resolve(opts.root ?? findRoot(path.dirname(pagePath)));
+    if (!inside(root, pagePath)) throw new UsageError(`the page must be inside the root (${root}); use --root`);
+  }
   const deadline = Date.now() + opts.timeout * 1000;
   const left = () => { if (Date.now() > deadline) throw new Error(`timed out after ${opts.timeout} s`); };
-  const result = { page: shown(pagePath), file: null, logs: [], problems: [], notes: [] };
+  const result = { page: isUrl ? opts.page : shown(pagePath), file: null, logs: [], problems: [], notes: [] };
   const t0 = Date.now();
 
-  const page = readPage(fs.readFileSync(pagePath, 'utf8'));
   const choice = encodeChoice(opts);
   const { hardware } = choice;
   const deps = await findNativeDeps({ hardware, bitrate: Boolean(choice.videoBitrate) });
   if (!deps.ok) { result.problems.push(...deps.problems); return result; }
+  if (isUrl) {
+    try { remotePage = await openRemotePage(opts.page, { signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())) }); }
+    catch (e) {
+      if (e?.name === 'TimeoutError') throw new Error(`timed out after ${opts.timeout} s`);
+      result.problems.push(String(e?.message ?? e)); return result;
+    }
+    ({ pagePath, root } = remotePage);
+    process.once('exit', remotePage.close);       // whatever way the process ends, the mirror goes with it (close is idempotent)
+  }
+  const notMovie = isUrl ? " (a URL must answer with the page's own HTML, not a share or preview page)" : '';
+  const out = path.resolve(opts.out ?? path.basename(pagePath).replace(/\.[^.]+$/, '') + '.' + opts.format);
+  const query = [remotePage?.query, opts.query].filter(Boolean).join('&');
+
+  const page = readPage(fs.readFileSync(pagePath, 'utf8'));
+  if (!page.moduleScripts.length && !page.classicScripts.length) {
+    remotePage?.close();
+    result.problems.push(`the page has no scripts, so no movie${notMovie}`);
+    return result;
+  }
 
   const peUrl = resolveInstalled('pixi-effects');
   const pixi = await import(resolveInstalled('pixi.js'));
@@ -75,8 +98,8 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
   }
 
   let api;
-  try { api = await installShim({ webgpu: deps.webgpu, canvas: deps.canvas, pixi, pageFile: pagePath, root, query: opts.query ?? '', canvases: page.canvases }); }
-  catch (e) { if (/^native rendering/.test(e?.message)) { result.problems.push(e.message); return result; } throw e; }
+  try { api = await installShim({ webgpu: deps.webgpu, canvas: deps.canvas, pixi, pageFile: pagePath, root, query, canvases: page.canvases, remote: remotePage?.remote ?? null }); }
+  catch (e) { remotePage?.close(); if (/^native rendering/.test(e?.message)) { result.problems.push(e.message); return result; } throw e; }
   globalThis.document.title = page.title;
   result.adapter = api.adapterLabel + (hardware ? `; ${HARDWARE_ENCODER}` : '');
   result.notes.push(...await registerPageFonts(page.stylesheets, page.inlineStyles, api));
@@ -84,7 +107,7 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
   // every module of the page gets its address on the page origin and goes through the import map (hooks.mjs)
   const pageUrl = api.pageUrl.split('#')[0];
   const modules = page.moduleScripts.map((m, i) => (m.code !== undefined ? { url: `${pageUrl}#pe-module-${i}`, code: m.code } : { url: new URL(m.src, pageUrl).href }));
-  const removeHooks = installHooks({ root, pageUrl, importMap: page.importMap, inline: modules.filter((m) => m.code !== undefined).map((m) => [m.url, m.code]) });
+  const removeHooks = installHooks({ root, pageUrl, importMap: page.importMap, inline: modules.filter((m) => m.code !== undefined).map((m) => [m.url, m.code]), remote: remotePage?.remote ?? null, deadline });
 
   // what native cannot draw stops init (and a rebuild) with its sentence, before anything is drawn
   const { Movie } = await import(peUrl);
@@ -111,6 +134,7 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
   const cleanUp = () => {
     encoder?.kill();
     endVideos();                                   // the ffmpeg processes reading video layers, and their temporary copies
+    remotePage?.close();                           // a URL page's mirror
     for (const f of [audioFile, partial]) { try { fs.rmSync(f, { force: true }); } catch { /* gone */ } }
   };
   // Ctrl-C or a kill: ffmpeg stopped and the temporary files removed, as at any other end
@@ -124,6 +148,7 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
         const url = new URL(s.src, pageUrl);
         if (url.origin === ORIGIN) {
           filename = path.join(root, decodeURIComponent(url.pathname));
+          if (remotePage && inside(root, filename)) await ensureFile(remotePage.remote, url.pathname);
           if (!inside(root, filename) || !fs.existsSync(filename)) { result.notes.push(`the page's script ${s.src} was not found (looked for ${filename}): a browser goes on without it too`); continue; }
           code = fs.readFileSync(filename, 'utf8');
         } else {
@@ -159,7 +184,7 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
       if (lazy.length) result.problems.push(installLine(lazy));
       const initFailure = result.logs.find((l) => /^(init failed|init:|uncaught)/.test(String(l)));
       if (initFailure) result.problems.push(`the movie could not start: ${String(initFailure).replace(/^(init( failed)?:|uncaught:?)\s*/, '')}`);
-      else result.problems.push(`the page did not become ready (window.__ready !== true${m ? '' : '; window.movie is missing'})${result.logs.length ? ': ' + result.logs[0] : ''}`);
+      else result.problems.push(`the page did not become ready (window.__ready !== true${m ? '' : '; window.movie is missing'})${result.logs.length ? ': ' + result.logs[0] : ''}${notMovie}`);
       return result;
     }
     if (opts.vars.length || opts.size) {

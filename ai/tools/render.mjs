@@ -48,7 +48,7 @@ export function defaultOutput(page, format) {
 
 export const SPEC = {
   name: 'render',
-  usage: '<page.html> [-o out.mp4] [options]',
+  usage: '<page.html | https://…/page.html> [-o out.mp4] [options]',
   about: 'export the video: the page is drawn in a headless Chrome and the file streamed to disk (nothing is reviewed: that is pixi-effects check)',
   options: [
     { flag: '--out', short: '-o', value: 'FILE', help: 'the file to write (default ./<page name>.<format>; the container follows the extension)' },
@@ -74,7 +74,7 @@ export const SPEC = {
     { flag: '--timeout', value: 'SECONDS', help: 'give up after that long (default 900)' },
     { flag: '--root', value: 'DIR', help: 'the folder served (default: the nearest folder above the page with dist/)' },
     { flag: '--chrome', value: 'PATH', help: 'the Chrome / Chromium to use (or set CHROME_PATH)' },
-    { flag: '--native', help: 'experimental: render without Chrome (Node + Dawn + ffmpeg; mp4, wav, ogg; video layers by ffmpeg; no glsl shaders; needs npm i -D webgpu @napi-rs/canvas and ffmpeg)' },
+    { flag: '--native', help: 'experimental: render without Chrome (Node + Dawn + ffmpeg; mp4, wav, ogg; video layers by ffmpeg; no glsl shaders; macOS, or Linux with Vulkan or Mesa lavapipe; the page may be its https URL; needs npm i -D webgpu @napi-rs/canvas and ffmpeg)' },
   ],
   renamed: { '--fail-on-warn': '--strict (the same word as in check: a warning, or anything it would only list, fails the run)' },
 };
@@ -137,6 +137,10 @@ export function parseRenderArgs(argv) {
   }
   if (r.positional.length > 1) bad(`unexpected argument ${r.positional[1]} (one page at a time; a path with spaces needs quotes)`);
   o.page = r.positional[0] ?? null;
+  if (o.page && /^https?:\/\//i.test(o.page)) {
+    if (!o.native) bad('a page given by its URL renders only with --native (the Chrome render serves a folder: download the page, or add --native)');
+    if (o.root) bad('--root is for a page on disk; a URL page is read from its own site');
+  }
   try {
     if (o.shutter !== null && o.motionBlur === null) bad('--shutter goes with --motion-blur SAMPLES');
     if (o.allStops && o.format !== 'pdf' && !(o.out && formatFromPath(o.out) === 'pdf')) bad('--all-stops goes with a PDF (-o deck.pdf)');

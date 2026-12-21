@@ -132,6 +132,17 @@ describe('render.mjs — pure helpers', () => {
     expect(tool.USAGE).toContain('--native');
   });
 
+  it('a page given by its URL: --native only, no --root; check and view take a page on disk', async () => {
+    const view: any = await import(/* @vite-ignore */ pathToFileURL(join(root, 'ai/tools/view.mjs')).href);
+    const url = 'https://example.com/dir/index.html';
+    expect(tool.parseRenderArgs([url, '--native']).page).toBe(url);
+    expect(() => tool.parseRenderArgs([url])).toThrow('a page given by its URL renders only with --native (the Chrome render serves a folder: download the page, or add --native)');
+    expect(() => tool.parseRenderArgs(['HTTP://example.com/', '-o', 'a.mp4'])).toThrow('renders only with --native');
+    expect(() => tool.parseRenderArgs([url, '--native', '--root', '.'])).toThrow('--root is for a page on disk; a URL page is read from its own site');
+    expect(() => check.parseArgs([url])).toThrow('check takes a page on disk (a URL renders with render --native)');
+    expect(() => view.parseViewArgs([url])).toThrow('view takes a page on disk (a URL renders with render --native)');
+  });
+
   it('parseRenderArgs: a page, -o, and options; the format comes from -o unless --format says otherwise', () => {
     const o = tool.parseRenderArgs(['my.html', '-o', 'out/video.webm', '--quality', 'medium', '--timeout', '900', '--query', 'lang=ja', '--quiet']);
     expect(o).toMatchObject({ page: 'my.html', out: 'out/video.webm', format: 'webm', quality: 'medium', timeout: 900, query: 'lang=ja', quiet: true });

@@ -52,6 +52,7 @@ export function parseViewArgs(argv) {
   }
   if (r.positional.length > 1) throw new UsageError(`view: unexpected argument ${r.positional[1]} (one page at a time; a path with spaces needs quotes)`);
   o.page = r.positional[0] ?? null;
+  if (o.page && /^https?:\/\//i.test(o.page)) throw new UsageError('view: view takes a page on disk (a URL renders with render --native)');
   return o;
 }
 

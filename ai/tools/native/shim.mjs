@@ -83,7 +83,12 @@ export function makeFetch(root, nodeFetch = globalThis.fetch.bind(globalThis), b
     if (url.origin === ORIGIN) {
       const file = path.join(root, decodeURIComponent(url.pathname));
       if (!inside(root, file)) return notFound();
-      if (remote && !fs.existsSync(file)) await ensureFile(remote, url.pathname, { fetch: nodeFetch, signal: init?.signal });
+      if (remote && !fs.existsSync(file)) {
+        const got = await ensureFile(remote, url.pathname, { fetch: nodeFetch, signal: init?.signal });
+        // the site's own answer, as the browser would see it: its status, or a network error (fetch rejects with a TypeError)
+        if (!got.ok && typeof got.status === 'number') return new Response(String(got.status), { status: got.status });
+        if (!got.ok && got.status !== 'outside') throw new TypeError(`Failed to fetch ${url.href}: ${got.status}`);
+      }
       return fromDisk(file);
     }
     // a file: URL is what `new URL('a.png', import.meta.url)` gives in an installed package's module: read from disk, as its server would

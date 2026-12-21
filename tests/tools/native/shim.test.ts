@@ -65,13 +65,15 @@ describe('makeFetch with a remote (a page given by its URL)', () => {
     const { serveFolder } = await import('./support/serveFolder');
     const site = mkdtempSync(join(tmpdir(), 'native-fetch-site-'));
     writeFileSync(join(site, 'index.html'), '<!DOCTYPE html>'); writeFileSync(join(site, 'data.json'), '{"n":2}');
-    const s = await serveFolder(site);
+    const s = await serveFolder(site, { status: { '/broken.json': 500 }, reset: ['/dropped.json'] });
     const page = await openRemotePage(`${s.origin}/`);
     try {
       const f = makeFetch(page.root, undefined, () => 'http://pixi-effects.local/index.html', page.remote);
       expect(await (await f('http://pixi-effects.local/data.json')).json()).toEqual({ n: 2 });
       expect((await f('data.json')).status).toBe(200);
       expect((await f('http://pixi-effects.local/missing.json')).status).toBe(404);
+      expect((await f('http://pixi-effects.local/broken.json')).status, "the site's own status").toBe(500);
+      await expect(f('http://pixi-effects.local/dropped.json'), 'a network error, as a browser says it').rejects.toThrow(/^Failed to fetch http:\/\/pixi-effects\.local\/dropped\.json/);
     } finally { page.close(); await s.close(); rmSync(site, { recursive: true, force: true }); }
   });
 });

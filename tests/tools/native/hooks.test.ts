@@ -148,5 +148,5 @@ describe('makeLoader with a remote (a page given by its URL)', () => {
       expect(load(`${ORIGIN}/p/m.js`)).toEqual({ format: 'module', source: 'export const m = 1;' });
       expect(() => load(`${ORIGIN}/x.js`)).toThrow(`the page's module /x.js was not found (${s.origin}/x.js answered 404)`);
     } finally { page.close(); await s.close(); rmSync(site, { recursive: true, force: true }); }
-  });
+  }, 30_000);                                                          // two child processes: slow on a busy machine
 });

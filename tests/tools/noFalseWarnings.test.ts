@@ -17,7 +17,8 @@ const NOT_CORRECT: Record<string, string> = {
   'tests/films/three-budget.html': 'holds 20 three layers by default, to see the budget warning',
   'tests/films/first-recorded.html': 'loads the release and pixi-effects-sounds from jsDelivr: correct only once both are published (post-publish:check runs it)',
 };
-const htmlIn = (dir: string) => readdirSync(join(root, dir)).filter((f) => f.endsWith('.html') && !NOT_CORRECT[`${dir}/${f}`]).sort().map((f) => `${dir}/${f}`);
+// hidden files are other tests' scratch pages (the native run tests write .native-run-*.html beside the films while they run)
+const htmlIn = (dir: string) => readdirSync(join(root, dir)).filter((f) => f.endsWith('.html') && !f.startsWith('.') && !NOT_CORRECT[`${dir}/${f}`]).sort().map((f) => `${dir}/${f}`);
 const pieces = htmlIn('tests/films');
 const COLLECT = `(() => { window.__nfw = []; for (const k of ['warn', 'error']) { const o = console[k].bind(console); console[k] = (...a) => { window.__nfw.push(k + ': ' + a.map(x => (x && x.message) || String(x)).join(' ')); o(...a); }; } window.addEventListener('error', e => window.__nfw.push('uncaught: ' + e.message)); })();`;
 

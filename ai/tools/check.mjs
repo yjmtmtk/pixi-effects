@@ -260,6 +260,7 @@ export function parseArgs(argv) {
   }
   if (r.positional.length > 1) bad(`unexpected argument ${r.positional[1]} (one page at a time; a path with spaces needs quotes)`);
   o.page = r.positional[0] ?? null;
+  if (o.page && /^https?:\/\//i.test(o.page)) bad('check takes a page on disk (a URL renders with render --native)');
   if (o.crop && !o.at) bad('--crop crops the pictures of --at: give --at too (for example --at 3.5 --crop 100,200,400,300)');
   if (o.pick.length && !o.at) bad('--pick asks about the moments of --at: give --at too (for example --at 3.5 --pick 640,360)');
   return o;

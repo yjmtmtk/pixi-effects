@@ -18,7 +18,9 @@ beforeAll(async () => {
   writeFileSync(join(dir, 'a/index.html'), '<!DOCTYPE html><title>a</title>');
   writeFileSync(join(dir, 'a/img/p.png'), Buffer.from([137, 80, 78, 71, 1, 2, 3]));
   writeFileSync(join(dir, 'a/data.json'), '{"n":1}');
-  s = await serveFolder(dir, { redirects: { '/a': '/a/' }, hang: ['/a/hang.js'] });
+  writeFileSync(join(dir, 'a/flaky.png'), Buffer.from([1, 2, 3]));
+  writeFileSync(join(dir, 'a/flaky.json'), '{"f":1}');
+  s = await serveFolder(dir, { redirects: { '/a': '/a/' }, hang: ['/a/hang.js'], resetOnce: ['/a/flaky.png', '/a/flaky.json'] });
 });
 afterAll(async () => { await s.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -40,6 +42,10 @@ describe('openRemotePage', () => {
     await expect(openRemotePage(`${s.origin}/nope.html`)).rejects.toThrow(`the page ${s.origin}/nope.html could not be loaded (404)`);
     await expect(openRemotePage(`${s.origin}/a/data.json`)).rejects.toThrow(`the page ${s.origin}/a/data.json answered application/json, not HTML: give the address of the page itself`);
   });
+  it('a site that cannot be reached is said with the reason, not "fetch failed"', async () => {
+    const closed = await serveFolder(dir); const at = closed.origin; await closed.close();
+    await expect(openRemotePage(`${at}/a/`)).rejects.toThrow(`the page ${at}/a/ could not be loaded (ECONNREFUSED)`);
+  });
   it('close removes the mirror, and twice does not throw', async () => {
     const p = await openRemotePage(`${s.origin}/a/`);
     expect(existsSync(p.root)).toBe(true);
@@ -59,6 +65,18 @@ describe('ensureFile', () => {
       expect(readFileSync(join(p.root, 'a/img/p.png'))).toEqual(readFileSync(join(dir, 'a/img/p.png')));
       expect(await ensureFile(p.remote, '/a/nope.png')).toEqual({ ok: false, status: 404 });
       expect(await ensureFile(p.remote, '/../outside.txt')).toEqual({ ok: false, status: 'outside' });
+    } finally { p.close(); }
+  });
+});
+
+describe('a dropped connection', () => {
+  it('is tried once more, by ensureFile and by ensureFileSync (the server dropped the first try of each)', async () => {
+    const p = await openRemotePage(`${s.origin}/a/`);
+    try {
+      expect(await ensureFile(p.remote, '/a/flaky.png')).toEqual({ ok: true, status: 200 });
+      expect(await s.hits('/a/flaky.png')).toBe(2);
+      expect(ensureFileSync(p.remote, '/a/flaky.json')).toEqual({ ok: true, status: 200 });
+      expect(await s.hits('/a/flaky.json')).toBe(2);
     } finally { p.close(); }
   });
 });

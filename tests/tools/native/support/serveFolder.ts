@@ -5,8 +5,9 @@ import { join } from 'node:path';
 
 export interface Served { origin: string; hits(path: string): Promise<number>; close(): Promise<void> }
 
-/** `redirects`: path → location (301); `hang`: paths that are accepted and never answered. */
-export async function serveFolder(dir: string, o: { redirects?: Record<string, string>; hang?: string[] } = {}): Promise<Served> {
+/** `redirects`: path → location (301); `hang`: paths accepted and never answered; `reset`: paths whose connection is dropped (`resetOnce`: the
+ *  first time only); `status`: path → a status to answer. */
+export async function serveFolder(dir: string, o: { redirects?: Record<string, string>; hang?: string[]; reset?: string[]; resetOnce?: string[]; status?: Record<string, number> } = {}): Promise<Served> {
   const child = spawn(process.execPath, [join(__dirname, 'serve-folder.mjs'), dir, JSON.stringify(o)], { stdio: ['ignore', 'pipe', 'inherit'] });
   const port = await new Promise<number>((done, fail) => {
     let out = '';

@@ -14,7 +14,7 @@ A video is a tree of plain objects (`layers` with `at`, `duration`, `initial`, `
 - `npx pixi-effects new my-video [--size 1920x1080 --duration 15]` — the page to edit (it loads the library from a CDN and collects warnings in `window.__logs`).
 - `npx pixi-effects check my-video.html` — warnings, layout over the whole timeline, sound, a contact sheet (`check-out/<name>/sheet.png`: look at it) and a real export. `--no-export --at 3.5,title@end` while you iterate.
 - `npx pixi-effects render my-video.html -o my-video.mp4` — the file (`--range 10:15` / `--draft` for parts and drafts).
-- `render --native` renders without Chrome (video layers too; no glsl shaders: write wgsl; close to Chrome's file, not identical: `help render`).
+- `render --native` renders without Chrome, a page on disk or its https URL (macOS, Linux; video layers too; no glsl shaders: write wgsl; close to Chrome's file, not identical: `help render`).
 - `npx pixi-effects view my-video.html` — the page with a scrubbable timeline, for a person to watch.
 - `probe` / `frames --sheet` / `sound` / `trim` / `concat` / `audio` — look at and cut media files (`help media`). `<command> --help` lists the options; exit codes: 0 fine, 1 problems (listed), 2 the command line is wrong.
 - If `npx` prints nothing (a cached or held-back release): `npm i pixi-effects` and `node node_modules/pixi-effects/ai/tools/check.mjs …`. Chrome elsewhere: `CHROME_PATH=…`.

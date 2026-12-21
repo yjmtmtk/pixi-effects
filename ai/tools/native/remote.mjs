@@ -24,7 +24,12 @@ const HTML = new Set(['text/html', 'application/xhtml+xml']);
  * trailing `/`. Throws a sentence when the page does not load or is not HTML.
  */
 export async function openRemotePage(url, { fetch = nodeFetch, signal } = {}) {
-  const res = await fetch(url, { signal, redirect: 'follow' });
+  let res;
+  try { res = await fetch(url, { signal, redirect: 'follow' }); }
+  catch (e) {
+    if (e?.name === 'TimeoutError' || e?.name === 'AbortError') throw e;
+    throw new Error(`the page ${url} could not be loaded (${e?.cause?.code ?? e?.cause?.message ?? e?.message ?? e})`);
+  }
   if (!res.ok) throw new Error(`the page ${url} could not be loaded (${res.status})`);
   const type = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
   if (type && !HTML.has(type)) throw new Error(`the page ${url} answered ${type}, not HTML: give the address of the page itself`);
@@ -70,12 +75,19 @@ export async function ensureFile(remote, pathname, { fetch = nodeFetch, signal }
   if (!downloading.has(w.file)) {
     const job = (async () => {
       try {
-        const res = await fetch(w.url, { signal });
-        if (!res.ok) return { ok: false, status: res.status };
-        writeWhole(w.file, Buffer.from(await res.arrayBuffer()));
-        return { ok: true, status: 200 };
-      } catch (e) { return { ok: false, status: String(e?.message ?? e) }; }
-      finally { downloading.delete(w.file); }
+        for (let attempt = 0; ; attempt++) {
+          try {
+            const res = await fetch(w.url, { signal });
+            if (!res.ok) return { ok: false, status: res.status };
+            writeWhole(w.file, Buffer.from(await res.arrayBuffer()));
+            return { ok: true, status: 200 };
+          } catch (e) {
+            // a dropped connection (a reused keep-alive socket the server closed, a busy server) is tried once more; an abort is not
+            if (attempt > 0 || e?.name === 'AbortError' || e?.name === 'TimeoutError') return { ok: false, status: String(e?.cause?.code ?? e?.message ?? e) };
+            await new Promise((r) => setTimeout(r, 200));
+          }
+        }
+      } finally { downloading.delete(w.file); }
     })();
     downloading.set(w.file, job);
   }
@@ -88,7 +100,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 const [url, file] = process.argv.slice(1);
 let res;
-try { res = await fetch(url); } catch (e) { process.stdout.write(String(e && e.message || e)); process.exit(3); }
+try { res = await fetch(url); } catch (e) { process.stdout.write(String(e && e.cause && e.cause.code || e && e.message || e)); process.exit(3); }
 if (!res.ok) { process.stdout.write(String(res.status)); process.exit(2); }
 const bytes = Buffer.from(await res.arrayBuffer());
 fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -102,15 +114,20 @@ export function ensureFileSync(remote, pathname, { timeoutMs = 60000 } = {}) {
   const w = where(remote, pathname);
   if (!w) return { ok: false, status: 'outside' };
   if (fs.existsSync(w.file)) return { ok: true, status: 200 };
-  try {
-    execFileSync(process.execPath, ['--input-type=module', '-e', DOWNLOAD, w.url, w.file], {
-      timeout: Math.max(1, Math.round(timeoutMs)), stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NODE_OPTIONS: '' },
-    });
-    return { ok: true, status: 200 };
-  } catch (e) {
-    if (e?.code === 'ETIMEDOUT' || (e?.signal && e.status === null)) return { ok: false, status: 'timed out' };
-    const said = String(e?.stdout ?? '').trim();
-    if (e?.status === 2 && /^\d+$/.test(said)) return { ok: false, status: Number(said) };
-    return { ok: false, status: said || String(e?.message ?? e) };
+  const until = Date.now() + timeoutMs;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      execFileSync(process.execPath, ['--input-type=module', '-e', DOWNLOAD, w.url, w.file], {
+        timeout: Math.max(1, Math.round(until - Date.now())), stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NODE_OPTIONS: '' },
+      });
+      return { ok: true, status: 200 };
+    } catch (e) {
+      if (e?.code === 'ETIMEDOUT' || (e?.signal && e.status === null)) return { ok: false, status: 'timed out' };
+      const said = String(e?.stdout ?? '').trim();
+      if (e?.status === 2 && /^\d+$/.test(said)) return { ok: false, status: Number(said) };
+      // a dropped connection is tried once more, as ensureFile does, while there is time
+      if (e?.status === 3 && attempt === 0 && until - Date.now() > 500) continue;
+      return { ok: false, status: said || String(e?.message ?? e) };
+    }
   }
 }
