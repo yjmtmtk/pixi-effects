@@ -23,6 +23,7 @@ import module from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONTROLLER_STUB, ORIGIN, packageOf } from './page.mjs';
 import { installLine } from './deps.mjs';
+import { ensureFileSync } from './remote.mjs';
 
 export { ORIGIN };
 
@@ -108,12 +109,22 @@ export function makeResolver({ root, pageUrl, importMap = {}, resolve: resolvePa
   };
 }
 
-/** `load(url)` → `{ format, source }` for a module of the page (inline code from `inline`, a file under `root`), or null for Node. */
-export function makeLoader({ root, inline = new Map() }) {
+/**
+ * `load(url)` → `{ format, source }` for a module of the page (inline code from `inline`, a file under `root`), or null for Node.
+ * `remote` (a page given by its URL: `{ base, root }`, see remote.mjs): a module not in the mirror yet is downloaded from the site first,
+ * within `timeoutMs` (a number, or a function that says the time left).
+ */
+export function makeLoader({ root, inline = new Map(), remote = null, timeoutMs = 60000 }) {
   return function load(url) {
     if (!onPage(url)) return null;
     if (inline.has(url)) return { format: 'module', source: inline.get(url) };
     const file = fileAt(root, url);
+    if (remote && !fs.existsSync(file)) {
+      const { pathname } = new URL(url);
+      const got = ensureFileSync(remote, pathname, { timeoutMs: typeof timeoutMs === 'function' ? timeoutMs() : timeoutMs });
+      const at = `${remote.base}${pathname.replace(/^\/+/, '')}`;
+      if (!got.ok) throw new Error(`the page's module ${decodeURIComponent(pathname)} was not found (${typeof got.status === 'number' ? `${at} answered ${got.status}` : `${at}: ${got.status}`})`);
+    }
     if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) throw new Error(`the page's module ${new URL(url).pathname} was not found (looked for ${file})`);
     return { format: file.endsWith('.json') ? 'json' : 'module', source: fs.readFileSync(file, 'utf8') };
   };
@@ -123,10 +134,11 @@ export function makeLoader({ root, inline = new Map() }) {
 let resolver = null;
 let loader = null;
 
-/** `data`: `{ root, pageUrl, importMap, inline: [[url, code], …] }`. */
+/** `data`: `{ root, pageUrl, importMap, inline: [[url, code], …], remote?: { base, root }, deadline?: epoch ms }`. */
 export function initialize(data) {
   resolver = makeResolver({ root: data.root, pageUrl: data.pageUrl, importMap: data.importMap });
-  loader = makeLoader({ root: data.root, inline: new Map(data.inline) });
+  const deadline = data.deadline ?? null;
+  loader = makeLoader({ root: data.root, inline: new Map(data.inline), remote: data.remote ?? null, timeoutMs: deadline ? () => Math.max(1000, deadline - Date.now()) : 60000 });
 }
 
 export function resolve(specifier, context, nextResolve) {

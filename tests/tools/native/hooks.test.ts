@@ -10,6 +10,8 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const { makeResolver, makeLoader, ORIGIN, MEDIABUNNY_STAND_IN, initialize, resolve: hookResolve } = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/hooks.mjs')).href);
+const { openRemotePage } = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/remote.mjs')).href);
+const { serveFolder } = await import('./support/serveFolder');
 const { CONTROLLER_STUB } = await import(pathToFileURL(resolve(__dirname, '../../../ai/tools/native/page.mjs')).href);
 
 let root: string;
@@ -131,4 +133,20 @@ describe('makeLoader', () => {
     expect(() => load()('http://pixi-effects.local/site/js/nope.js')).toThrow(/the page's module \/site\/js\/nope\.js was not found \(looked for .*nope\.js\)/);
   });
   it('anything else is left to Node', () => { expect(load()('file:///x.mjs')).toBeNull(); });
+});
+
+describe('makeLoader with a remote (a page given by its URL)', () => {
+  it('fetches a missing module from the real origin, and names the URL when it is missing', async () => {
+    const site = mkdtempSync(join(tmpdir(), 'native-hooks-site-'));
+    mkdirSync(join(site, 'p'));
+    writeFileSync(join(site, 'p/index.html'), '<!DOCTYPE html>');
+    writeFileSync(join(site, 'p/m.js'), 'export const m = 1;');
+    const s = await serveFolder(site);
+    const page = await openRemotePage(`${s.origin}/p/`);
+    try {
+      const load = makeLoader({ root: page.root, remote: page.remote });
+      expect(load(`${ORIGIN}/p/m.js`)).toEqual({ format: 'module', source: 'export const m = 1;' });
+      expect(() => load(`${ORIGIN}/x.js`)).toThrow(`the page's module /x.js was not found (${s.origin}/x.js answered 404)`);
+    } finally { page.close(); await s.close(); rmSync(site, { recursive: true, force: true }); }
+  });
 });

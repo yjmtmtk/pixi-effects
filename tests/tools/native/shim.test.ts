@@ -58,6 +58,24 @@ describe('makeFetch', () => {
   });
 });
 
+describe('makeFetch with a remote (a page given by its URL)', () => {
+  it('reads a page-origin file from the real origin, and 404s as a browser', async () => {
+    const { makeFetch } = await import(pathToFileURL(resolve(root, 'ai/tools/native/shim.mjs')).href);
+    const { openRemotePage } = await import(pathToFileURL(resolve(root, 'ai/tools/native/remote.mjs')).href);
+    const { serveFolder } = await import('./support/serveFolder');
+    const site = mkdtempSync(join(tmpdir(), 'native-fetch-site-'));
+    writeFileSync(join(site, 'index.html'), '<!DOCTYPE html>'); writeFileSync(join(site, 'data.json'), '{"n":2}');
+    const s = await serveFolder(site);
+    const page = await openRemotePage(`${s.origin}/`);
+    try {
+      const f = makeFetch(page.root, undefined, () => 'http://pixi-effects.local/index.html', page.remote);
+      expect(await (await f('http://pixi-effects.local/data.json')).json()).toEqual({ n: 2 });
+      expect((await f('data.json')).status).toBe(200);
+      expect((await f('http://pixi-effects.local/missing.json')).status).toBe(404);
+    } finally { page.close(); await s.close(); rmSync(site, { recursive: true, force: true }); }
+  });
+});
+
 describe('installShim with no GPU adapter', () => {
   it('stops before the page runs, saying what each system needs', () => {
     const script = `const { installShim } = await import(${JSON.stringify(pathToFileURL(resolve(root, 'ai/tools/native/shim.mjs')).href)});

@@ -16,6 +16,7 @@ import { NodeAudioBuffer, NodeAudioContext, NodeOfflineAudioContext } from './au
 
 import { ORIGIN } from './page.mjs';
 import { inside } from './hooks.mjs';
+import { ensureFile } from './remote.mjs';
 export { ORIGIN };
 let installed = null;
 
@@ -71,14 +72,18 @@ export function swapRedBlue(src) {
   return out;
 }
 
-/** A `fetch` for the page: its own origin read from `root`, a file: URL from disk, everything else handed to Node's fetch. */
-export function makeFetch(root, nodeFetch = globalThis.fetch.bind(globalThis), base = () => globalThis.location?.href ?? `${ORIGIN}/`) {
+/**
+ * A `fetch` for the page: its own origin read from `root`, a file: URL from disk, everything else handed to Node's fetch. `remote` (a page
+ * given by its URL, see remote.mjs): a file of the page's origin not in the mirror yet is downloaded from the site first.
+ */
+export function makeFetch(root, nodeFetch = globalThis.fetch.bind(globalThis), base = () => globalThis.location?.href ?? `${ORIGIN}/`, remote = null) {
   return async function fetch(input, init) {
     const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const url = new URL(raw, base());
     if (url.origin === ORIGIN) {
       const file = path.join(root, decodeURIComponent(url.pathname));
       if (!inside(root, file)) return notFound();
+      if (remote && !fs.existsSync(file)) await ensureFile(remote, url.pathname, { fetch: nodeFetch, signal: init?.signal });
       return fromDisk(file);
     }
     // a file: URL is what `new URL('a.png', import.meta.url)` gives in an installed package's module: read from disk, as its server would
@@ -96,7 +101,7 @@ export function makeFetch(root, nodeFetch = globalThis.fetch.bind(globalThis), b
  * Install the globals once for this process. `pageFile`: the page; `root`: the folder its root-relative URLs are read from (Chrome's server
  * root); `query`: the page address's query; `canvases`: the page's `<canvas id width height>` elements.
  */
-export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, query = '', canvases = [] }) {
+export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, query = '', canvases = [], remote = null }) {
   if (installed) {
     if (installed.pageFile !== pageFile) throw new Error('native shim already installed');
     return installed.api;
@@ -306,7 +311,7 @@ export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, 
   g.ImageData = ImageData;
   g.Path2D = Path2D;
   g.FontFace = NodeFontFace;
-  g.fetch = makeFetch(root);
+  g.fetch = makeFetch(root, undefined, undefined, remote);
   g.AudioContext = NodeAudioContext; g.webkitAudioContext = NodeAudioContext;
   g.OfflineAudioContext = NodeOfflineAudioContext; g.webkitOfflineAudioContext = NodeOfflineAudioContext;
   g.AudioBuffer = NodeAudioBuffer;
