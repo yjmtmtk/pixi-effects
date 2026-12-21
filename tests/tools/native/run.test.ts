@@ -199,8 +199,15 @@ ${harness}
     expect(r.stderr).toContain('native rendering needs pixi-filters installed beside pixi-effects: npm i -D pixi-effects pixi.js webgpu @napi-rs/canvas pixi-filters');
     expect(existsSync(o)).toBe(false);
   }, 60_000);
+  it('a failure right after init exits 1, five times in a row: the GPU is let go before the process ends (lavapipe crashed the exit while it still compiled)', async () => {
+    const p = page(movieScript("{ layers: [{ type: 'text', text: 'odd', style: { fontSize: 40, fill: '#ffffff' } }, { type: 'shape', shape: 'circle', radius: 40, initial: { fill: '#ff0000' } }] }", 'width: 321, height: 181,'));
+    for (let i = 0; i < 5; i++) {
+      const r = await render([p, '-o', out(`oddexit${i}.mp4`)]);
+      expect(r.code, `run ${i}: ${r.stderr}`).toBe(1);
+    }
+  }, 180_000);
   it('no GPU adapter: said before the page runs, exit 1', async () => {
-    const r = await render([page(movieScript("{ layers: [] }")), '-o', out('noadapter.mp4')], 60_000, { DAWN_OPTS: 'backend=vulkan' });
+    const r = await render([page(movieScript("{ layers: [] }")), '-o', out('noadapter.mp4')], 60_000, { DAWN_OPTS: process.platform === 'darwin' ? 'backend=vulkan' : 'backend=metal' });   // a backend this OS lacks
     expect(r.code).toBe(1);
     expect(r.stderr).toContain('native rendering found no GPU adapter (Dawn)');
     expect(r.stderr).not.toMatch(/Cannot read properties/);

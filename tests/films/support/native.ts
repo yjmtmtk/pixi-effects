@@ -10,8 +10,14 @@ const root = resolve(__dirname, '../../..');
 const dawn = spawnSync(process.execPath, ['-e', "import('webgpu').then(async w => { const a = await w.create([]).requestAdapter(); console.log(a ? 'yes' : 'no'); process.exit(0); }).catch(() => { console.log('no'); process.exit(0); })"], { cwd: root, encoding: 'utf8' }).stdout.trim() === 'yes';
 const ffmpeg = spawnSync('ffmpeg', ['-version']).status === 0;
 
-/** The native films run where the other films run (a Chrome to compare with, a built dist/) and where Dawn finds an adapter and ffmpeg runs. */
-export const nativeEnabled = filmsEnabled && dawn && ffmpeg;
+/**
+ * Chrome's exports made elsewhere (`node scripts/native-linux.mjs --references` on a Mac): `<dir>/<film>.mp4`. Where it is set (the Linux run
+ * in Docker, which has no Chrome) `chromeFile` reads them instead of exporting.
+ */
+const reference = process.env.PE_NATIVE_REFERENCE || null;
+
+/** The native films run where the other films run (a Chrome to compare with, a built dist/), or with references and a built dist/, and where Dawn finds an adapter and ffmpeg runs. */
+export const nativeEnabled = (filmsEnabled || (!!reference && existsSync(join(root, 'dist/index.js')))) && dawn && ffmpeg;
 
 const dir = () => mkdtempSync(join(tmpdir(), 'native-film-'));
 
@@ -42,6 +48,12 @@ export let lastNativeAll = '';
 
 /** Chrome's export of the same film (`movie.render(opts)` in the page) written to a temp file: its path. */
 export async function chromeFile(name: string, opts: object = {}): Promise<string> {
+  if (reference) {
+    if (Object.keys(opts).length) throw new Error(`chromeFile(${name}) with options has no reference: the references are plain exports`);
+    const file = join(reference, `${name}.mp4`);
+    if (!existsSync(file)) throw new Error(`no reference ${file}: make them with node scripts/native-linux.mjs --references`);
+    return file;
+  }
   const bytes = await withFilm(name, (film) => film.render(opts));
   const file = join(dir(), `${name}-chrome.mp4`);
   writeFileSync(file, bytes);

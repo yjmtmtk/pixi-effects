@@ -90,7 +90,7 @@ describe.skipIf(!hasFfmpeg)('the mediabunny stand-in', { timeout: 30_000 }, () =
     expect(one.timestamp).toBeCloseTo(0.5, 9);
     expect(bytes(one.toVideoFrame())).toEqual(bytes(whole[12].toVideoFrame()));
     expect(bytes((await sink.getSample(1 / 24)).toVideoFrame())).toEqual(bytes(whole[1].toVideoFrame()));   // exactly on a frame's start
-  });
+  }, 90_000);                                                        // 9 s alone in Docker; past 30 s beside the films on lavapipe
 
   it('videos opened at the same time stay apart (each its own copy): a page loads its video assets together', async () => {
     ff('-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24:duration=1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file('small.mp4'));

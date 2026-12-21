@@ -218,6 +218,7 @@ export async function runNativeRender(opts, log = console.log, progress = () => 
     return result;
   } finally {
     cleanUp();
+    await api.releaseGpu();
     for (const k of CONSOLE) console[k] = realConsole[k];
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);

@@ -112,10 +112,14 @@ describe.skipIf(!hasFfmpeg)('decoding by ffmpeg', () => {
   });
   it('decoding does not hold the page up: the channel count is read without waiting for ffprobe', () => {
     const wav = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.2', '-c:a', 'pcm_f32le', '-f', 'wav', 'pipe:1']).stdout;
+    // against what waiting for ffprobe costs on this machine now (a busy one, as lavapipe beside the films, spawns slowly: 22 ms once)
+    const s0 = performance.now();
+    spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=channels', '-of', 'csv=p=0', '-i', 'pipe:0'], { input: wav });
+    const waiting = performance.now() - s0;
     const t0 = performance.now();
     const p = A.decodeWithFfmpeg(wav, 48000);
     const held = performance.now() - t0;
-    expect(held).toBeLessThan(10);
+    expect(held, `held ${held.toFixed(1)} ms; a wait for ffprobe took ${waiting.toFixed(1)} ms`).toBeLessThan(Math.max(10, waiting / 2));
     return p;
   });
   it("what ffmpeg cannot read is an EncodingError, as browsers name it", async () => {

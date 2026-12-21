@@ -17,7 +17,11 @@ const MEAN = 3;               // in /255: diff() returns the mean of 0–255 val
 const OVER = 0.02;
 /** Each film's own bound, about twice what it measured (2026-12-15): a change that moves a film this far is a regression to look at,
  *  though it stays within the general tolerance (a canvas uploaded scaled instead of cut moved native-scenes from 0.45 to 2.3). */
-const OWN: Record<string, number> = { 'native-layers': 2, 'native-scenes': 1, 'native-sound': 0.5, 'native-video': 1.5 };
+const OWN_MAC: Record<string, number> = { 'native-layers': 2, 'native-scenes': 1, 'native-sound': 0.5, 'native-video': 1.5 };
+/** On Linux (Mesa lavapipe, Noto CJK and Liberation Sans for Arial; `node scripts/native-linux.mjs`), measured 2026-12-21 against the Mac's
+ *  Chrome exports: native-layers 0.91–1.46 (text in other faces), native-scenes 0.45–0.47, native-sound 0.01–0.02, native-video 0.45–0.89. */
+const OWN_LINUX: Record<string, number> = { 'native-layers': 3, 'native-scenes': 1, 'native-sound': 0.5, 'native-video': 2 };
+const OWN = process.platform === 'linux' ? OWN_LINUX : OWN_MAC;
 const FRAMES = [0, 45, 89];
 
 const native = describe.skipIf(!nativeEnabled);

@@ -41,10 +41,11 @@ const isNotFound = (e) => e && (e.code === 'ERR_MODULE_NOT_FOUND' || e.code === 
 
 /**
  * Find the packages and ffmpeg. `extra`: more packages the page imports (a pixi-filters filter, PixiJS 3D) that must be installed too;
- * `hardware`: --hardware prefer-hardware, which needs ffmpeg's VideoToolbox encoder to work here (`bitrate`: asked at a bitrate, not a quality).
+ * `hardware`: --hardware prefer-hardware, which needs ffmpeg's VideoToolbox encoder to work here (`bitrate`: asked at a bitrate, not a quality);
+ * on another `platform` than macOS it is said without asking ffmpeg.
  * Returns `{ ok, problems, webgpu, canvas }`: the loaded modules when they load, and one sentence per kind of problem.
  */
-export async function findNativeDeps({ importer = (spec) => import(spec), ffmpegVersion: version = ffmpegVersion, extra = [], hardware = false, bitrate = false, probe = probeHardwareEncoder } = {}) {
+export async function findNativeDeps({ importer = (spec) => import(spec), ffmpegVersion: version = ffmpegVersion, extra = [], hardware = false, bitrate = false, probe = probeHardwareEncoder, platform = process.platform } = {}) {
   const problems = [];
   const missing = [];
   const loaded = {};
@@ -58,6 +59,7 @@ export async function findNativeDeps({ importer = (spec) => import(spec), ffmpeg
   for (const spec of extra) if (!missing.includes(spec)) missing.push(spec);
   if (missing.length) problems.unshift(installLine(missing));
   if (!version()) problems.push('native rendering needs ffmpeg on the PATH (macOS: brew install ffmpeg; Debian/Ubuntu: apt install ffmpeg)');
+  else if (hardware && platform !== 'darwin') problems.push('--hardware prefer-hardware uses VideoToolbox, which only macOS has: leave --hardware out to encode with libx264');
   else if (hardware) {
     const said = probe({ bitrate });
     if (said) problems.push(`--hardware prefer-hardware: this ffmpeg cannot encode with h264_videotoolbox here (${said}): it needs macOS, and a --quality needs Apple silicon (on an Intel Mac give --video-bitrate, e.g. 8M); leave --hardware out to encode with libx264`);

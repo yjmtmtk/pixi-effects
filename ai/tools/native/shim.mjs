@@ -110,7 +110,18 @@ export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, 
   Object.assign(g, webgpu.globals);
   const gpu = webgpu.create((process.env.DAWN_OPTS ?? '').split(';').filter(Boolean));
   const requestAdapter = gpu.requestAdapter.bind(gpu);
-  gpu.requestAdapter = async (opts = {}) => (await requestAdapter(opts)) ?? requestAdapter({ ...opts, forceFallbackAdapter: true });
+  // the devices made from it are kept, to be let go before the process ends (releaseGpu): lavapipe compiles pipelines on threads of its own,
+  // and a process that exits while one still compiles can crash in its exit (seen on Linux: a failure said right after init, exit 139)
+  const devices = new Set();
+  const keepDevices = (adapter) => {
+    if (adapter && !adapter.__peKept) {
+      const requestDevice = adapter.requestDevice.bind(adapter);
+      adapter.requestDevice = async (...a) => { const d = await requestDevice(...a); devices.add(d); return d; };
+      adapter.__peKept = true;
+    }
+    return adapter;
+  };
+  gpu.requestAdapter = async (opts = {}) => keepDevices((await requestAdapter(opts)) ?? await requestAdapter({ ...opts, forceFallbackAdapter: true }));
   const adapter = await gpu.requestAdapter();
   if (!adapter) throw new Error('native rendering found no GPU adapter (Dawn): macOS draws with Metal; Linux needs Vulkan, or Mesa 25 or later (lavapipe) on a machine without a GPU; or render without --native');
   const info = adapter?.info ?? {};
@@ -331,7 +342,15 @@ export async function installShim({ webgpu, canvas: napi, pixi, pageFile, root, 
     return { data, width: w, height: h, format: tex.format.startsWith('bgra') ? 'bgra' : 'rgba' };
   }
 
-  const api = { makeCanvas, adapterLabel, readCanvasTexture, GlobalFonts, pageUrl: href, pageFileUrl: pathToFileURL(pageFile).href };
+  /** Wait for each device's submitted work, then destroy it: what native rendering does before its process ends. */
+  const releaseGpu = async () => {
+    for (const d of devices) {
+      try { await Promise.race([d.queue.onSubmittedWorkDone(), new Promise((r) => setTimeout(r, 5000))]); } catch { /* lost already */ }
+      try { d.destroy(); } catch { /* destroyed already */ }
+    }
+    devices.clear();
+  };
+  const api = { makeCanvas, adapterLabel, readCanvasTexture, GlobalFonts, releaseGpu, pageUrl: href, pageFileUrl: pathToFileURL(pageFile).href };
   installed = { pageFile, api };
   return api;
 }
